@@ -27,21 +27,53 @@
 
 ## 설치
 
-### 1. 빌드된 앱 받기 (권장)
+### 1. 한 줄로 설치하기 (권장)
+
+터미널에 아래 명령을 붙여 넣습니다. 최신 릴리스의 `.dmg`를 받아 `/Applications/Canopy.app`에 설치(이미 있으면 교체)하고, 처음 열 때 막히지 않도록 격리 표시까지 지웁니다. 실행 중인 Canopy가 있으면 먼저 종료합니다.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jiran-hoyeon722/canopy/main/install.sh | bash
+```
+
+| 환경 변수 | 설명 | 예시 |
+|-----------|------|------|
+| `CANOPY_VERSION` | 특정 버전 설치 (기본: 최신) | `CANOPY_VERSION=v0.3.0` |
+| `INSTALL_DIR` | 설치 위치 (기본: `/Applications`) | `INSTALL_DIR=~/Applications` |
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jiran-hoyeon722/canopy/main/install.sh | CANOPY_VERSION=v0.3.0 bash
+```
+
+업데이트도 같은 명령을 다시 실행하면 됩니다.
+
+### 2. .dmg로 직접 설치하기
 
 1. [Releases 페이지](https://github.com/jiran-hoyeon722/canopy/releases/latest)에서 `Canopy_<버전>_universal.dmg`를 받습니다. Apple Silicon과 Intel Mac 모두에서 실행됩니다.
 2. `.dmg`를 열고 `Canopy.app`을 응용 프로그램 폴더로 끌어다 놓습니다.
-3. 애플 개발자 서명이 없는 빌드라서, 처음 열 때 macOS가 "손상되었습니다" 또는 "확인되지 않은 개발자"라며 막을 수 있습니다. 터미널에서 아래 명령을 한 번 실행한 뒤 다시 엽니다.
-
-```sh
-xattr -dr com.apple.quarantine /Applications/Canopy.app
-```
-
+3. 처음 열 때 macOS가 막으면 아래 [실행이 안 될 때](#실행이-안-될-때)를 따릅니다.
 4. 앱이 열리면 왼쪽 사이드바의 **폴더 추가**로 git 레포가 들어 있는 폴더를 고릅니다. 그 안의 레포를 모두 찾아 타일로 보여 줍니다.
 
 앱은 시스템의 `git` 명령으로 로그를 읽고 fetch합니다. 원격 인증(SSH 키, credential helper)은 터미널에서 `git fetch`가 되는 설정을 그대로 씁니다. `git`이 없다면 `xcode-select --install`로 설치합니다.
 
-### 2. 소스에서 빌드하기
+### 실행이 안 될 때
+
+`.dmg`로 직접 설치한 앱을 처음 열면 아래 경고가 뜨고 실행되지 않을 수 있습니다.
+
+> Apple은 'Canopy'에 사용자의 Mac에 손상을 입히거나 사용자의 개인정보에 침입할 수 있는 악성 코드가 없음을 확인할 수 없습니다.
+
+Canopy가 Apple Developer ID로 서명·공증되지 않은 빌드라서, 인터넷에서 받은 파일에 붙는 격리 표시(`com.apple.quarantine`)를 보고 Gatekeeper가 막는 것입니다. 둘 중 한 가지로 풀 수 있습니다.
+
+1. **터미널에서 격리 표시 지우기**
+
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/Canopy.app
+   ```
+
+2. **시스템 설정에서 허용하기**: 경고 창을 닫은 뒤 **시스템 설정 → 개인정보 보호 및 보안**으로 가서 아래쪽 보안 항목의 **"그래도 열기"**를 누르고, 다시 뜨는 확인 창에서 한 번 더 엽니다.
+
+한 줄 설치 스크립트는 1번을 자동으로 해 주므로 이 경고가 뜨지 않습니다. 앱이 Developer ID로 서명·공증되면 이 경고 자체가 사라집니다.
+
+### 3. 소스에서 빌드하기
 
 #### 준비물
 
