@@ -183,7 +183,11 @@ export default function App() {
   const unmax = () => transition(() => setMaxed(null));
 
   useEffect(() => {
-    const cssZoom = () => document.documentElement.style.setProperty("zoom", zoom === 1 ? "" : String(zoom));
+    const cssZoom = () => {
+      const root = document.documentElement.style;
+      root.setProperty("zoom", zoom === 1 ? "" : String(zoom));
+      root.setProperty("--zoom", zoom === 1 ? "" : String(zoom));
+    };
     try {
       getCurrentWebview().setZoom(zoom).catch(cssZoom);
     } catch {

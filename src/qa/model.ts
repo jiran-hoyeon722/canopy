@@ -74,15 +74,27 @@ export function aheadBehind(repo: MockRepo): [number, number] | null {
   return [[...mine].filter((s) => !theirs.has(s)).length, [...theirs].filter((s) => !mine.has(s)).length];
 }
 
-// Stands in for a path filter: a stable third of the commits, parents rewritten to the nearest kept ancestor like `--parents`.
-const touches = (sha: string, filter: string) => parseInt(hex40(sha + filter).slice(0, 2), 16) % 3 === 0;
+// Stands in for `git log -- <pathspec>`: a directory or file prefix, or a glob where * may cross '/'.
+export function pathMatches(path: string, filter: string): boolean {
+  const spec = filter.trim().replace(/^\.\//, "").replace(/\/+$/, "");
+  if (!spec) return true;
+  if (/[*?]/.test(spec)) {
+    const re = new RegExp(`^${spec.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}(/|$)`);
+    return re.test(path);
+  }
+  return path === spec || path.startsWith(`${spec}/`);
+}
+
+// Kept commits are the ones whose mock diff (what the detail panel lists) touches the path; parents are rewritten to the nearest kept ancestor like `--parents`.
+const touches = (repo: MockRepo, sha: string, filter: string) =>
+  diffFor(repo, sha).some((f) => pathMatches(f.path, filter) || (!!f.oldPath && pathMatches(f.oldPath, filter)));
 
 export function buildLog(repo: MockRepo, limit = 200, filter?: string | null): RepoLog {
   if (repo.error) throw repo.error;
   let commits = [...reachable(repo, allTips(repo))].map((s) => repo.commits.get(s)!);
   commits.sort((a, b) => b.time - a.time);
   if (filter) {
-    const kept = new Set(commits.filter((c) => touches(c.sha, filter)).map((c) => c.sha));
+    const kept = new Set(commits.filter((c) => touches(repo, c.sha, filter)).map((c) => c.sha));
     const nearest = (start: string[]) => {
       const out: string[] = [];
       const seen = new Set<string>();
@@ -235,10 +247,11 @@ export function diffFor(repo: MockRepo, sha: string, compareTo?: string | null):
   const start = parseInt(key.slice(2, 4), 16);
   const files: FileChange[] = [];
   for (let i = 0; i < n; i++) {
-    const path = FILE_POOL[(start + i) % FILE_POOL.length];
-    if (files.some((f) => f.path === path)) continue;
     const r = parseInt(key.slice(4 + i * 2, 6 + i * 2), 16);
-    if (r % 11 === 0) {
+    const binary = r % 11 === 0;
+    const path = binary ? "assets/logo.png" : FILE_POOL[(start + i) % FILE_POOL.length];
+    if (files.some((f) => f.path === path)) continue;
+    if (binary) {
       files.push({ path: "assets/logo.png", oldPath: null, status: "M", additions: null, deletions: null, binary: true, truncated: false, patch: "diff --git a/assets/logo.png b/assets/logo.png\nBinary files a/assets/logo.png and b/assets/logo.png differ\n" });
       continue;
     }

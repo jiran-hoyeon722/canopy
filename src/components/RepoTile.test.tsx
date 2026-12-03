@@ -617,7 +617,7 @@ describe("RepoTile P2 interactions", () => {
     expect(onPathFilter).toHaveBeenCalledWith("/w/sample", "src/lib");
 
     view.rerender(<RepoTile {...props} log={{ ...state(repoLog(base.commits.slice(1))), filter: "src/lib" }} />);
-    expect(screen.getByText(/를 바꾼 커밋만 표시 중/)).toBeTruthy();
+    expect(screen.getByText(/을 바꾼 커밋만 표시 중/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "필터 해제" }));
     expect(onPathFilter).toHaveBeenLastCalledWith("/w/sample", null);
   });
@@ -1033,5 +1033,36 @@ describe("RepoTile narrow layout", () => {
     expect(row.querySelectorAll(".pill-sync")).toHaveLength(1);
     expect(row.querySelector(".pill-sync")!.closest(".pill")!.textContent).toContain("main");
     expect(row.querySelector(".pill-remote")!.classList.contains("pill")).toBe(true);
+  });
+
+  it("marks the checked-out commit when HEAD is detached", () => {
+    const log = repoLog([
+      commit("ccccccc1", ["bbbbbbb1"], 300, [{ ...main, isHead: false }], "세 번째 커밋"),
+      commit("bbbbbbb1", ["aaaaaaa1"], 200, [], "두 번째 커밋"),
+      commit("aaaaaaa1", [], 100, [], "첫 커밋"),
+    ], { branch: null, head: "bbbbbbb1" });
+    const { container } = render(<RepoTile {...props} log={state(log)} />);
+    const heads = container.querySelectorAll(".pill.head");
+    expect(heads).toHaveLength(1);
+    expect(heads[0].textContent).toBe("HEAD");
+    expect(heads[0].closest(".commit-row")!.getAttribute("data-sha")).toBe("bbbbbbb1");
+  });
+
+  it("names the filtered path with the right object particle", () => {
+    const { container } = render(<RepoTile {...props} log={{ ...state(base), filter: "src/lib" }} />);
+    expect(container.querySelector(".path-bar")!.textContent).toContain("경로 src/lib을 바꾼 커밋만 표시 중");
+  });
+
+  it("picks 과 or 와 by how the remote name ends", () => {
+    width = 700;
+    const refs = [
+      { ...main }, { name: "origin/main", kind: "remote" as const, isHead: false },
+      { name: "release/2.4", kind: "local" as const, isHead: false }, { name: "origin/release/2.4", kind: "remote" as const, isHead: false },
+    ];
+    const log = repoLog([commit("ccccccc1", [], 300, refs, "one")]);
+    const { container } = render(<RepoTile {...props} log={state(log)} />);
+    const labels = [...container.querySelectorAll(".pill-sync")].map((el) => el.getAttribute("aria-label"));
+    expect(labels).toEqual(["origin/main과 같은 커밋", "origin/release/2.4와 같은 커밋"]);
+    expect(container.querySelector(".pill-sync")!.closest(".pill")!.getAttribute("title")).toBe("main · origin/main과 같은 커밋");
   });
 });

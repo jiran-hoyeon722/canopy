@@ -19,6 +19,12 @@ describe("toPills", () => {
     const pills = toPills([r("v1", "tag"), r("origin/x", "remote"), r("feat"), r("main", "local", true)], true);
     expect(pills.map((p) => p.label)).toEqual(["main", "feat", "origin/x", "v1"]);
   });
+
+  it("marks a detached HEAD with its own pill ahead of the branches", () => {
+    const pills = toPills([r("main"), r("origin/main", "remote")], true, true);
+    expect(pills.map((p) => [p.label, p.isHead])).toEqual([["HEAD", true], ["main", false]]);
+    expect(toPills([], true, true).map((p) => p.label)).toEqual(["HEAD"]);
+  });
 });
 
 describe("splitPills", () => {

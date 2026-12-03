@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { placeTip, withDescribedBy, type TipPlacement } from "../lib/tooltip";
+import { placeTip, unzoom, withDescribedBy, type TipPlacement } from "../lib/tooltip";
 
 export const TIP_DELAY_MS = 500;
 
@@ -135,7 +135,8 @@ export function TooltipLayer() {
     if (!shown || !tip) return setPlace(null);
     const a = shown.el.getBoundingClientRect();
     const t = tip.getBoundingClientRect();
-    setPlace(placeTip(a, t, { width: window.innerWidth, height: window.innerHeight }));
+    const zoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("zoom")) || 1;
+    setPlace(unzoom(placeTip(a, t, { width: window.innerWidth, height: window.innerHeight }), zoom));
   }, [shown, tick]);
 
   // Always mounted, so an aria-describedby pointing here never names a missing element.

@@ -103,10 +103,12 @@ function grow(repo: MockRepo, r: () => number, size: number, maxBranches: number
     }
   }
   // Oldest first in creation order, so every child is newer than its parents and --date-order stays topological.
-  const end = Math.floor(now / 1000) - Math.floor(r() < 0.3 ? r() * 3600 : r() < 0.7 ? r() * 86400 * 7 : r() * 86400 * 120);
+  // Jitter only pulls times back, and `end` sits a minute before now, so nothing is dated in the future
+  // and a commit made during QA always lands on top.
+  const end = Math.floor(now / 1000) - 60 - Math.floor(r() < 0.3 ? r() * 3600 : r() < 0.7 ? r() * 86400 * 7 : r() * 86400 * 120);
   const gap = Math.max(60, Math.floor((r() * 30 + 1) * 86400 / Math.max(1, size / 10)));
   order.forEach((c, i) => {
-    c.time = end - (order.length - 1 - i) * gap + Math.floor(r() * gap * 0.5);
+    c.time = end - (order.length - 1 - i) * gap - Math.floor(r() * gap * 0.5);
     repo.commits.set(c.sha, c);
   });
   repo.refs.push({ kind: "local", name: "main", sha: main }, ...tags);
@@ -139,9 +141,11 @@ function synthRepo(i: number, seed: number, now: number, root: string): MockRepo
     // Behind: someone pushed commits we have fetched but not pulled.
     let tip = main;
     const last = repo.commits.get(main)!.time;
+    // At most a minute apart and never past now: `end` leaves at least 60s of room after the local tip.
+    const step = Math.max(1, Math.min(60, Math.floor((Math.floor(now / 1000) - 1 - last) / 4)));
     for (let k = 0; k < 1 + Math.floor(r() * 3); k++) {
       const sha = hex40(`${repo.info.path}:remote:${k}`);
-      repo.commits.set(sha, { sha, parents: [tip], author: "이서연", email: "seoyeon@example.com", time: last + 60 * (k + 1), subject: `원격 전용 커밋 ${k + 1}` });
+      repo.commits.set(sha, { sha, parents: [tip], author: "이서연", email: "seoyeon@example.com", time: last + step * (k + 1), subject: `원격 전용 커밋 ${k + 1}` });
       tip = sha;
     }
     repo.refs.push({ kind: "remote", name: "origin/main", sha: tip });
