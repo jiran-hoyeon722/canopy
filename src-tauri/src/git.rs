@@ -297,10 +297,6 @@ pub fn identity() -> Identity {
     Identity { name: read("user.name"), email: read("user.email") }
 }
 
-fn count_status(repo: &Path) -> Result<u32, String> {
-    git(repo, &["status", "--porcelain"]).map(|s| s.lines().count() as u32)
-}
-
 /// A short hash of where HEAD and every branch, remote branch and tag point. Equal hashes mean the graph is unchanged.
 fn refs_fingerprint(repo: &Path, st: &Status) -> String {
     use std::hash::{Hash, Hasher};
@@ -315,7 +311,7 @@ fn refs_fingerprint(repo: &Path, st: &Status) -> String {
 
 /// The uncommitted file count alone: the cheap path for index-only changes.
 pub fn status_count(path: &str) -> Result<u32, String> {
-    count_status(&repo_path(path)?)
+    read_status(&repo_path(path)?, false).map(|st| st.uncommitted)
 }
 
 /// What the safety-net poll compares instead of re-reading the whole log.

@@ -500,6 +500,40 @@ describe("RepoTile far from view", () => {
     render(<RepoTile {...props} maxed log={state(base)} />);
     expect(screen.getAllByRole("option")).toHaveLength(3);
   });
+
+  it("drops its rows again when it leaves the near margin, showing a busy placeholder", () => {
+    const observers = stubIO();
+    const view = render(<RepoTile {...props} log={state(base)} />);
+    const body = view.container.querySelector(".tile-body")!;
+    expect(body.getAttribute("aria-busy")).toBe("true");
+    expect(view.container.querySelector(".skeleton")).toBeTruthy();
+    const near = observers.find((o) => o.opts?.rootMargin)!;
+    act(() => near.cb([{ isIntersecting: true }]));
+    expect(body.getAttribute("aria-busy")).toBeNull();
+    expect(view.container.querySelector(".skeleton")).toBeNull();
+    act(() => near.cb([{ isIntersecting: false }]));
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    expect(view.container.querySelector(".skeleton")).toBeTruthy();
+  });
+
+  it("keeps its rows while a commit is selected", () => {
+    const observers = stubIO();
+    render(<RepoTile {...props} log={state(base)} />);
+    const near = observers.find((o) => o.opts?.rootMargin)!;
+    act(() => near.cb([{ isIntersecting: true }]));
+    fireEvent.click(screen.getAllByRole("option")[0]);
+    act(() => near.cb([{ isIntersecting: false }]));
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  });
+
+  it("builds rows for the active search match, not for every tile with hits", () => {
+    stubIO();
+    const hits = { shas: new Set(["bbbbbbb1"]), terms: [] };
+    const view = render(<RepoTile {...props} log={state(base)} search={hits} />);
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    view.rerender(<RepoTile {...props} log={state(base)} search={hits} activeMatch="bbbbbbb1" />);
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  });
 });
 
 describe("RepoTile P2 interactions", () => {

@@ -178,8 +178,12 @@ function RepoTileImpl({
   const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
   // Offscreen tiles skip the minute tick; their relative times catch up when they scroll back in.
   const [nowMs, refreshClock] = useClockWhile(minuteClock, visibleRef);
-  // Maxed or holding search hits: the board will scroll to or step through its rows.
-  if (!near && (maxed || search)) setNear(true);
+  // Maxed, or holding the search match the board steps to: it will scroll to its rows.
+  if (!near && (maxed || activeMatch)) setNear(true);
+  // Rows the user is working in stay built when the tile leaves the near margin.
+  const holdRows = useRef(false);
+  holdRows.current = !!(maxed || activeMatch || sel.a || menu || closing);
+  const keptScroll = useRef(0);
 
   const later = useCallback((fn: () => void, ms: number) => {
     const t = setTimeout(() => {
@@ -352,13 +356,16 @@ function RepoTileImpl({
 
   useEffect(() => {
     const el = articleRef.current;
-    if (!el || near) return;
+    if (!el) return;
     const reveal = () => flushSync(() => setNear(true));
     el.addEventListener(REVEAL_EVENT, reveal);
     // Rooted at the board's scroller: a margin on the viewport would still be clipped by it.
     const io = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) setNear(true);
+        if (entries[entries.length - 1].isIntersecting) return setNear(true);
+        if (holdRows.current || el.contains(document.activeElement)) return;
+        keptScroll.current = bodyRef.current?.scrollTop ?? 0;
+        setNear(false);
       },
       { root: el.closest(".main"), rootMargin: NEAR_MARGIN },
     );
@@ -367,6 +374,12 @@ function RepoTileImpl({
       el.removeEventListener(REVEAL_EVENT, reveal);
       io?.disconnect();
     };
+  }, []);
+
+  // Rows rebuilt after the tile comes back near pick up the scroll position they were dropped at.
+  useLayoutEffect(() => {
+    if (near && keptScroll.current && bodyRef.current) bodyRef.current.scrollTop = keptScroll.current;
+    keptScroll.current = 0;
   }, [near]);
 
   useEffect(() => {
@@ -950,14 +963,14 @@ function RepoTileImpl({
         <span>커밋</span>
       </div>
 
-      <div ref={bodyRef} className="tile-body" onScroll={onScroll} style={maxed ? undefined : { height: bodyHeight(detailOpen) }}>
+      <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: bodyHeight(detailOpen) }}>
         {pendingCount > 0 && (
           <div className="new-pill-wrap">
             <button className="new-pill" onClick={jumpToNew}>↑ 새 커밋 {pendingCount}</button>
           </div>
         )}
         {!data && log?.error && <p className="error pad">{log.error}</p>}
-        {firstLoad && skeleton && <Skeleton cols={cols} />}
+        {((firstLoad && skeleton) || (items.length > 0 && !near)) && <Skeleton cols={cols} />}
         {data && items.length === 0 && <p className="hint pad">{pathFilter ? "이 경로를 바꾼 커밋이 없습니다." : "아직 커밋이 없습니다."}</p>}
         {items.length > 0 && near && (
           <>
