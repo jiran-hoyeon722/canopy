@@ -11,6 +11,7 @@ const req = { repoName: "sample", range: "aaa ↔ bbb", path: "src/a.ts", files:
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.useRealTimers();
 });
 
@@ -70,5 +71,33 @@ describe("DiffDrawer", () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
     act(() => vi.advanceTimersByTime(200));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("toggles fullscreen and wrap from header buttons and remembers them", () => {
+    render(<DiffDrawer req={req} onClose={() => {}} />);
+    const dialog = screen.getByRole("dialog");
+    const full = screen.getByRole("button", { name: "전체 화면" });
+    const wrap = screen.getByRole("button", { name: "줄바꿈" });
+    expect(full.getAttribute("aria-pressed")).toBe("false");
+    expect(wrap.getAttribute("aria-pressed")).toBe("false");
+    expect(dialog.className).not.toContain("full");
+    expect(dialog.querySelector(".diff")!.className).not.toContain("wrap");
+
+    fireEvent.click(full);
+    fireEvent.click(wrap);
+    expect(full.getAttribute("aria-pressed")).toBe("true");
+    expect(wrap.getAttribute("aria-pressed")).toBe("true");
+    expect(dialog.className).toContain("full");
+    expect(dialog.querySelector(".diff")!.className).toContain("wrap");
+    expect((dialog.querySelector(".ln.add .code") as HTMLElement).style.getPropertyValue("--hang")).toBe("2ch");
+
+    cleanup();
+    render(<DiffDrawer req={req} onClose={() => {}} />);
+    expect(screen.getByRole("dialog").className).toContain("full");
+    expect(screen.getByRole("button", { name: "줄바꿈" }).getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "전체 화면" }));
+    expect(screen.getByRole("dialog").className).not.toContain("full");
+    expect(localStorage.getItem("rgb.diffFullscreen")).toBe("false");
   });
 });

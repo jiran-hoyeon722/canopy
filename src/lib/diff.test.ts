@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parsePatch } from "./diff";
+import { hangingIndent, parsePatch } from "./diff";
 
 describe("parsePatch", () => {
   it("numbers old and new lines across a hunk", () => {
@@ -23,5 +23,22 @@ describe("parsePatch trailing context", () => {
   it("keeps real blank context lines at the end of a hunk", () => {
     const lines = parsePatch("@@ -1,2 +1,3 @@\n a\n+b\n \n");
     expect(lines.map((l) => l.kind)).toEqual(["hunk", "ctx", "add", "ctx"]);
+  });
+});
+
+describe("hangingIndent", () => {
+  it("indents continuation rows two columns past the line's own indentation", () => {
+    expect(hangingIndent("foo")).toBe(2);
+    expect(hangingIndent("    foo")).toBe(6);
+    expect(hangingIndent("")).toBe(2);
+  });
+
+  it("expands tabs to the next 8-column stop", () => {
+    expect(hangingIndent("\tfoo")).toBe(10);
+    expect(hangingIndent("  \tfoo")).toBe(10);
+  });
+
+  it("caps very deep indentation", () => {
+    expect(hangingIndent(" ".repeat(100) + "x")).toBe(42);
   });
 });
