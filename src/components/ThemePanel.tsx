@@ -55,7 +55,7 @@ export function ThemePanel({ theme, onChange }: { theme: LaneTheme; onChange: (t
         <div className="theme-custom">
           <div className="theme-inputs" ref={inputsRef}>
             {custom.map((c, i) => (
-              <input key={i} type="color" data-lane={i} aria-label={`레인 ${i + 1} 색상`} value={c.toLowerCase()}
+              <input key={i} type="color" data-lane={i} aria-label={`레인 ${i + 1} 색상`} data-tip={`레인 ${i + 1} 색 바꾸기`} value={c.toLowerCase()}
                 onChange={(e) => preview(i, e.target.value)} />
             ))}
           </div>
@@ -63,7 +63,7 @@ export function ThemePanel({ theme, onChange }: { theme: LaneTheme; onChange: (t
             <span className={`small ${weak ? "del" : "dim"}`}>
               {weak ? `${weak}개 색이 배경 대비 ${MIN_CONTRAST}:1 미만` : "모든 색이 배경 대비 충분"}
             </span>
-            <button className="btn push" onClick={() => onChange(resetCustom())}>기본값으로</button>
+            <button className="btn push" data-tip="사용자 지정 색을 처음 색으로 되돌리기" onClick={() => onChange(resetCustom())}>기본값으로</button>
           </div>
         </div>
       )}

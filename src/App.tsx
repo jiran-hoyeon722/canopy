@@ -7,6 +7,7 @@ import { DiffDrawer } from "./components/DiffDrawer";
 import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
 import { ThemePanel } from "./components/ThemePanel";
+import { TooltipLayer } from "./components/Tooltip";
 import { AboutSection, FontSizeControl, SettingsDialog, SettingsRow, SettingsSection } from "./components/Settings";
 import { formatAgo } from "./lib/time";
 import { applyOrder, sortPaths, type SortMode } from "./lib/order";
@@ -59,6 +60,11 @@ const SHORTCUTS: [string, string][] = [
 ];
 
 const SEARCH_HELP = "커밋 제목·해시·레포 이름. author:이름  branch:이름  since:7d  @me";
+const CHIP_TIPS: Record<Filter, string> = {
+  all: "모든 레포 보기",
+  fresh: "아직 확인하지 않은 새 커밋이 있는 레포만 보기",
+  week: "최근 7일 안에 커밋한 레포만 보기",
+};
 
 const reduced = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -514,7 +520,7 @@ export default function App() {
       return (
         <div className="empty">
           <p>레포가 들어 있는 폴더를 추가하면 그 안의 git 레포를 모두 찾아 바둑판으로 보여 줍니다.</p>
-          <button className="btn primary" onClick={() => board.addRoot()}><Icon name="plus" size={14} />폴더 추가</button>
+          <button className="btn primary" onClick={() => board.addRoot()} data-tip="레포가 들어 있는 폴더를 골라 스캔 목록에 추가"><Icon name="plus" size={14} />폴더 추가</button>
         </div>
       );
     }
@@ -523,14 +529,14 @@ export default function App() {
       return (
         <div className="empty">
           <p>추가한 폴더에서 git 레포를 찾지 못했습니다. 레포가 두 단계 안쪽에 있는 폴더를 골라 주세요.</p>
-          <button className="btn primary" onClick={() => board.addRoot(true)}><Icon name="folder" size={14} />폴더 바꾸기</button>
+          <button className="btn primary" onClick={() => board.addRoot(true)} data-tip="스캔할 폴더를 다른 폴더로 바꾸기"><Icon name="folder" size={14} />폴더 바꾸기</button>
         </div>
       );
     }
     return (
       <div className="empty">
         <p>{filter === "fresh" ? "새 커밋이 있는 레포가 없습니다." : "최근 7일 동안 커밋한 레포가 없습니다."}</p>
-        <button className="btn" onClick={() => pickFilter("all")}>전체 보기</button>
+        <button className="btn" onClick={() => pickFilter("all")} data-tip={CHIP_TIPS.all}>전체 보기</button>
       </div>
     );
   };
@@ -545,17 +551,17 @@ export default function App() {
         <nav aria-label="폴더" className="nav-group">
           <div className="nav-label">스캔할 폴더 · 레포 {board.repos.length}</div>
           {board.roots.map((root) => (
-            <div key={root} className="root-item" title={root}>
+            <div key={root} className="root-item">
               <Icon name="folder" size={14} />
-              <span className="grow trunc">{root.split("/").pop()}</span>
-              <button className="icon-btn sm" aria-label={`${root} 제거`} onClick={() => removeRoot(root)}><Icon name="close" size={12} /></button>
+              <span className="grow trunc" title={root}>{root.split("/").pop()}</span>
+              <button className="icon-btn sm" aria-label={`${root} 제거`} data-tip="스캔 목록에서 이 폴더 빼기" onClick={() => removeRoot(root)}><Icon name="close" size={12} /></button>
             </div>
           ))}
-          <button className="nav dim" onClick={() => board.addRoot()}><Icon name="plus" size={14} />폴더 추가</button>
+          <button className="nav dim" onClick={() => board.addRoot()} data-tip="레포가 들어 있는 폴더를 골라 스캔 목록에 추가"><Icon name="plus" size={14} />폴더 추가</button>
         </nav>
         {board.scanErrors.length > 0 && <div className="error small">{board.scanErrors.join("\n")}</div>}
-        <button className="nav dim push-bottom" onClick={() => setSettings(true)} title="색상·동기화 등 설정과 버전 정보 (⌘,)"><Icon name="gear" size={14} />환경설정</button>
-        <button className="nav dim" onClick={() => setHelp(true)}><span className="kbd">?</span>단축키</button>
+        <button className="nav dim push-bottom" onClick={() => setSettings(true)} data-tip="화면·글자 크기, 그래프 색상, 동기화 설정과 버전 정보 (⌘,)"><Icon name="gear" size={14} />환경설정</button>
+        <button className="nav dim" onClick={() => setHelp(true)} data-tip="키보드 단축키 목록 보기 (?)"><span className="kbd">?</span>단축키</button>
       </aside>
 
       <main className="main">
@@ -564,7 +570,7 @@ export default function App() {
             <label htmlFor="q" className="sr">커밋·레포 검색</label>
             <Icon name="search" size={16} className="search-icon" />
             <input
-              id="q" ref={searchRef} type="search" placeholder="커밋·레포 검색  (author: since:7d @me)" title={SEARCH_HELP}
+              id="q" ref={searchRef} type="search" placeholder="커밋·레포 검색  (author: since:7d @me)" data-tip={`${SEARCH_HELP} (/ 또는 ⌘F)`}
               value={query} onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
@@ -584,23 +590,23 @@ export default function App() {
           </div>
           <div role="group" aria-label="필터" className="row gap6">
             {chips.map(([id, label]) => (
-              <button key={id} className={`chip${filter === id ? " on" : ""}`} aria-pressed={filter === id} onClick={() => pickFilter(id)}>
+              <button key={id} className={`chip${filter === id ? " on" : ""}`} aria-pressed={filter === id} data-tip={CHIP_TIPS[id]} onClick={() => pickFilter(id)}>
                 {label}
                 <span className="count">{board.repos.filter((r) => passes(r.path, id)).length}</span>
               </button>
             ))}
-            {freshTotal > 0 && <button className="chip" onClick={board.markAllSeen} title="모든 레포의 새 커밋을 확인한 것으로 표시">모두 확인</button>}
+            {freshTotal > 0 && <button className="chip" onClick={board.markAllSeen} data-tip="모든 레포의 새 커밋을 확인한 것으로 표시">모두 확인</button>}
           </div>
           <div className="row gap12 push">
-            {maxed && <button className="btn" onClick={unmax}>바둑판으로 돌아가기</button>}
+            {maxed && <button className="btn" onClick={unmax} data-tip="크게 보기를 닫고 모든 레포 보기 (Esc)">바둑판으로 돌아가기</button>}
             <div role="group" aria-label="열 수" className="seg-group">
               {[1, 2, 3].map((n) => (
-                <button key={n} className={`seg${cols === n && !maxed ? " on" : ""}`} aria-pressed={cols === n} disabled={!!maxed} onClick={() => pickCols(n)}>{n}열</button>
+                <button key={n} className={`seg${cols === n && !maxed ? " on" : ""}`} aria-pressed={cols === n} disabled={!!maxed} data-tip={`한 줄에 레포 ${n}개씩 보기`} onClick={() => pickCols(n)}>{n}열</button>
               ))}
             </div>
             <label className="check">
               정렬
-              <select className="select" value={sortMode} onChange={(e) => pickSort(e.target.value as SortMode)} title="타일 손잡이를 끌면 사용자 지정 순서로 바뀝니다">
+              <select className="select" value={sortMode} onChange={(e) => pickSort(e.target.value as SortMode)} data-tip="타일 정렬 기준. 타일 손잡이를 끌면 사용자 지정 순서로 바뀝니다">
                 <option value="recent">최근 활동순</option>
                 <option value="name">이름순</option>
                 <option value="custom">사용자 지정</option>
@@ -610,19 +616,19 @@ export default function App() {
               <span className={`live-dot${board.unwatched.length ? " warn" : ""}`} />실시간
             </span>
             {shownChanged.length > 0 && (
-              <button className="chip on" onClick={jumpToChanged} title="화면 밖에서 바뀐 레포로 이동">변경 {shownChanged.length}</button>
+              <button className="chip on" onClick={jumpToChanged} data-tip="화면 밖에서 바뀐 레포로 차례로 이동">변경 {shownChanged.length}</button>
             )}
             <span className="dim small">
               {board.scanProgress ? `레포 읽는 중 ${board.scanProgress.done}/${board.scanProgress.total}` : zoomNote || status || (fetchingAny ? "원격 확인 중…" : board.fetchedAt ? `${formatAgo(board.fetchedAt, now)} 원격 확인` : "")}
             </span>
             <span className="sr" role="status">{status}</span>
-            <button className="btn" onClick={board.fetchAll} disabled={fetchingAny} title="모든 레포에서 git fetch">
+            <button className="btn" onClick={board.fetchAll} disabled={fetchingAny} data-tip="모든 레포에서 git fetch로 원격 변경 확인">
               <Icon name="fetch" size={14} className={fetchingAny ? "pulse" : ""} />Fetch
             </button>
-            <button className="btn" onClick={openPalette} title="명령 팔레트 (⌘K)" aria-label="명령 팔레트 (⌘K)">
+            <button className="btn" onClick={openPalette} data-tip="명령 팔레트: 레포 이동·필터·보기 전환 등 모든 명령 (⌘K)" aria-label="명령 팔레트 (⌘K)">
               <span className="kbd">⌘K</span>
             </button>
-            <button className="btn" onClick={() => board.sync()} disabled={board.syncing} title="폴더를 다시 스캔하고 모든 그래프를 새로 읽습니다 (⌘R)">
+            <button className="btn" onClick={() => board.sync()} disabled={board.syncing} data-tip="폴더를 다시 스캔하고 모든 그래프를 새로 읽기 (⌘R)">
               <Icon name="refresh" size={14} className={board.syncing ? "spin" : ""} />동기화
             </button>
           </div>
@@ -712,9 +718,9 @@ export default function App() {
             <SettingsRow label="화면 크기" hint="앱 전체 확대·축소 (⌘+ / ⌘− / ⌘0)"
               control={
                 <div role="group" aria-label="화면 크기" className="seg-group">
-                  <button className="seg" aria-label="화면 축소" title="화면 축소 (⌘−)" onClick={() => changeZoom(stepZoom(zoom, -1))}>−</button>
-                  <button className="seg" aria-label={`원래 크기로 (현재 ${zoomLabel(zoom)})`} title="원래 크기 (⌘0)" onClick={() => changeZoom(1)}>{zoomLabel(zoom)}</button>
-                  <button className="seg" aria-label="화면 확대" title="화면 확대 (⌘+)" onClick={() => changeZoom(stepZoom(zoom, 1))}>+</button>
+                  <button className="seg" aria-label="화면 축소" data-tip="화면 축소 (⌘−)" onClick={() => changeZoom(stepZoom(zoom, -1))}>−</button>
+                  <button className="seg" aria-label={`원래 크기로 (현재 ${zoomLabel(zoom)})`} data-tip="원래 크기로 (⌘0)" onClick={() => changeZoom(1)}>{zoomLabel(zoom)}</button>
+                  <button className="seg" aria-label="화면 확대" data-tip="화면 확대 (⌘+)" onClick={() => changeZoom(stepZoom(zoom, 1))}>+</button>
                 </div>
               } />
             <SettingsRow label="글자 크기" hint={`UI 글자와 커밋 행 높이를 함께 조절합니다 (${FONT_MIN}–${FONT_MAX}px)`}
@@ -725,7 +731,7 @@ export default function App() {
               control={
                 <div role="group" aria-label="행 간격" className="seg-group">
                   {(["comfortable", "compact"] as const).map((d) => (
-                    <button key={d} className={`seg${density === d ? " on" : ""}`} aria-pressed={density === d} onClick={() => setDensity(d)}>
+                    <button key={d} className={`seg${density === d ? " on" : ""}`} aria-pressed={density === d} data-tip={d === "compact" ? "행 높이를 줄여 한 타일에 커밋을 더 많이" : "행 사이를 넉넉하게"} onClick={() => setDensity(d)}>
                       {d === "compact" ? "촘촘함" : "편안함"}
                     </button>
                   ))}
@@ -759,7 +765,7 @@ export default function App() {
           <div className="help" role="dialog" aria-modal="true" aria-labelledby="help-title">
             <div className="row">
               <h2 id="help-title" className="help-title grow">키보드 단축키</h2>
-              <button className="icon-btn" aria-label="닫기" autoFocus onClick={() => setHelp(false)}><Icon name="close" size={16} /></button>
+              <button className="icon-btn" aria-label="닫기" data-tip="닫기 (Esc)" autoFocus onClick={() => setHelp(false)}><Icon name="close" size={16} /></button>
             </div>
             <dl className="help-list">
               {SHORTCUTS.map(([k, v]) => (
@@ -770,6 +776,8 @@ export default function App() {
           </div>
         </>
       )}
+
+      <TooltipLayer />
 
       {toast && (
         <div className="toast" role="status" key={toast.id} onMouseEnter={pauseToast} onMouseLeave={resumeToast} onFocus={pauseToast} onBlur={resumeToast}>

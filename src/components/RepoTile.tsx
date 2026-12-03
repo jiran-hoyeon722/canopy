@@ -716,7 +716,7 @@ function RepoTileImpl({
           {cur?.error && <p className="error pad">{cur.error}</p>}
           {list.map((f) => (
             <div key={f.path} className="file-row">
-              <button className="file-item" onClick={() => onOpenDiff({ repoName: repo.name, range: label, files: list, path: f.path })}>
+              <button className="file-item" data-tip={`${f.path} diff 보기`} onClick={() => onOpenDiff({ repoName: repo.name, range: label, files: list, path: f.path })}>
                 <span className={`st st-${f.status}`}>{f.status}</span>
                 <span className="trunc grow">
                   <span className="dim">{f.path.slice(0, f.path.lastIndexOf("/") + 1)}</span>
@@ -730,7 +730,7 @@ function RepoTileImpl({
                 )}
               </button>
               {onPathFilter && (
-                <button className="icon-btn sm file-filter" aria-label={`이 경로만 보기: ${f.path}`} title="이 파일을 바꾼 커밋만 보기"
+                <button className="icon-btn sm file-filter" aria-label={`이 경로만 보기: ${f.path}`} data-tip="이 파일을 바꾼 커밋만 보기"
                   onClick={() => onPathFilter(repo.path, f.path)}>
                   <Icon name="filter" size={12} />
                 </button>
@@ -926,7 +926,7 @@ function RepoTileImpl({
       <header className="tile-head">
         <div className="tile-line">
           {!maxed && onDragStart && (
-            <button className="icon-btn drag-handle" aria-label={`${repo.name} 옮기기`} title="끌어서 순서 바꾸기 · ← → 키로 한 칸씩"
+            <button className="icon-btn drag-handle" aria-label={`${repo.name} 옮기기`} data-tip="끌어서 순서 바꾸기 · ← → 키로 한 칸씩"
               aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
               onPointerDown={(e) => onDragStart(repo.path, e)}
               onKeyDown={(e) => {
@@ -953,13 +953,13 @@ function RepoTileImpl({
             </span>
           )}
           {shownFresh > 0 && (
-            <button className="badge" onClick={markSeen} title="확인한 것으로 표시">새 커밋 {shownFresh}</button>
+            <button className="badge" onClick={markSeen} data-tip="새 커밋을 확인한 것으로 표시">새 커밋 {shownFresh}</button>
           )}
-          <button className={`icon-btn${fetchError ? " danger" : ""}`} aria-label="git fetch" title={fetchError ? `fetch 실패: ${fetchError}` : "git fetch"} onClick={() => onFetch(repo.path)} disabled={fetching}>
+          <button className={`icon-btn${fetchError ? " danger" : ""}`} aria-label="git fetch" data-tip={fetchError ? `fetch 실패: ${fetchError}` : "이 레포에서 git fetch로 원격 변경 확인"} onClick={() => onFetch(repo.path)} disabled={fetching}>
             <Icon name="fetch" className={fetching ? "pulse" : ""} />
           </button>
           {onPathFilter && (
-            <button className={`icon-btn${pathFilter ? " on" : ""}`} aria-label="경로 필터" aria-pressed={!!pathFilter} title="이 경로를 바꾼 커밋만 보기"
+            <button className={`icon-btn${pathFilter ? " on" : ""}`} aria-label="경로 필터" aria-pressed={!!pathFilter} data-tip="경로·패턴을 바꾼 커밋만 보기"
               onClick={() => {
                 setFilterDraft((d) => (d === null ? pathFilter ?? "" : null));
                 requestAnimationFrame(() => filterInput.current?.focus());
@@ -968,28 +968,28 @@ function RepoTileImpl({
             </button>
           )}
           {onLabel && (
-            <button ref={labelBtn} className={`icon-btn${labelDraft ? " on" : ""}`} aria-label="별칭·이모지 편집" aria-expanded={!!labelDraft} title="별칭·이모지 편집"
+            <button ref={labelBtn} className={`icon-btn${labelDraft ? " on" : ""}`} aria-label="별칭·이모지 편집" aria-expanded={!!labelDraft} data-tip="별칭·이모지 편집 (이름 더블클릭)"
               onClick={() => (labelDraft ? closeLabel() : openLabel())}>
               <Icon name="edit" />
             </button>
           )}
-          <button className="icon-btn" aria-label="새로고침" onClick={() => onRefresh(repo.path)} disabled={log?.loading}>
+          <button className="icon-btn" aria-label="새로고침" data-tip="이 레포의 그래프 다시 읽기" onClick={() => onRefresh(repo.path)} disabled={log?.loading}>
             <Icon name="refresh" className={log?.loading ? "spin" : ""} />
           </button>
           {!maxed && onResize && (
             customW || customH ? (
-              <button className="size-btn" aria-label={`직접 조절한 크기 되돌리기 (현재 직접, 기본 ${sizeLabel(size)})`} title={`직접 조절한 크기를 ${sizeLabel(size)}(으)로 되돌리기`}
+              <button className="size-btn" aria-label={`직접 조절한 크기 되돌리기 (현재 직접, 기본 ${sizeLabel(size)})`} data-tip={`직접 조절한 크기를 ${sizeLabel(size)}(으)로 되돌리기`}
                 onClick={() => onResizeFree ? onResizeFree(repo.path, { w: null, h: null }) : onResize(repo.path, size)}>
                 직접
               </button>
             ) : (
-              <button className="size-btn" aria-label={`타일 크기 바꾸기 (현재 ${sizeLabel(size)})`} title="타일 크기 바꾸기 (작게 → 보통 → 크게 → 넓게)"
+              <button className="size-btn" aria-label={`타일 크기 바꾸기 (현재 ${sizeLabel(size)})`} data-tip="타일 크기 바꾸기 (작게 → 보통 → 크게 → 넓게)"
                 onClick={() => onResize(repo.path, nextSize(size))}>
                 {sizeLabel(size)}
               </button>
             )
           )}
-          <button className="icon-btn" aria-label={maxed ? "바둑판으로 복원" : "크게 보기"} onClick={() => onToggleMax(repo.path)}>
+          <button className="icon-btn" aria-label={maxed ? "바둑판으로 복원" : "크게 보기"} data-tip={maxed ? "바둑판으로 돌아가기 (Esc)" : "이 레포만 크게 보기"} onClick={() => onToggleMax(repo.path)}>
             <Icon name={maxed ? "shrink" : "expand"} />
           </button>
         </div>
@@ -1024,7 +1024,7 @@ function RepoTileImpl({
           }}>
           <div className="label-fields">
             <label className="sr" htmlFor={`${noteId}-emoji`}>이모지</label>
-            <input id={`${noteId}-emoji`} className="path-input label-emoji" value={labelDraft.emoji} placeholder="🙂" title="이모지 (⌃⌘Space로 입력기 열기)"
+            <input id={`${noteId}-emoji`} className="path-input label-emoji" value={labelDraft.emoji} placeholder="🙂" data-tip="이모지 (⌃⌘Space로 입력기 열기)"
               onChange={(e) => setLabelDraft({ ...labelDraft, emoji: nextEmoji(labelDraft.emoji, e.target.value) })} />
             <label className="sr" htmlFor={`${noteId}-alias`}>별칭</label>
             <input id={`${noteId}-alias`} className="path-input" value={labelDraft.alias} placeholder={`별칭 (실제 이름: ${repo.name})`} maxLength={60} autoFocus
@@ -1039,7 +1039,7 @@ function RepoTileImpl({
             ))}
           </div>
           <div className="label-actions">
-            {(label?.alias || label?.emoji) && <button type="button" className="link-btn" onClick={() => closeLabel(null)}>지우기</button>}
+            {(label?.alias || label?.emoji) && <button type="button" className="link-btn" data-tip="별칭과 이모지를 지우고 원래 이름으로" onClick={() => closeLabel(null)}>지우기</button>}
             <span className="grow" />
             <button type="button" className="link-btn" onClick={() => closeLabel()}>취소</button>
             <button type="submit" className="link-btn">저장</button>
@@ -1065,7 +1065,7 @@ function RepoTileImpl({
         <div className="path-bar">
           <Icon name="filter" size={12} />
           <span className="grow trunc">경로 <span className="mono">{pathFilter}</span>를 바꾼 커밋만 표시 중</span>
-          {onPathFilter && <button className="link-btn" onClick={() => onPathFilter(repo.path, null)}>필터 해제</button>}
+          {onPathFilter && <button className="link-btn" data-tip="경로 필터를 풀고 모든 커밋 보기" onClick={() => onPathFilter(repo.path, null)}>필터 해제</button>}
         </div>
       )}
       {rewritten && (
@@ -1092,7 +1092,7 @@ function RepoTileImpl({
       <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: detailOpen ? `calc(var(--body-h) + ${detailH}px)` : "var(--body-h)" }}>
         {pendingCount > 0 && (
           <div className="new-pill-wrap">
-            <button className="new-pill" onClick={jumpToNew}>↑ 새 커밋 {pendingCount}</button>
+            <button className="new-pill" data-tip="맨 위의 새 커밋으로 이동" onClick={jumpToNew}>↑ 새 커밋 {pendingCount}</button>
           </div>
         )}
         {!data && log?.error && <p className="error pad">{log.error}</p>}
@@ -1114,7 +1114,7 @@ function RepoTileImpl({
           <div className="resize-x" role="separator" aria-orientation="vertical" tabIndex={-1}
             aria-label={`${repo.name} 너비`} aria-valuemin={MIN_SPAN} aria-valuemax={gridCols * SUB_COLS} aria-valuenow={colSpan}
             aria-valuetext={`${+(colSpan / SUB_COLS).toFixed(2)}열`}
-            title="끌어서 너비 조절 · ← → 키 · 더블클릭하면 기본 너비"
+            data-tip="끌어서 너비 조절 · ← → 키 · 더블클릭하면 기본 너비"
             onPointerDown={(e) => onResizeStart(repo.path, "x", e, { cols: gridCols, span: colSpan, bodyH })}
             onDoubleClick={() => onResizeFree(repo.path, { w: null })}
             onKeyDown={(e) => {
@@ -1127,7 +1127,7 @@ function RepoTileImpl({
           <div className="resize-y" role="separator" aria-orientation="horizontal" tabIndex={-1}
             aria-label={`${repo.name} 높이`} aria-valuemin={MIN_BODY} aria-valuemax={MAX_BODY} aria-valuenow={bodyH}
             aria-valuetext={`${bodyH}px`}
-            title="끌어서 높이 조절 · ↑ ↓ 키 · 더블클릭하면 기본 높이"
+            data-tip="끌어서 높이 조절 · ↑ ↓ 키 · 더블클릭하면 기본 높이"
             onPointerDown={(e) => onResizeStart(repo.path, "y", e, { cols: gridCols, span: colSpan, bodyH })}
             onDoubleClick={() => onResizeFree(repo.path, { h: null })}
             onKeyDown={(e) => {
@@ -1137,7 +1137,7 @@ function RepoTileImpl({
               e.stopPropagation();
               onResizeFree(repo.path, { h: bodyH + dir * HEIGHT_STEP });
             }} />
-          <div className="resize-xy" aria-hidden="true" title="끌어서 크기 조절 · 더블클릭하면 기본 크기"
+          <div className="resize-xy" aria-hidden="true" data-tip="끌어서 크기 조절 · 더블클릭하면 기본 크기"
             onPointerDown={(e) => onResizeStart(repo.path, "xy", e, { cols: gridCols, span: colSpan, bodyH })}
             onDoubleClick={() => onResizeFree(repo.path, { w: null, h: null })} />
         </>
