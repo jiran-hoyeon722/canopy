@@ -9,6 +9,7 @@ const PATHS = {
   fetch: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14",
   warn: "M12 4 2.5 20h19L12 4zM12 10v4.5M12 17.5v.01",
   filter: "M4 5h16l-6.5 7.5V18l-3 1.5v-7z",
+  grip: "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01",
   command: "M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z",
 } as const;
 

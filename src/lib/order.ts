@@ -1,6 +1,6 @@
 import type { RepoInfo } from "./git";
 
-export type SortMode = "recent" | "name";
+export type SortMode = "recent" | "name" | "custom";
 
 export function sortPaths(repos: RepoInfo[], lastTime: (path: string) => number, mode: SortMode): string[] {
   const list = repos.slice();

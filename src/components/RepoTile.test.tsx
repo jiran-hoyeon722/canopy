@@ -630,3 +630,47 @@ describe("RepoTile P2 review fixes", () => {
     expect(row("작업 중 변경 2개 \\(레포 전체\\)")).toBeTruthy();
   });
 });
+
+describe("RepoTile layout controls", () => {
+  const renderTile = (extra: Record<string, unknown>) => {
+    const props = {
+      repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
+      onDragStart: vi.fn(), onMove: vi.fn(), onResize: vi.fn(), ...extra,
+    };
+    const view = render(<RepoTile {...props} log={state(base)} />);
+    return { props, view };
+  };
+
+  it("moves the tile with arrow keys on the handle", () => {
+    const { props } = renderTile({});
+    const handle = screen.getByRole("button", { name: "sample 옮기기" });
+    fireEvent.keyDown(handle, { key: "ArrowLeft" });
+    fireEvent.keyDown(handle, { key: "ArrowDown" });
+    fireEvent.keyDown(handle, { key: "a" });
+    expect(props.onMove.mock.calls).toEqual([["/w/sample", -1], ["/w/sample", 1]]);
+  });
+
+  it("starts a drag from the handle and cycles the size", () => {
+    const { props } = renderTile({ size: "large" });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "sample 옮기기" }));
+    expect(props.onDragStart).toHaveBeenCalledWith("/w/sample", expect.anything());
+    fireEvent.click(screen.getByRole("button", { name: "타일 크기: 크게" }));
+    expect(props.onResize).toHaveBeenCalledWith("/w/sample", "wide");
+  });
+
+  it("spans grid cells by size and marks the drop target", () => {
+    const { view } = renderTile({ size: "wide", colSpan: 3, rowSpan: 2, drop: "left" });
+    const tile = view.container.querySelector("article") as HTMLElement;
+    expect(tile.style.gridColumn).toBe("span 3");
+    expect(tile.className).toContain("size-wide");
+    expect(tile.className).toContain("drop-left");
+  });
+
+  it("hides layout controls and spans while maximized", () => {
+    const { view } = renderTile({ maxed: true, colSpan: 2, rowSpan: 4 });
+    expect(screen.queryByRole("button", { name: "sample 옮기기" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /타일 크기/ })).toBeNull();
+    expect((view.container.querySelector("article") as HTMLElement).style.gridColumn).toBe("");
+  });
+});
