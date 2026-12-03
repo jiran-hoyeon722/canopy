@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, type CSSProperties, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useBoard, useStored } from "./hooks/useBoard";
@@ -641,7 +641,7 @@ export default function App() {
               </span>
             )}
           </div>
-          <div role="group" aria-label="필터" className="row gap6">
+          <div role="group" aria-label="필터" className="row gap6" style={{ "--count-w": `${String(board.repos.length).length}ch` } as CSSProperties}>
             {chips.map(([id, label]) => (
               <button key={id} className={`chip${filter === id ? " on" : ""}`} aria-pressed={filter === id} data-tip={CHIP_TIPS[id]} onClick={() => pickFilter(id)}>
                 {label}
@@ -654,15 +654,17 @@ export default function App() {
             {shownChanged.length > 0 && (
               <button className="chip on" onClick={jumpToChanged} data-tip="화면 밖에서 바뀐 레포로 차례로 이동">변경 {shownChanged.length}</button>
             )}
-            {maxed && <button className="btn" onClick={unmax} data-tip="크게 보기를 닫고 모든 레포 보기 (Esc)">바둑판으로 돌아가기</button>}
             {statusText && <span className="toolbar-status dim small" title={statusText}>{statusText}</span>}
             <span className="sr" role="status">{status}</span>
           </div>
           <div className="row gap12 push">
-            <div role="group" aria-label="열 수" className="seg-group">
-              {[1, 2, 3].map((n) => (
-                <button key={n} className={`seg${cols === n && !maxed ? " on" : ""}`} aria-pressed={cols === n} disabled={!!maxed} data-tip={`한 줄에 레포 ${n}개씩 보기`} onClick={() => pickCols(n)}>{n}열</button>
-              ))}
+            <div className="stack">
+              <div role="group" aria-label="열 수" className={`seg-group${maxed ? " off" : ""}`}>
+                {[1, 2, 3].map((n) => (
+                  <button key={n} className={`seg${cols === n && !maxed ? " on" : ""}`} aria-pressed={cols === n} disabled={!!maxed} data-tip={`한 줄에 레포 ${n}개씩 보기`} onClick={() => pickCols(n)}>{n}열</button>
+                ))}
+              </div>
+              <button className={`btn${maxed ? "" : " off"}`} onClick={unmax} data-tip="크게 보기를 닫고 모든 레포 보기 (Esc)">바둑판으로 돌아가기</button>
             </div>
             <label className="check">
               정렬
