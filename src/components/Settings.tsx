@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Icon } from "./Icon";
+import { FONT_DEFAULT, FONT_MAX, FONT_MIN } from "../lib/font";
 
 export const APP_NAME = "Canopy";
 export const REPO_URL = "https://github.com/jiran-hoyeon722/canopy";
@@ -30,6 +31,19 @@ export function SettingsRow({ label, hint, control, children }: { label: string;
         {control}
       </div>
       {children}
+    </div>
+  );
+}
+
+export function FontSizeControl({ value, onChange }: { value: number; onChange: (px: number) => void }) {
+  return (
+    <div className="font-size-control">
+      <div role="group" aria-label="글자 크기" className="seg-group">
+        <button className="seg" aria-label="글자 작게" title="글자 작게" disabled={value <= FONT_MIN} onClick={() => onChange(Math.max(FONT_MIN, value - 1))}>−</button>
+        <output className="seg" aria-live="polite" aria-label="현재 글자 크기">{value}px</output>
+        <button className="seg" aria-label="글자 크게" title="글자 크게" disabled={value >= FONT_MAX} onClick={() => onChange(Math.min(FONT_MAX, value + 1))}>+</button>
+      </div>
+      <button className="link-btn" title={`기본 크기 (${FONT_DEFAULT}px)로 되돌리기`} disabled={value === FONT_DEFAULT} onClick={() => onChange(FONT_DEFAULT)}>기본값</button>
     </div>
   );
 }

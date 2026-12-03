@@ -43,7 +43,7 @@ const NEAR_MARGIN = "800px 0px";
 export const REVEAL_EVENT = "rgb-reveal";
 
 // The body keeps one height in both densities; the compact one fits more rows into it.
-const bodyHeight = (detailOpen: boolean, rows: number, baseRow: number) => rows * baseRow + (detailOpen ? DETAIL_H : 0) + 8;
+const bodyHeight = (detailOpen: boolean, rows: number, baseRow: number, detailH: number) => rows * baseRow + (detailOpen ? detailH : 0) + 8;
 
 // Shared by every tile: a fetch-all that updates many repos animates at most three of them.
 const rowSlots = createStagger(3, 80, 1_000);
@@ -175,6 +175,8 @@ function RepoTileImpl({
   const [filterDraft, setFilterDraft] = useState<string | null>(null);
   const ROW = rowH;
   const baseRow = Math.round(BASE_ROW * fontScale);
+  const detailH = Math.round(DETAIL_H * fontScale);
+  const px = (n: number) => `${Math.round(n * fontScale)}px`;
   const pathFilter = log?.filter;
   const noteId = useId();
   const rowId = (sha: string) => `${noteId}-row-${sha}`;
@@ -311,14 +313,14 @@ function RepoTileImpl({
     [later],
   );
 
-  // A density switch changes the row height; the next live update must anchor against the height on screen.
+  // A density or 글자 크기 switch changes the row height; the next live update must anchor against the height on screen.
   useLayoutEffect(() => {
-    if (layoutRef.current) layoutRef.current = { ...layoutRef.current, openSha: sel.a, row: ROW };
-  }, [sel.a, ROW]);
+    if (layoutRef.current) layoutRef.current = { ...layoutRef.current, openSha: sel.a, row: ROW, detail: detailH };
+  }, [sel.a, ROW, detailH]);
 
   // Runs before paint: keep the row under the user's eyes still, then decide how to announce what changed.
   useLayoutEffect(() => {
-    const next: RowLayout = { shas: items.map((c) => c.sha), openSha: sel.a, row: ROW, detail: DETAIL_H };
+    const next: RowLayout = { shas: items.map((c) => c.sha), openSha: sel.a, row: ROW, detail: detailH };
     const prev = layoutRef.current;
     layoutRef.current = next;
     const prevData = prevDataRef.current;
@@ -464,8 +466,8 @@ function RepoTileImpl({
     const raf = requestAnimationFrame(() => {
       const top = i * ROW;
       // The body is still growing toward its open height (CSS transition); measure against where it ends up.
-      const viewH = maxed ? body.clientHeight : Math.max(body.clientHeight, bodyHeight(true, bodyRows, baseRow));
-      const target = revealScrollTop(body.scrollTop, viewH, top, top + ROW + DETAIL_H);
+      const viewH = maxed ? body.clientHeight : Math.max(body.clientHeight, bodyHeight(true, bodyRows, baseRow, detailH));
+      const target = revealScrollTop(body.scrollTop, viewH, top, top + ROW + detailH);
       if (target === body.scrollTop) return;
       if (typeof body.scrollTo === "function") body.scrollTo({ top: target, behavior: reducedMotion() ? "auto" : "smooth" });
       else body.scrollTop = target;
@@ -628,7 +630,8 @@ function RepoTileImpl({
 
   const lx = (lane: number) => PAD + lane * LANE_W;
   const graphW = PAD * 2 + (graph.laneCount - 1) * LANE_W + 4;
-  const cols = compact ? `${graphW}px minmax(0,1fr) 62px` : `${graphW}px minmax(0,1fr) 92px 72px 62px`;
+  // The text columns grow with 글자 크기 so their text keeps fitting; the graph column keeps its lane geometry.
+  const cols = compact ? `${graphW}px minmax(0,1fr) ${px(62)}` : `${graphW}px minmax(0,1fr) ${px(92)} ${px(72)} ${px(62)}`;
 
   const endLabel = (sha: string) => (sha === WORKTREE ? "작업 디렉터리" : shortSha(sha));
   const rangeLabel = (aSha: string, bSha: string | null) => {
@@ -652,7 +655,7 @@ function RepoTileImpl({
     const dels = list.reduce((n, f) => n + (f.deletions ?? 0), 0);
     const label = rangeLabel(aSha, bSha);
     return (
-      <div className={`detail${compact ? " stacked" : ""}`} style={{ marginLeft: compact ? 24 : graphW, height: DETAIL_H - 8 }}>
+      <div className={`detail${compact ? " stacked" : ""}`} style={{ marginLeft: compact ? 24 : graphW, height: detailH - 8 }}>
         <div className="detail-meta">
           <div className="detail-title">{r ? `범위 ${endLabel(r.from)} … ${endLabel(r.to)} · 커밋 ${r.shas.size}개` : b ? `${label} 비교` : a.subject}</div>
           <dl>
@@ -1061,7 +1064,7 @@ function RepoTileImpl({
         <span>커밋</span>
       </div>
 
-      <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: bodyHeight(detailOpen, bodyRows, baseRow) }}>
+      <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: bodyHeight(detailOpen, bodyRows, baseRow, detailH) }}>
         {pendingCount > 0 && (
           <div className="new-pill-wrap">
             <button className="new-pill" onClick={jumpToNew}>↑ 새 커밋 {pendingCount}</button>

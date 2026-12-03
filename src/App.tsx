@@ -7,7 +7,7 @@ import { DiffDrawer } from "./components/DiffDrawer";
 import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
 import { ThemePanel } from "./components/ThemePanel";
-import { AboutSection, SettingsDialog, SettingsRow, SettingsSection } from "./components/Settings";
+import { AboutSection, FontSizeControl, SettingsDialog, SettingsRow, SettingsSection } from "./components/Settings";
 import { formatAgo } from "./lib/time";
 import { applyOrder, sortPaths, type SortMode } from "./lib/order";
 import { mergeOrder, moveBy, moveTo, normalizePaths, sameOrder, normalizeSizes, tileSpan, TILE_SIZES, type DropSide, type TileSize } from "./lib/layout";
@@ -18,7 +18,8 @@ import { gitIdentity, openIn, type Identity, type RepoLog } from "./lib/git";
 import type { PaletteCommand } from "./lib/palette";
 import { withViewTransition } from "./lib/transition";
 import { normalizeDensity, normalizeZoom, stepZoom, zoomLabel, type Density } from "./lib/zoom";
-import { FONT_DEFAULT, FONT_MAX, FONT_MIN, fontScale, normalizeFontSize, rowHeight } from "./lib/font";
+import { FONT_MAX, FONT_MIN, fontScale, rowHeight } from "./lib/font";
+import { useFontSize } from "./hooks/useFontSize";
 import { findTrunk, nameCommits } from "./lib/graph";
 import { isTypingTarget } from "./lib/nav";
 import { normalizeLabels, repoSearchText, repoTitle, withLabel, type RepoLabel, type RepoLabels } from "./lib/alias";
@@ -97,7 +98,7 @@ export default function App() {
   const [cursor, setCursor] = useState(-1);
   const [density, setDensity] = useStored<Density>("rgb.density", "comfortable", normalizeDensity);
   const [zoom, setZoom] = useStored<number>("rgb.zoom", 1, normalizeZoom);
-  const [fontSize, setFontSize] = useStored<number>("rgb.fontSize", FONT_DEFAULT, normalizeFontSize);
+  const [fontSize, setFontSize] = useFontSize();
   const [labels, setLabels] = useStored<RepoLabels>("rgb.labels", {}, normalizeLabels);
   const [laneTheme, setLaneTheme] = useStored<LaneTheme>("rgb.laneTheme", DEFAULT_THEME, normalizeLaneTheme);
   // Layout effect so a saved theme is in place before the first paint.
@@ -105,9 +106,6 @@ export default function App() {
     const root = document.documentElement.style;
     for (const [k, v] of Object.entries(laneVars(themeColors(laneTheme)))) root.setProperty(k, v);
   }, [laneTheme]);
-  useLayoutEffect(() => {
-    document.documentElement.style.setProperty("--fs", String(fontScale(fontSize)));
-  }, [fontSize]);
   // The tile the palette was opened from (maxed or holding focus), for "Finder에서 열기" and the like.
   const [palette, setPalette] = useState<{ ctx: string | null; opener: HTMLElement | null } | null>(null);
   const boardRef = useRef(board);
@@ -690,13 +688,7 @@ export default function App() {
                 </div>
               } />
             <SettingsRow label="글자 크기" hint={`UI 글자와 커밋 행 높이를 함께 조절합니다 (${FONT_MIN}–${FONT_MAX}px)`}
-              control={
-                <div role="group" aria-label="글자 크기" className="seg-group">
-                  <button className="seg" aria-label="글자 작게" title="글자 작게" disabled={fontSize <= FONT_MIN} onClick={() => setFontSize(Math.max(FONT_MIN, fontSize - 1))}>−</button>
-                  <button className="seg" aria-label={`기본 크기로 (현재 ${fontSize}px)`} title={`기본 크기 (${FONT_DEFAULT}px)`} onClick={() => setFontSize(FONT_DEFAULT)}>{fontSize}px</button>
-                  <button className="seg" aria-label="글자 크게" title="글자 크게" disabled={fontSize >= FONT_MAX} onClick={() => setFontSize(Math.min(FONT_MAX, fontSize + 1))}>+</button>
-                </div>
-              } />
+              control={<FontSizeControl value={fontSize} onChange={setFontSize} />} />
           </SettingsSection>
           <SettingsSection title="그래프">
             <SettingsRow label="행 간격" hint={density === "compact" ? `행 높이 ${rowHeight("compact", fontSize)}px: 한 타일에 더 많은 커밋` : `행 높이 ${rowHeight("comfortable", fontSize)}px`}

@@ -89,6 +89,9 @@ button:disabled { cursor: not-allowed; }
 .seg { height: 28px; min-width: 36px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: calc(12px * var(--fs)); }
 .seg.on { background: #2a3040; color: var(--text); }
 .seg:disabled { color: #5b626e; }
+.font-size-control { display: flex; align-items: center; gap: 6px; }
+.font-size-control output.seg { display: inline-flex; align-items: center; justify-content: center; color: var(--text); }
+.font-size-control .link-btn:disabled { color: #5b626e; background: transparent; }
 .btn { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-3); background: #181b21; font-size: calc(13px * var(--fs)); display: inline-flex; align-items: center; gap: 6px; }
 .btn:hover:not(:disabled) { background: #1f232b; }
 .theme-list { display: flex; flex-direction: column; gap: 2px; }
@@ -137,12 +140,12 @@ button:disabled { cursor: not-allowed; }
 .empty { padding: 80px 0; display: flex; flex-direction: column; align-items: center; gap: 16px; color: var(--muted); text-align: center; }
 
 .grid { display: grid; gap: 16px; align-items: stretch; grid-auto-flow: row dense; }
-.tile { transition: box-shadow var(--dur-fast) var(--ease-std), opacity var(--dur-med) var(--ease-std); background: var(--card); border: 1px solid var(--line-2); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; content-visibility: auto; contain-intrinsic-size: auto 360px; }
+.tile { transition: box-shadow var(--dur-fast) var(--ease-std), opacity var(--dur-med) var(--ease-std); background: var(--card); border: 1px solid var(--line-2); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; content-visibility: auto; contain-intrinsic-size: auto calc(360px * var(--fs)); }
 .tile.dimmed { opacity: 0.45; }
 .tile.seen { opacity: 0.6; }
 .tile.changed { box-shadow: inset 3px 0 0 var(--accent); }
-.tile.size-small { contain-intrinsic-size: auto 200px; }
-.tile.size-large { contain-intrinsic-size: auto 820px; }
+.tile.size-small { contain-intrinsic-size: auto calc(200px * var(--fs)); }
+.tile.size-large { contain-intrinsic-size: auto calc(820px * var(--fs)); }
 .tile.drop-source { opacity: 0.4; }
 .tile.drop-left { box-shadow: -2px 0 0 var(--accent), inset 3px 0 0 var(--accent); }
 .tile.drop-right { box-shadow: 2px 0 0 var(--accent), inset -3px 0 0 var(--accent); }
