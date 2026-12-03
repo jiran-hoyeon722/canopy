@@ -14,7 +14,11 @@ fail() { printf '오류: %s\n' "$*" >&2; exit 1; }
 
 WORK_DIR=""
 MOUNT_POINT=""
+STAGING=""
 cleanup() {
+  if [[ -n "$STAGING" ]]; then
+    rm -rf "$STAGING"
+  fi
   if [[ -n "$MOUNT_POINT" ]]; then
     hdiutil detach -quiet "$MOUNT_POINT" >/dev/null 2>&1 || hdiutil detach -force -quiet "$MOUNT_POINT" >/dev/null 2>&1 || true
   fi
@@ -70,6 +74,9 @@ main() {
 
   local install_dir="${INSTALL_DIR:-/Applications}"
   install_dir="${install_dir%/}"
+  if [[ ! -d "$install_dir" && -n "${INSTALL_DIR:-}" ]]; then
+    mkdir -p "$install_dir" 2>/dev/null || fail "설치 위치를 만들지 못했습니다: $install_dir"
+  fi
   [[ -d "$install_dir" ]] || fail "설치 위치가 없습니다: $install_dir"
   [[ -w "$install_dir" ]] || fail "설치 위치에 쓸 권한이 없습니다: $install_dir (INSTALL_DIR=~/Applications 로 바꾸거나 관리자 계정으로 실행하세요)"
 
@@ -95,12 +102,13 @@ main() {
   quit_running_app "$install_dir"
 
   local dest="$install_dir/$APP_NAME"
-  local staging="$install_dir/.$APP_NAME.installing.$$"
+  STAGING="$install_dir/.$APP_NAME.installing.$$"
   info "$dest 에 설치합니다"
-  rm -rf "$staging"
-  ditto "$MOUNT_POINT/$APP_NAME" "$staging" || { rm -rf "$staging"; fail "앱을 복사하지 못했습니다: $staging"; }
-  rm -rf "$dest" || { rm -rf "$staging"; fail "기존 앱을 지우지 못했습니다: $dest"; }
-  mv "$staging" "$dest" || fail "앱을 옮기지 못했습니다: $dest"
+  rm -rf "$STAGING"
+  ditto "$MOUNT_POINT/$APP_NAME" "$STAGING" || fail "앱을 복사하지 못했습니다: $STAGING"
+  rm -rf "$dest" || fail "기존 앱을 지우지 못했습니다: $dest"
+  mv "$STAGING" "$dest" || fail "앱을 옮기지 못했습니다: $dest"
+  STAGING=""
 
   # Gatekeeper가 서명 없는 앱을 막지 않도록 다운로드 격리 표시를 지운다.
   xattr -dr com.apple.quarantine "$dest" 2>/dev/null || true

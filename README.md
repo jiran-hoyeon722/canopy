@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/jiran-hoyeon722/canopy/main/install
 | 환경 변수 | 설명 | 예시 |
 |-----------|------|------|
 | `CANOPY_VERSION` | 특정 버전 설치 (기본: 최신) | `CANOPY_VERSION=v0.3.0` |
-| `INSTALL_DIR` | 설치 위치 (기본: `/Applications`) | `INSTALL_DIR=~/Applications` |
+| `INSTALL_DIR` | 설치 위치 (기본: `/Applications`). 폴더가 없으면 만듭니다 | `INSTALL_DIR=~/Applications` |
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/jiran-hoyeon722/canopy/main/install.sh | CANOPY_VERSION=v0.3.0 bash
@@ -70,6 +70,8 @@ Canopy가 Apple Developer ID로 서명·공증되지 않은 빌드라서, 인터
    ```
 
 2. **시스템 설정에서 허용하기**: 경고 창을 닫은 뒤 **시스템 설정 → 개인정보 보호 및 보안**으로 가서 아래쪽 보안 항목의 **"그래도 열기"**를 누르고, 다시 뜨는 확인 창에서 한 번 더 엽니다.
+
+macOS가 "'Canopy'이(가) 손상되었기 때문에 열 수 없습니다"라고 하면 시스템 설정에 "그래도 열기" 버튼이 나오지 않으므로 1번 방법만 통합니다.
 
 한 줄 설치 스크립트는 1번을 자동으로 해 주므로 이 경고가 뜨지 않습니다. 앱이 Developer ID로 서명·공증되면 이 경고 자체가 사라집니다.
 
