@@ -801,9 +801,12 @@ describe("RepoTile layout controls", () => {
   });
 
   it("spans grid cells by size and marks the drop target", () => {
-    const { view } = renderTile({ size: "wide", colSpan: 3, rowSpan: 2, drop: "left" });
+    const { view } = renderTile({ size: "wide", colSpan: 36, rowSpan: 2, drop: "left" });
     const tile = view.container.querySelector("article") as HTMLElement;
-    expect(tile.style.gridColumn).toBe("span 3");
+    expect(tile.style.gridColumn).toBe("span var(--col-span)");
+    expect(tile.style.getPropertyValue("--col-span")).toBe("36");
+    expect(tile.style.gridRow).toBe("span var(--row-span)");
+    expect(tile.style.getPropertyValue("--row-span")).toBe("2");
     expect(tile.className).toContain("size-wide");
     expect(tile.className).toContain("drop-left");
   });
@@ -812,6 +815,42 @@ describe("RepoTile layout controls", () => {
     const { view } = renderTile({ maxed: true, colSpan: 2, rowSpan: 4 });
     expect(screen.queryByRole("button", { name: "sample 옮기기" })).toBeNull();
     expect(screen.queryByRole("button", { name: /타일 크기/ })).toBeNull();
+    expect(screen.queryByRole("separator")).toBeNull();
     expect((view.container.querySelector("article") as HTMLElement).style.gridColumn).toBe("");
+  });
+
+  it("resizes from the edge handles with the keyboard and resets on double-click", () => {
+    const onResizeFree = vi.fn();
+    const onResizeStart = vi.fn();
+    const { view } = renderTile({ colSpan: 12, bodyH: 320, gridCols: 2, customH: true, onResizeFree, onResizeStart });
+    const width = screen.getByRole("separator", { name: "sample 너비" });
+    const height = screen.getByRole("separator", { name: "sample 높이" });
+    expect(width.getAttribute("aria-valuemax")).toBe("24");
+    fireEvent.keyDown(width, { key: "ArrowRight" });
+    fireEvent.keyDown(height, { key: "ArrowUp" });
+    fireEvent.doubleClick(height);
+    fireEvent.doubleClick(view.container.querySelector(".resize-xy")!);
+    expect(onResizeFree.mock.calls).toEqual([
+      ["/w/sample", { w: 13 }], ["/w/sample", { h: 268 }], ["/w/sample", { h: null }], ["/w/sample", { w: null, h: null }],
+    ]);
+    fireEvent.pointerDown(width);
+    expect(onResizeStart).toHaveBeenCalledWith("/w/sample", "x", expect.anything(), { cols: 2, span: 12, bodyH: 320 });
+    const tile = view.container.querySelector("article") as HTMLElement;
+    expect(tile.className).toContain("sized");
+    expect(tile.style.getPropertyValue("--body-h")).toBe("320px");
+    expect(body(view.container).style.height).toBe("var(--body-h)");
+    expect(width.tabIndex).toBe(-1);
+    expect(height.tabIndex).toBe(-1);
+  });
+
+  it("shows a manual size on the size button and clears it on the first click", () => {
+    const onResizeFree = vi.fn();
+    const onResize = vi.fn();
+    renderTile({ size: "normal", customW: true, onResize, onResizeFree, onResizeStart: vi.fn() });
+    const btn = screen.getByRole("button", { name: /직접 조절한 크기 되돌리기/ });
+    expect(btn.textContent).toBe("직접");
+    fireEvent.click(btn);
+    expect(onResizeFree).toHaveBeenCalledWith("/w/sample", { w: null, h: null });
+    expect(onResize).not.toHaveBeenCalled();
   });
 });

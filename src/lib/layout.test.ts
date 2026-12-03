@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { dropSide, mergeOrder, moveBy, moveTo, nextSize, normalizePaths, normalizeSizes, sameOrder, tileSpan } from "./layout";
+import {
+  bodyPx, clampBody, dropSide, MAX_BODY, mergeOrder, MIN_BODY, MIN_SPAN, moveBy, moveTo, nextSize, normalizeCustom, normalizePaths, normalizeSizes,
+  resolveTile, rowSpanFor, sameOrder, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom,
+} from "./layout";
 
 describe("moveTo", () => {
   const order = ["a", "b", "c", "d"];
@@ -92,5 +95,59 @@ describe("sameOrder", () => {
   it("catches a drop that leaves the order as it was", () => {
     const order = ["a", "b", "c"];
     expect(sameOrder(moveTo(order, "a", "b", "before"), order)).toBe(true);
+  });
+});
+
+describe("free resize", () => {
+  it("defaults to the preset in grid tracks and preset body height", () => {
+    expect(resolveTile("normal", 2)).toEqual({ col: SUB_COLS, row: 2, bodyH: bodyPx(12), customW: false, customH: false });
+    expect(resolveTile("wide", 3).col).toBe(3 * SUB_COLS);
+    expect(resolveTile("large", 3)).toMatchObject({ col: 2 * SUB_COLS, row: 4 });
+  });
+
+  it("lets a manual size override the preset and clamps width to the column count", () => {
+    expect(resolveTile("large", 3, { w: 18 })).toMatchObject({ col: 18, row: 4, customW: true, customH: false });
+    expect(resolveTile("normal", 1, { w: 30 }).col).toBe(SUB_COLS);
+    const t = resolveTile("normal", 2, { h: bodyPx(24) });
+    expect(t).toMatchObject({ bodyH: bodyPx(24), row: 4, customH: true });
+    expect(resolveTile("small", 2, { h: MIN_BODY }).row).toBe(1);
+    expect(t.row).toBe(rowSpanFor(t.bodyH));
+  });
+
+  it("snaps a dragged width to the nearest track", () => {
+    // 2 columns, 24 tracks, 16px gaps: a track plus its gap is (968 + 16) / 24 = 41px.
+    expect(snapSpan(41 * 12 - 16, 968, 16, 2)).toBe(12);
+    expect(snapSpan(41 * 13 - 16 + 15, 968, 16, 2)).toBe(13);
+    expect(snapSpan(5000, 968, 16, 2)).toBe(24);
+    expect(snapSpan(1, 968, 16, 2)).toBe(MIN_SPAN);
+  });
+
+  it("clamps heights", () => {
+    expect(clampBody(10)).toBe(MIN_BODY);
+    expect(clampBody(1e6)).toBe(MAX_BODY);
+    expect(clampBody(400.4)).toBe(400);
+  });
+
+  it("patches one axis at a time and drops empty entries", () => {
+    let s = withCustom({}, "/a", { w: 15 });
+    expect(s).toEqual({ "/a": { w: 15 } });
+    s = withCustom(s, "/a", { h: 500 });
+    expect(s).toEqual({ "/a": { w: 15, h: 500 } });
+    s = withCustom(s, "/a", { w: null });
+    expect(s).toEqual({ "/a": { h: 500 } });
+    expect(withCustom(s, "/a", { h: null })).toEqual({});
+  });
+
+  it("steps from the current size", () => {
+    expect(stepTile("normal", 2, undefined, "w", 1)).toEqual({ w: SUB_COLS + 3 });
+    expect(stepTile("normal", 2, { w: 24 }, "w", 1)).toEqual({ w: 24 });
+    expect(stepTile("normal", 2, undefined, "h", -1, 1)).toEqual({ h: bodyPx(12) - 1 });
+    expect(stepTile("small", 2, undefined, "h", -1)).toEqual({ h: MIN_BODY });
+  });
+
+  it("keeps only valid stored sizes", () => {
+    expect(normalizeCustom({ "/a": { w: 7.4, h: 9999 }, "/b": { w: "x" }, "/c": null, "/d": { h: 1 } }))
+      .toEqual({ "/a": { w: 7, h: MAX_BODY }, "/d": { h: MIN_BODY } });
+    expect(normalizeCustom([])).toEqual({});
   });
 });

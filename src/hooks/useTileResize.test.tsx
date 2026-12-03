@@ -1,0 +1,107 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useTileResize, type ResizeAxis } from "./useTileResize";
+import { MIN_BODY, rowSpanFor } from "../lib/layout";
+
+function Board({ onCommit }: { onCommit: (path: string, patch: object) => void }) {
+  const start = useTileResize(onCommit);
+  return (
+    <div className="grid">
+      <article data-path="/a" style={{ ["--col-span" as string]: 12, ["--body-h" as string]: "320px", ["--row-span" as string]: 2 }}>
+        {(["x", "y", "xy"] as ResizeAxis[]).map((axis) => (
+          <div key={axis} data-testid={axis} onPointerDown={(e) => start("/a", axis, e, { cols: 2, span: 12, bodyH: 320 })} />
+        ))}
+      </article>
+    </div>
+  );
+}
+
+const move = (x: number, y: number, buttons = 1) => act(() => { window.dispatchEvent(Object.assign(new Event("pointermove"), { clientX: x, clientY: y, buttons })); });
+const up = () => act(() => { window.dispatchEvent(new Event("pointerup")); });
+
+beforeEach(() => {
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { cb(0); return 0; });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("useTileResize", () => {
+  const setup = (axis: ResizeAxis) => {
+    const onCommit = vi.fn();
+    const view = render(<Board onCommit={onCommit} />);
+    const tile = view.container.querySelector<HTMLElement>("[data-path]")!;
+    const grid = tile.parentElement!;
+    // 2 columns = 24 tracks, 16px gaps: a track plus its gap is (968 + 16) / 24 = 41px; a 12-track tile is 476px.
+    Object.defineProperty(grid, "clientWidth", { value: 968 });
+    grid.style.columnGap = "16px";
+    vi.spyOn(tile, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 476, height: 400 } as DOMRect);
+    fireEvent.pointerDown(view.getByTestId(axis), { button: 0, clientX: 476, clientY: 400 });
+    return { onCommit, tile };
+  };
+
+  it("previews the width through the CSS variable and commits it once on release", () => {
+    const { onCommit, tile } = setup("x");
+    move(476 + 41 * 3, 900);
+    expect(tile.style.getPropertyValue("--col-span")).toBe("15");
+    expect(tile.style.getPropertyValue("--body-h")).toBe("320px");
+    expect(onCommit).not.toHaveBeenCalled();
+    up();
+    expect(onCommit).toHaveBeenCalledWith("/a", { w: 15 });
+  });
+
+  it("resizes the height in px, clamped, and marks the tile as resizing until release", () => {
+    const { onCommit, tile } = setup("y");
+    move(0, 0);
+    expect(tile.style.getPropertyValue("--body-h")).toBe(`${MIN_BODY}px`);
+    expect(tile.dataset.resizing).toBe("y");
+    up();
+    expect(tile.dataset.resizing).toBeUndefined();
+    expect(onCommit).toHaveBeenCalledWith("/a", { h: MIN_BODY });
+  });
+
+  it("keeps the row span in step with the previewed height", () => {
+    const { tile } = setup("y");
+    move(476, 400 + 26 * 12);
+    expect(tile.style.getPropertyValue("--row-span")).toBe(String(rowSpanFor(320 + 26 * 12)));
+    expect(tile.style.getPropertyValue("--row-span")).toBe("4");
+    move(476, 400);
+    expect(tile.style.getPropertyValue("--row-span")).toBe("2");
+  });
+
+  it("keeps its drag state when React rewrites the className mid-drag", () => {
+    const { tile } = setup("xy");
+    tile.className = "tile changed";
+    move(476, 500);
+    expect(tile.dataset.resizing).toBe("xy");
+  });
+
+  it("drags both edges from the corner", () => {
+    const { onCommit } = setup("xy");
+    move(476 - 41 * 2, 450);
+    up();
+    expect(onCommit).toHaveBeenCalledWith("/a", { w: 10, h: 370 });
+  });
+
+  it("restores the size on Escape and commits nothing", () => {
+    const { onCommit, tile } = setup("y");
+    move(476, 600);
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect(tile.style.getPropertyValue("--body-h")).toBe("320px");
+    expect(tile.style.getPropertyValue("--row-span")).toBe("2");
+    expect(tile.dataset.resizing).toBeUndefined();
+    up();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it("treats a click without movement as no change", () => {
+    const { onCommit } = setup("xy");
+    up();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+});

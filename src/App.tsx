@@ -10,8 +10,12 @@ import { ThemePanel } from "./components/ThemePanel";
 import { AboutSection, SettingsDialog, SettingsRow, SettingsSection } from "./components/Settings";
 import { formatAgo } from "./lib/time";
 import { applyOrder, sortPaths, type SortMode } from "./lib/order";
-import { mergeOrder, moveBy, moveTo, normalizePaths, sameOrder, normalizeSizes, tileSpan, TILE_SIZES, type DropSide, type TileSize } from "./lib/layout";
+import {
+  mergeOrder, moveBy, moveTo, normalizeCustom, normalizePaths, resolveTile, sameOrder, normalizeSizes, stepTile, SUB_COLS, TILE_SIZES, withCustom,
+  type CustomPatch, type DropSide, type TileCustom, type TileSize,
+} from "./lib/layout";
 import { useTileDrag } from "./hooks/useTileDrag";
+import { useTileResize } from "./hooks/useTileResize";
 import { FETCH_INTERVALS, intervalLabel } from "./lib/schedule";
 import { freshView, normalizeFilter, type Filter } from "./lib/filter";
 import { gitIdentity, openIn, type Identity, type RepoLog } from "./lib/git";
@@ -44,6 +48,7 @@ const SHORTCUTS: [string, string][] = [
   ["Enter  ⌘G", "다음 검색 결과 (⇧ 이전)"],
   ["⌘R", "동기화"],
   ["⠿ 끌기  /  ← →", "타일 순서 바꾸기 (손잡이에서)"],
+  ["가장자리 끌기", "타일 너비 · 높이 조절 (더블클릭하면 기본 크기)"],
   ["⌘+  ⌘−  ⌘0", "화면 확대 · 축소 · 원래 크기"],
   ["⇧ 클릭", "선택한 커밋부터 범위 비교"],
   ["Esc", "메뉴 → diff → 환경설정 → 상세 → 크게 보기 순으로 닫기"],
@@ -84,6 +89,7 @@ export default function App() {
   const [sortMode, setSortMode] = useStored<SortMode>("rgb.sort", "recent", (v) => (v === "name" || v === "custom" ? v : "recent"));
   const [customOrder, setCustomOrder] = useStored<string[]>("rgb.customOrder", [], normalizePaths);
   const [sizes, setSizes] = useStored<Record<string, TileSize>>("rgb.tileSizes", {}, normalizeSizes);
+  const [custom, setCustom] = useStored<Record<string, TileCustom>>("rgb.tileCustom", {}, normalizeCustom);
   const [order, setOrder] = useState<string[]>([]);
   const [changed, setChanged] = useState<string[]>([]);
   const [status, setStatus] = useState("");
@@ -225,13 +231,23 @@ export default function App() {
       announce(`${name} ${paths.current.visible.indexOf(path) + 1}번째로 이동`);
     });
   }, [saveOrder, announce]);
+  // A preset replaces any size dragged by hand.
   const resizeTile = useCallback((path: string, size: TileSize) =>
-    transition(() => setSizes((prev) => {
-      const next = { ...prev };
-      if (size === "normal") delete next[path];
-      else next[path] = size;
-      return next;
-    })), [transition]);
+    transition(() => {
+      setSizes((prev) => {
+        const next = { ...prev };
+        if (size === "normal") delete next[path];
+        else next[path] = size;
+        return next;
+      });
+      setCustom((prev) => withCustom(prev, path, { w: null, h: null }));
+    }), [transition]);
+  const resizeFree = useCallback((path: string, patch: CustomPatch) => setCustom((prev) => withCustom(prev, path, patch)), [setCustom]);
+  const startResize = useTileResize(resizeFree);
+  const resetSizes = (size?: TileSize) => transition(() => {
+    setSizes(size ? Object.fromEntries(board.repos.map((r) => [r.path, size])) : {});
+    setCustom({});
+  });
   const pickSort = (mode: SortMode) => {
     if (mode === "custom" && !customOrder.length) setCustomOrder(orderedPaths);
     setSortMode(mode);
@@ -451,9 +467,14 @@ export default function App() {
         list.push(
           { id: "ctx:earlier", group: n, label: "앞으로 옮기기", keywords: [n, "순서", "이동"], run: () => moveTile(ctx, -1) },
           { id: "ctx:later", group: n, label: "뒤로 옮기기", keywords: [n, "순서", "이동"], run: () => moveTile(ctx, 1) },
-          ...TILE_SIZES.filter((s) => s.id !== (sizes[ctx] ?? "normal")).map((s): PaletteCommand => (
+          ...TILE_SIZES.filter((s) => s.id !== (sizes[ctx] ?? "normal") || custom[ctx]).map((s): PaletteCommand => (
             { id: `ctx:size:${s.id}`, group: n, label: `타일 크기: ${s.label}`, keywords: [n, "크기", "size"], run: () => resizeTile(ctx, s.id) }
           )),
+          ...([["w", 1, "넓히기"], ["w", -1, "좁히기"], ["h", 1, "높이기"], ["h", -1, "낮추기"]] as const).map(([axis, dir, label]): PaletteCommand => ({
+            id: `ctx:grow:${axis}${dir}`, group: n, label: `타일 ${label}`, keywords: [n, "크기", "너비", "높이", "size", "resize"],
+            run: () => resizeFree(ctx, stepTile(sizes[ctx] ?? "normal", cols, custom[ctx], axis, dir)),
+          })),
+          ...(custom[ctx] ? [{ id: "ctx:size:free-reset", group: n, label: "직접 조절한 크기 되돌리기", keywords: [n, "크기", "초기화"], run: () => resizeFree(ctx, { w: null, h: null }) }] : []),
         );
       }
       if (board.pathFilters[ctx]) list.push({ id: "ctx:unfilter", group: n, label: "경로 필터 해제", keywords: [n, board.pathFilters[ctx]], run: () => board.setPathFilter(ctx, null) });
@@ -465,8 +486,8 @@ export default function App() {
       ...(freshTotal > 0 ? [{ id: "seen", group: "동작", label: "새 커밋 모두 확인", keywords: ["읽음"], run: board.markAllSeen }] : []),
       ...chips.map(([id, label]): PaletteCommand => ({ id: `filter:${id}`, group: "필터", label: `필터: ${label}`, keywords: ["보기"], run: () => pickFilter(id) })),
       ...[1, 2, 3].map((n): PaletteCommand => ({ id: `cols:${n}`, group: "보기", label: `${n}열로 보기`, keywords: ["열", "column", "레이아웃"], run: () => transition(() => { setMaxed(null); setCols(n); }) })),
-      { id: "sizes:reset", group: "보기", label: "레이아웃: 모든 타일 보통 크기", keywords: ["크기", "프리셋", "초기화"], run: () => transition(() => setSizes({})) },
-      { id: "sizes:small", group: "보기", label: "레이아웃: 모든 타일 작게", keywords: ["크기", "프리셋", "한눈에"], run: () => transition(() => setSizes(Object.fromEntries(board.repos.map((r) => [r.path, "small" as const])))) },
+      { id: "sizes:reset", group: "보기", label: "레이아웃: 모든 타일 보통 크기", keywords: ["크기", "프리셋", "초기화"], run: () => resetSizes() },
+      { id: "sizes:small", group: "보기", label: "레이아웃: 모든 타일 작게", keywords: ["크기", "프리셋", "한눈에"], run: () => resetSizes("small") },
       { id: "remote", group: "보기", label: showRemote ? "원격 브랜치 숨기기" : "원격 브랜치 표시", keywords: ["remote", "origin"], run: () => setShowRemote(!showRemote) },
       { id: "density", group: "보기", label: density === "compact" ? "행 간격: 편안하게" : "행 간격: 촘촘하게", keywords: ["밀도", "density", "compact"], run: () => setDensity(density === "compact" ? "comfortable" : "compact") },
       { id: "zoom-in", group: "보기", label: "화면 확대", hint: "⌘+", keywords: ["zoom", "크게"], run: () => changeZoom(stepZoom(zoom, 1)) },
@@ -620,11 +641,11 @@ export default function App() {
         )}
 
         {visible.length === 0 ? renderEmpty() : (
-          <section className="grid" aria-label="레포 그래프" style={{ gridTemplateColumns: `repeat(${maxed ? 1 : cols}, minmax(0, 1fr))` }}>
+          <section className="grid" aria-label="레포 그래프" style={{ gridTemplateColumns: `repeat(${maxed ? 1 : cols * SUB_COLS}, minmax(0, 1fr))` }}>
             {visible.map((r) => {
               const m = matches.get(r.path);
               const size = sizes[r.path] ?? "normal";
-              const span = tileSpan(size, cols);
+              const span = resolveTile(size, cols, custom[r.path]);
               return (
                 <RepoTile
                   key={r.path}
@@ -632,7 +653,7 @@ export default function App() {
                   label={labels[r.path]}
                   onLabel={onLabel}
                   log={board.logs[r.path]}
-                  compact={!maxed && cols >= 3 && span.col < 2}
+                  compact={!maxed && cols >= 3 && span.col < 2 * SUB_COLS}
                   maxed={maxed === r.path}
                   showRemote={showRemote}
                   freshCount={board.freshCount(r.path)}
@@ -656,11 +677,16 @@ export default function App() {
                   size={size}
                   colSpan={span.col}
                   rowSpan={span.row}
-                  bodyRows={span.bodyRows}
+                  bodyH={span.bodyH}
+                  gridCols={cols}
+                  customW={span.customW}
+                  customH={span.customH}
                   drop={dropMark(r.path)}
                   onDragStart={startDrag}
                   onMove={moveTile}
                   onResize={resizeTile}
+                  onResizeStart={startResize}
+                  onResizeFree={resizeFree}
                 />
               );
             })}
