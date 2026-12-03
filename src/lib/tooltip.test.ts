@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { placeTip, TIP_GAP, TIP_MARGIN, withDescribedBy } from "./tooltip";
+import { clippedOut, placeTip, TIP_GAP, TIP_MARGIN, withDescribedBy } from "./tooltip";
 
 const view = { width: 800, height: 600 };
 const tip = { width: 100, height: 24 };
@@ -35,5 +35,17 @@ describe("withDescribedBy", () => {
     expect(withDescribedBy("note t", "t", true)).toBe("note t");
     expect(withDescribedBy("note t", "t", false)).toBe("note");
     expect(withDescribedBy("t", "t", false)).toBeNull();
+  });
+});
+
+describe("clippedOut", () => {
+  const box = { left: 100, top: 100, width: 400, height: 400 };
+  it("keeps an anchor that is inside or only partly cut off", () => {
+    expect(clippedOut({ left: 120, top: 120, width: 30, height: 30 }, [box])).toBe(false);
+    expect(clippedOut({ left: 120, top: 90, width: 30, height: 30 }, [box])).toBe(false);
+  });
+  it("flags an anchor scrolled wholly out of any clipping box", () => {
+    expect(clippedOut({ left: 120, top: -80, width: 30, height: 30 }, [box])).toBe(true);
+    expect(clippedOut({ left: 120, top: 120, width: 30, height: 30 }, [box, { left: 0, top: 300, width: 800, height: 300 }])).toBe(true);
   });
 });

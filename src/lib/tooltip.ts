@@ -27,6 +27,12 @@ export function placeTip(anchor: Box, tip: { width: number; height: number }, vi
   return { left: Math.round(left), top: Math.round(top), side };
 }
 
+// True when the anchor lies wholly outside any of the boxes that clip it (the viewport, scrolling ancestors).
+export function clippedOut(anchor: Box, clips: Box[]) {
+  return clips.some((c) =>
+    anchor.top + anchor.height < c.top || anchor.top > c.top + c.height || anchor.left + anchor.width < c.left || anchor.left > c.left + c.width);
+}
+
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(v, Math.max(min, max)));
 
 // Adds or removes one id in a space-separated aria-describedby list, keeping whatever the element already pointed to.

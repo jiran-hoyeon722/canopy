@@ -136,4 +136,67 @@ describe("TooltipLayer", () => {
       window.removeEventListener("keydown", under, true);
     }
   });
+
+  it("lets Esc through to a dialog so one press closes the dialog and its tip", () => {
+    render(
+      <>
+        <div role="dialog"><button data-tip="닫기 (Esc)">x</button></div>
+        <TooltipLayer />
+      </>,
+    );
+    const close = screen.getByRole("button", { name: "x" });
+    const dialog = vi.fn();
+    window.addEventListener("keydown", dialog, true);
+    try {
+      fireEvent.keyDown(document.body, { key: "Tab" });
+      act(() => close.focus());
+      expect(tip()?.textContent).toBe("닫기 (Esc)");
+      dialog.mockClear();
+      fireEvent.keyDown(close, { key: "Escape" });
+      expect(tip()).toBeNull();
+      expect(dialog).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("keydown", dialog, true);
+    }
+  });
+
+  it("follows its anchor when layout moves it without a scroll or resize", () => {
+    const { fetch } = setup();
+    let top = 100;
+    fetch.getBoundingClientRect = () => ({ left: 200, top, width: 40, height: 20, right: 240, bottom: top + 20, x: 200, y: top, toJSON() {} }) as DOMRect;
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => fetch.focus());
+    const el = document.querySelector<HTMLElement>("[role=tooltip]")!;
+    act(() => vi.advanceTimersByTime(50));
+    expect(el.style.top).toBe("126px");
+    top = 146;
+    act(() => vi.advanceTimersByTime(50));
+    expect(el.style.top).toBe("172px");
+  });
+
+  it("hides a focused tip whose anchor scrolled out of its scrolling dialog", () => {
+    render(
+      <>
+        <div className="box" style={{ overflow: "auto" }}><button data-tip="닫기 (Esc)">x</button></div>
+        <TooltipLayer />
+      </>,
+    );
+    const close = screen.getByRole("button", { name: "x" });
+    const box = document.querySelector<HTMLElement>(".box")!;
+    const rect = (left: number, top: number, width: number, height: number) =>
+      ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() {} }) as DOMRect;
+    box.getBoundingClientRect = () => rect(100, 100, 400, 400);
+    let top = 120;
+    close.getBoundingClientRect = () => rect(450, top, 30, 30);
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => close.focus());
+    const el = document.querySelector<HTMLElement>("[role=tooltip]")!;
+    expect(el.style.visibility).not.toBe("hidden");
+    top = -80;
+    act(() => { box.dispatchEvent(new Event("scroll")); });
+    expect(el.style.visibility).toBe("hidden");
+    top = 120;
+    act(() => { box.dispatchEvent(new Event("scroll")); });
+    expect(el.style.visibility).not.toBe("hidden");
+  });
 });

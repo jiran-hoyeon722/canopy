@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { placeTip, withDescribedBy, type TipPlacement } from "../lib/tooltip";
+import { clippedOut, placeTip, withDescribedBy, type Box, type TipPlacement } from "../lib/tooltip";
 
 export const TIP_DELAY_MS = 500;
 
@@ -10,6 +10,20 @@ const describe = (el: HTMLElement, id: string, on: boolean) => {
   const next = withDescribedBy(el.getAttribute("aria-describedby"), id, on);
   if (next) el.setAttribute("aria-describedby", next);
   else el.removeAttribute("aria-describedby");
+};
+
+const rectKey = (r: DOMRect) => `${r.left},${r.top},${r.width},${r.height}`;
+
+const scrollClips = (el: HTMLElement) => {
+  const out: Box[] = [];
+  for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+    const { overflowX, overflowY } = getComputedStyle(p);
+    if (overflowX === "visible" && overflowY === "visible") continue;
+    const r = p.getBoundingClientRect();
+    // A box with no size (display: contents, or no layout at all) clips nothing it could be measured against.
+    if (r.width || r.height) out.push(r);
+  }
+  return out;
 };
 
 // One tooltip for the whole app: any element with a data-tip attribute gets it, so tiles and dialogs only add the text.
@@ -86,7 +100,8 @@ export function TooltipLayer() {
     const onKey = (e: KeyboardEvent) => {
       pointerFocus = false;
       if (e.key === "Escape" && current) {
-        // Esc only dismisses the tip; the next one reaches the drawer, dialog or maximized tile underneath.
+        // Inside a dialog the same Esc closes the dialog and the tip with it; elsewhere it only dismisses the tip.
+        if (current.closest("[role=dialog]")) return hide();
         e.preventDefault();
         e.stopImmediatePropagation();
         return hide();
@@ -134,9 +149,27 @@ export function TooltipLayer() {
     const tip = tipRef.current;
     if (!shown || !tip) return setPlace(null);
     const a = shown.el.getBoundingClientRect();
+    const view = { width: window.innerWidth, height: window.innerHeight };
+    // An anchor scrolled out of its dialog or list would leave a tip pinned to the viewport edge over something else.
+    if (!shown.el.isConnected || clippedOut(a, [{ left: 0, top: 0, ...view }, ...scrollClips(shown.el)])) return setPlace(null);
     const t = tip.getBoundingClientRect();
-    setPlace(placeTip(a, t, { width: window.innerWidth, height: window.innerHeight }));
+    setPlace(placeTip(a, t, view));
   }, [shown, tick]);
+
+  // Layout can move the anchor without any scroll or resize (a reorder, a toolbar line appearing), so follow it per frame.
+  useEffect(() => {
+    if (!shown || typeof requestAnimationFrame === "undefined") return;
+    let last = rectKey(shown.el.getBoundingClientRect());
+    let raf = requestAnimationFrame(function check() {
+      const key = rectKey(shown.el.getBoundingClientRect());
+      if (key !== last) {
+        last = key;
+        setTick((t) => t + 1);
+      }
+      raf = requestAnimationFrame(check);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [shown]);
 
   // Always mounted, so an aria-describedby pointing here never names a missing element.
   return createPortal(

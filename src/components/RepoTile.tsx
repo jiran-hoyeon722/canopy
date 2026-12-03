@@ -561,6 +561,14 @@ function RepoTileImpl({
     if (reducedMotion() && Object.keys(flashRows).length) setFlashRows({});
   };
 
+  // A control that removes itself on use would drop keyboard focus to <body>; hand it to the tile's current row (or its tools) first.
+  const handOff = (from: HTMLElement) => {
+    if (document.activeElement !== from) return;
+    const next = articleRef.current?.querySelector<HTMLElement>("[role=option][tabindex='0']")
+      ?? toolsRef.current?.querySelector<HTMLElement>("button:not(:disabled)");
+    next?.focus({ preventScroll: true });
+  };
+
   const markSeen = () => {
     startTransition(() => {
       setShownFresh(0);
@@ -994,7 +1002,7 @@ function RepoTileImpl({
             </span>
           )}
           {shownFresh > 0 && (
-            <button className="badge" onClick={markSeen} data-tip="새 커밋을 확인한 것으로 표시">새 커밋 {shownFresh}</button>
+            <button className="badge" onClick={(e) => { handOff(e.currentTarget); markSeen(); }} data-tip="새 커밋을 확인한 것으로 표시">새 커밋 {shownFresh}</button>
           )}
           </div>
           <div ref={toolsRef} className="tile-tools">
@@ -1037,7 +1045,7 @@ function RepoTileImpl({
                 </button>
               )
             )}
-            <button className="icon-btn" aria-label={maxed ? "바둑판으로 복원" : "크게 보기"} data-tip={maxed ? "바둑판으로 돌아가기 (Esc)" : "이 레포만 크게 보기"} onClick={() => onToggleMax(repo.path)}>
+            <button className="icon-btn" data-max-toggle aria-label={maxed ? "바둑판으로 복원" : "크게 보기"} data-tip={maxed ? "바둑판으로 돌아가기 (Esc)" : "이 레포만 크게 보기"} onClick={() => onToggleMax(repo.path)}>
               <Icon name={maxed ? "shrink" : "expand"} />
             </button>
           </div>
@@ -1118,15 +1126,15 @@ function RepoTileImpl({
         </div>
       )}
       {rewritten && (
-        <div className="tile-banner" role="status">
-          <span className="grow">히스토리가 다시 쓰였습니다</span>
-          <button className="link-btn" onClick={() => setRewritten(false)}>확인</button>
+        <div className="tile-banner">
+          <span className="grow" role="status">히스토리가 다시 쓰였습니다</span>
+          <button className="link-btn" onClick={(e) => { handOff(e.currentTarget); setRewritten(false); }}>확인</button>
         </div>
       )}
       {lost && (
         <div className="tile-banner">
           <span className="grow">선택한 커밋이 히스토리에서 사라졌습니다</span>
-          <button className="link-btn" onClick={() => setLost(false)}>닫기</button>
+          <button className="link-btn" onClick={(e) => { handOff(e.currentTarget); setLost(false); }}>닫기</button>
         </div>
       )}
 
@@ -1160,7 +1168,7 @@ function RepoTileImpl({
 
       {!maxed && onResizeStart && onResizeFree && (
         <>
-          <div className="resize-x" role="separator" aria-orientation="vertical" tabIndex={-1}
+          <div className="resize-x" role="separator" aria-orientation="vertical" tabIndex={0}
             aria-label={`${repo.name} 너비`} aria-valuemin={Math.min(minColSpan, colSpan)} aria-valuemax={gridCols * SUB_COLS} aria-valuenow={colSpan}
             aria-valuetext={`${+(colSpan / SUB_COLS).toFixed(2)}열`}
             data-tip="끌어서 너비 조절 · ← → 키 · 더블클릭하면 기본 너비"
@@ -1173,7 +1181,7 @@ function RepoTileImpl({
               e.stopPropagation();
               onResizeFree(repo.path, { w: Math.min(gridCols * SUB_COLS, Math.max(minColSpan, colSpan + dir)) });
             }} />
-          <div className="resize-y" role="separator" aria-orientation="horizontal" tabIndex={-1}
+          <div className="resize-y" role="separator" aria-orientation="horizontal" tabIndex={0}
             aria-label={`${repo.name} 높이`} aria-valuemin={MIN_BODY} aria-valuemax={MAX_BODY} aria-valuenow={bodyH}
             aria-valuetext={`${bodyH}px`}
             data-tip="끌어서 높이 조절 · ↑ ↓ 키 · 더블클릭하면 기본 높이"

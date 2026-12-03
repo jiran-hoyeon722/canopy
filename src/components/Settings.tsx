@@ -67,7 +67,9 @@ export function AboutSection() {
   );
 }
 
-export function SettingsDialog({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+// A modal with a close button: focus starts on the button, Tab stays inside, Esc closes, focus returns where it was.
+export function ModalDialog({ className, title, scrimLabel, onClose, children }: { className: string; title: string; scrimLabel: string; onClose: () => void; children: ReactNode }) {
+  const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const onCloseRef = useRef(onClose);
@@ -107,14 +109,18 @@ export function SettingsDialog({ onClose, children }: { onClose: () => void; chi
 
   return (
     <>
-      <button className="scrim" aria-label="환경설정 닫기" tabIndex={-1} onClick={onClose} />
-      <div ref={dialogRef} className="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <button className="scrim" aria-label={scrimLabel} tabIndex={-1} onClick={onClose} />
+      <div ref={dialogRef} className={className} role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <div className="row">
-          <h2 id="settings-title" className="help-title grow">환경설정</h2>
+          <h2 id={titleId} className="help-title grow">{title}</h2>
           <button ref={closeRef} className="icon-btn" aria-label="닫기" data-tip="닫기 (Esc)" onClick={onClose}><Icon name="close" size={16} /></button>
         </div>
         {children}
       </div>
     </>
   );
+}
+
+export function SettingsDialog({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+  return <ModalDialog className="settings" title="환경설정" scrimLabel="환경설정 닫기" onClose={onClose}>{children}</ModalDialog>;
 }

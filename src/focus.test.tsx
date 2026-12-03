@@ -1,0 +1,146 @@
+// @vitest-environment jsdom
+// Focus and keyboard paths across the board: maximize/restore, the help dialog, controls that remove themselves, fetch status.
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import App from "./App";
+import { commit, repoLog } from "./lib/fixtures";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ setZoom: async () => {} }) }));
+vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "0.2.0" }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => {}) }));
+
+class ShowAll {
+  constructor(private cb: (e: { isIntersecting: boolean }[]) => void) {}
+  observe() {
+    setTimeout(() => this.cb([{ isIntersecting: true }]), 0);
+  }
+  unobserve() {}
+  disconnect() {}
+}
+
+const log = repoLog([
+  commit("bbbbbbb1", ["aaaaaaa1"], 1_700_000_200, [{ name: "main", kind: "local", isHead: true }], "두 번째 커밋"),
+  commit("aaaaaaa1", [], 1_700_000_100, [], "첫 커밋"),
+], { ahead: 0, behind: 0 });
+
+let fetchFails = new Set<string>();
+
+beforeEach(() => {
+  fetchFails = new Set();
+  vi.stubGlobal("IntersectionObserver", ShowAll);
+  vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+    if (cmd === "scan_repos") return [{ path: "/w/alpha", name: "alpha" }, { path: "/w/beta", name: "beta" }];
+    if (cmd === "repo_log") return structuredClone(log);
+    if (cmd === "watch_repos") return [];
+    if (cmd === "git_identity") return { name: null, email: null };
+    if (cmd === "repo_fingerprint") return { refs: log.fingerprint, uncommitted: 0 };
+    if (cmd === "fetch_repo") {
+      if (fetchFails.has((args as { path: string }).path)) throw new Error("no remote");
+      return false;
+    }
+    return null;
+  });
+  localStorage.setItem("rgb.roots", JSON.stringify(["/w"]));
+  localStorage.setItem("rgb.fetchInterval", "0");
+});
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+const boot = async () => {
+  render(<App />);
+  await screen.findAllByText("두 번째 커밋");
+};
+const tile = (name: string) => document.querySelector<HTMLElement>(`[data-path='/w/${name}']`)!;
+
+describe("focus and keyboard", () => {
+  it("restoring a maximized tile brings back the board's scroll position and focuses that tile's toggle", async () => {
+    await boot();
+    const main = document.querySelector<HTMLElement>(".main")!;
+    main.scrollTop = 640;
+    fireEvent.click(tile("beta").querySelector<HTMLElement>("[aria-label='크게 보기']")!);
+    await waitFor(() => expect(document.querySelectorAll(".grid [data-path]")).toHaveLength(1));
+    expect(main.scrollTop).toBe(0);
+    expect(document.activeElement).toBe(tile("beta").querySelector("[aria-label='바둑판으로 복원']"));
+
+    fireEvent.click(screen.getByRole("button", { name: "바둑판으로 돌아가기" }));
+    await waitFor(() => expect(document.querySelectorAll(".grid [data-path]")).toHaveLength(2));
+    expect(main.scrollTop).toBe(640);
+    expect(document.activeElement).toBe(tile("beta").querySelector("[aria-label='크게 보기']"));
+  });
+
+  it("keeps Tab inside the help dialog and returns focus on close", async () => {
+    await boot();
+    const search = screen.getByRole("searchbox");
+    search.focus();
+    fireEvent.keyDown(document.body, { key: "?" });
+    const dialog = screen.getByRole("dialog", { name: "키보드 단축키" });
+    const close = screen.getByRole("button", { name: "닫기" });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(close, { key: "Tab" });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(close, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(search);
+  });
+
+  it("'모두 확인' hands focus to the active filter before it disappears", async () => {
+    localStorage.setItem("rgb.lastSeen", JSON.stringify({ "/w/alpha": "aaaaaaa1", "/w/beta": "bbbbbbb1" }));
+    await boot();
+    const btn = await screen.findByRole("button", { name: "모두 확인" });
+    btn.focus();
+    fireEvent.click(btn);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "모두 확인" })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /^전체/ }));
+  });
+
+  it("says how many repos failed after a fetch, instead of a plain success", async () => {
+    fetchFails = new Set(["/w/beta"]);
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
+    await waitFor(() => expect(document.querySelector(".toolbar [role=status]")!.textContent).toBe("레포 1개 fetch 실패"));
+    expect(document.querySelector(".toolbar-status")!.textContent).toBe("레포 1개 fetch 실패");
+  });
+
+  it("lists unwatched repos in a keyboard-reachable tip, not a hover-only title", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "scan_repos") return [{ path: "/w/alpha", name: "alpha" }];
+      if (cmd === "repo_log") return structuredClone(log);
+      if (cmd === "watch_repos") return ["/w/alpha"];
+      if (cmd === "git_identity") return { name: null, email: null };
+      if (cmd === "repo_fingerprint") return { refs: log.fingerprint, uncommitted: 0 };
+      return null;
+    });
+    await boot();
+    const live = document.querySelector<HTMLElement>(".live")!;
+    await waitFor(() => expect(live.dataset.tip).toMatch(/감시하지 못한 레포 \(2분마다 확인\): alpha/));
+    expect(live.tabIndex).toBe(0);
+    expect(live.hasAttribute("title")).toBe(false);
+    expect(live.getAttribute("aria-label")).toBe("실시간 · 감시하지 못한 레포 1개");
+  });
+});
+
+describe("toolbar fetch status", () => {
+  it("adds the failure count to the 원격 확인 line once the announcement clears", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fetchFails = new Set(["/w/beta"]);
+      await boot();
+      fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
+      await waitFor(() => expect(document.querySelector(".toolbar-status")!.textContent).toBe("레포 1개 fetch 실패"));
+      await act(async () => { vi.advanceTimersByTime(6_000); });
+      expect(document.querySelector(".toolbar-status")!.textContent).toMatch(/원격 확인 · 1개 실패$/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
