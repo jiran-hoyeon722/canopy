@@ -699,7 +699,6 @@ export default function App() {
                   label={labels[r.path]}
                   onLabel={onLabel}
                   log={board.logs[r.path]}
-                  compact={!maxed && cols >= 3 && span.col < 2 * SUB_COLS}
                   maxed={maxed === r.path}
                   showRemote={showRemote}
                   freshCount={board.freshCount(r.path)}

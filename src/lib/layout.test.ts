@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   bodyPx, clampBody, dropSide, MAX_BODY, mergeOrder, MIN_BODY, MIN_SPAN, moveBy, moveTo, nextSize, normalizeCustom, normalizePaths, normalizeSizes,
-  resolveTile, rowSpanFor, sameOrder, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom,
+  resolveTile, rowColumns, rowSpanFor, sameOrder, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX,
 } from "./layout";
 
 describe("moveTo", () => {
@@ -119,7 +119,10 @@ describe("free resize", () => {
     expect(snapSpan(41 * 12 - 16, 968, 16, 2)).toBe(12);
     expect(snapSpan(41 * 13 - 16 + 15, 968, 16, 2)).toBe(13);
     expect(snapSpan(5000, 968, 16, 2)).toBe(24);
-    expect(snapSpan(1, 968, 16, 2)).toBe(MIN_SPAN);
+    // The floor is a pixel width, so the header and a readable subject still fit: ceil((240 + 16) / 41) = 7 tracks.
+    expect(snapSpan(1, 968, 16, 2)).toBe(Math.ceil((MIN_TILE_PX + 16) / 41));
+    expect(snapSpan(1, 4000, 16, 1)).toBe(MIN_SPAN);
+    expect(snapSpan(1, 200, 16, 1)).toBe(SUB_COLS);
   });
 
   it("clamps heights", () => {
@@ -149,5 +152,25 @@ describe("free resize", () => {
     expect(normalizeCustom({ "/a": { w: 7.4, h: 9999 }, "/b": { w: "x" }, "/c": null, "/d": { h: 1 } }))
       .toEqual({ "/a": { w: 7, h: MAX_BODY }, "/d": { h: MIN_BODY } });
     expect(normalizeCustom([])).toEqual({});
+  });
+});
+
+describe("rowColumns", () => {
+  it("keeps every column when the width is unknown or wide", () => {
+    expect(rowColumns(0, 42)).toEqual(ALL_COLUMNS);
+    expect(rowColumns(690, 42)).toEqual({ date: true, author: true, sha: true, pills: 2 });
+  });
+
+  it("drops author, then date, then sha so the subject keeps its minimum", () => {
+    // A 2-column tile on a 1024px window: its rows are about 362px wide.
+    expect(rowColumns(362, 42)).toEqual({ date: false, author: false, sha: true, pills: 2 });
+    expect(rowColumns(470, 42)).toMatchObject({ date: true, author: false, sha: true });
+    // The narrowest dragged tile keeps only the subject and folds extra pills into +N.
+    expect(rowColumns(232, 28)).toEqual({ date: false, author: false, sha: false, pills: 1 });
+  });
+
+  it("drops columns earlier at a larger font size", () => {
+    expect(rowColumns(560, 42).author).toBe(true);
+    expect(rowColumns(560, 42, 18 / 14).author).toBe(false);
   });
 });

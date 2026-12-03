@@ -151,7 +151,8 @@ button:disabled { cursor: not-allowed; }
 .tile.drop-right { box-shadow: 2px 0 0 var(--accent), inset -3px 0 0 var(--accent); }
 .tile.drop-top { box-shadow: 0 -2px 0 var(--accent), inset 0 3px 0 var(--accent); }
 .tile.drop-bottom { box-shadow: 0 2px 0 var(--accent), inset 0 -3px 0 var(--accent); }
-.drag-handle { width: 20px; margin-left: -6px; cursor: grab; touch-action: none; }
+.drag-handle { width: 20px; margin-left: -6px; padding: 0; cursor: grab; touch-action: none; }
+.drag-handle svg { flex: none; stroke-width: 3.5; }
 body.tile-dragging, body.tile-dragging * { cursor: grabbing !important; user-select: none; }
 .tile { position: relative; }
 .tile.sized, .tile[data-resizing="y"], .tile[data-resizing="xy"] { align-self: start; }
@@ -172,10 +173,11 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 .tile-banner { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: calc(12px * var(--fs)); color: #e5c07b; background: rgba(229, 192, 123, 0.08); border-bottom: 1px solid var(--line-2); }
 .link-btn { border: 0; background: transparent; color: var(--accent); font-size: calc(12px * var(--fs)); padding: 2px 4px; border-radius: 4px; }
 .link-btn:hover { background: #232833; }
-.branch-chip { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; height: calc(20px * var(--fs)); line-height: calc(18px * var(--fs)); padding: 0 7px; border-radius: 5px; border: 1px solid var(--line-3); background: #1b1f27; color: var(--text-2); font-size: calc(12px * var(--fs)); }
+.branch-chip { flex: none; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; height: calc(20px * var(--fs)); line-height: calc(18px * var(--fs)); padding: 0 7px; border-radius: 5px; border: 1px solid var(--line-3); background: #1b1f27; color: var(--text-2); font-size: calc(12px * var(--fs)); }
 .branch-chip.flash { animation: chip-in var(--dur-fast) var(--ease-std) backwards, chip-ring 1.2s var(--ease-std) var(--dur-fast) backwards; }
 @keyframes chip-in { from { opacity: 0; } }
-.chip-swap { flex: none; display: inline-grid; max-width: 100%; min-width: 0; }
+.chip-swap { flex: 0 1 auto; display: inline-grid; grid-template-columns: minmax(0, auto); max-width: 100%; min-width: 4ch; }
+.branch-from { flex: none; max-width: 40%; }
 .chip-swap > * { grid-area: 1 / 1; }
 .branch-chip.chip-out { animation: chip-out var(--dur-fast) var(--ease-std) forwards; pointer-events: none; }
 @keyframes chip-out { to { opacity: 0; } }
@@ -184,14 +186,20 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 .slow-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--dim); }
 .warn-icon { flex: none; display: inline-flex; color: #e5c07b; }
 .tile-head { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px 10px 14px; border-bottom: 1px solid var(--line-2); }
-.tile-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tile-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+/* Sized to the whole name: when it does not fit beside the tools, the tools wrap to the next line instead of cutting it. */
+.tile-line > .tile-name { flex: 1 1 auto; min-width: 0; }
+/* The handle's 20px, less its -6px margin, plus the 8px gap: the name never wraps away from its handle. */
+.drag-handle + .tile-name { max-width: calc(100% - 22px); }
+.tile-tools { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 2px 0; max-width: 100%; margin-left: auto; }
 .tile-sub { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; font-size: calc(11px * var(--fs)); color: var(--dim); }
 .stat { flex: none; font-size: calc(12px * var(--fs)); color: var(--text-2); font-variant-numeric: tabular-nums; }
 .stat.dirty { color: #e5c07b; }
 .stat.dim { color: var(--dim); }
 .tile-name { display: flex; align-items: baseline; min-width: 0; margin: 0; font-size: calc(14px * var(--fs)); font-weight: 600; }
 .tile-emoji { flex: none; margin-right: 6px; }
-.tile-real { flex: none; max-width: 50%; margin-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(11px * var(--fs)); font-weight: 400; color: var(--dim); }
+.tile-name > .trunc { flex: 0 1 auto; min-width: min(100%, 4ch); }
+.tile-real { flex: 0 1000 auto; min-width: 0; max-width: 50%; margin-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(11px * var(--fs)); font-weight: 400; color: var(--dim); }
 .badge { flex: none; height: 22px; padding: 0 8px; border-radius: 999px; border: 0; background: var(--accent-bg); color: #a9c1ff; font-size: calc(12px * var(--fs)); font-weight: 600; }
 .badge:hover { background: #2a3a60; }
 .tile-body { flex: 1 1 auto; position: relative; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; padding-bottom: 8px; transition: height var(--dur-med) var(--ease-out); }
@@ -210,6 +218,7 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 
 .grow-row { width: 100%; height: var(--row-h, 26px); display: grid; align-items: center; column-gap: 8px; padding: 0 10px 0 0; font-size: calc(12px * var(--fs)); }
 .head-row { height: 28px; font-size: calc(11px * var(--fs)); color: var(--dim); border-bottom: 1px solid var(--line); }
+.head-row > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .head-row .pl { padding-left: 10px; }
 .commit-row { border: 0; background: transparent; color: var(--text-2); text-align: left; cursor: pointer; user-select: none; }
 .commit-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -249,10 +258,11 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 .file-filter { opacity: 0; }
 .file-row:hover .file-filter, .file-filter:focus-visible { opacity: 1; }
 
-.pill { --c: #7aa2ff; flex: 0 1 auto; min-width: 4ch; height: calc(18px * var(--fs)); padding: 0 6px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--c) 60%, transparent); background: color-mix(in srgb, var(--c) 20%, transparent); color: color-mix(in srgb, var(--c) 45%, #ffffff); font-size: calc(11px * var(--fs)); font-weight: 500; display: inline-flex; align-items: center; gap: 4px; max-width: 200px; overflow: hidden; white-space: nowrap; }
+.pill { --c: #7aa2ff; flex: 0 10 auto; min-width: 4ch; height: calc(18px * var(--fs)); padding: 0 6px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--c) 60%, transparent); background: color-mix(in srgb, var(--c) 20%, transparent); color: color-mix(in srgb, var(--c) 45%, #ffffff); font-size: calc(11px * var(--fs)); font-weight: 500; display: inline-flex; align-items: center; gap: 4px; max-width: 200px; overflow: hidden; white-space: nowrap; }
 .pill-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.pill.head { font-weight: 700; box-shadow: 0 0 0 1px var(--c) inset; }
-.pill-remote { flex: none; font-size: calc(10px * var(--fs)); opacity: 0.8; }
+/* The HEAD branch is the name that matters most and is usually short: longer sibling pills give way first. */
+.pill.head { flex-shrink: 1; min-width: min(7ch, 50%); font-weight: 700; box-shadow: 0 0 0 1px var(--c) inset; }
+.pill-sync { flex: none; font-size: calc(10px * var(--fs)); opacity: 0.8; }
 .pill-more { --c: #8b93a1; flex: none; min-width: 0; cursor: default; }
 .pill-pop { position: fixed; z-index: 25; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 6px; max-width: 280px; border-radius: 8px; background: #1b1f27; border: 1px solid #2f3541; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); animation: chip-in var(--dur-fast) var(--ease-out); pointer-events: none; }
 .pill-pop .pill { max-width: 260px; }

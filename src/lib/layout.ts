@@ -83,6 +83,8 @@ export function dropSide(rect: { left: number; top: number; width: number; heigh
 // while whole-column presets still line up. Widths are stored in those tracks, heights as the body's pixel height.
 export const SUB_COLS = 12;
 export const MIN_SPAN = 3;
+// A dragged width never goes below this, so the header and a readable subject still fit.
+export const MIN_TILE_PX = 240;
 export const ROW_PX = 26;
 export const bodyPx = (rows: number) => rows * ROW_PX + 8;
 export const MIN_BODY = bodyPx(4);
@@ -147,7 +149,8 @@ export function resolveTile(size: TileSize, cols: number, custom?: TileCustom) {
 // A span of n tracks is n tracks plus the n-1 gaps between them wide.
 export function snapSpan(px: number, gridWidth: number, gap: number, cols: number): number {
   const pitch = (gridWidth + gap) / (cols * SUB_COLS);
-  return clampSpan(pitch > 0 ? (px + gap) / pitch : MIN_SPAN, cols);
+  if (pitch <= 0) return clampSpan(MIN_SPAN, cols);
+  return clampSpan(Math.max(Math.ceil((MIN_TILE_PX + gap) / pitch), (px + gap) / pitch), cols);
 }
 
 export function stepTile(size: TileSize, cols: number, custom: TileCustom | undefined, axis: "w" | "h", dir: 1 | -1, step?: number): CustomPatch {
@@ -156,3 +159,34 @@ export function stepTile(size: TileSize, cols: number, custom: TileCustom | unde
     ? { w: clampSpan(cur.col + dir * (step ?? WIDTH_STEP), cols) }
     : { h: clampBody(cur.bodyH + dir * (step ?? HEIGHT_STEP)) };
 }
+
+export interface RowColumns {
+  date: boolean;
+  author: boolean;
+  sha: boolean;
+  // How many ref pills a row shows before folding the rest into +N.
+  pills: number;
+}
+
+export const ALL_COLUMNS: RowColumns = { date: true, author: true, sha: true, pills: 2 };
+
+const COL_GAP = 8;
+const ROW_PAD_RIGHT = 10;
+
+// Which commit-row columns fit a tile of this width: the subject keeps a minimum, and author, then date, then sha drop out.
+export function rowColumns(width: number, graphW: number, scale = 1): RowColumns {
+  if (!(width > 0)) return ALL_COLUMNS;
+  const s = (n: number) => Math.round(n * scale);
+  const room = width - ROW_PAD_RIGHT - graphW - COL_GAP;
+  const subjectMin = s(180);
+  const cols = { date: true, author: true, sha: true };
+  const used = () => (cols.date ? s(92) + COL_GAP : 0) + (cols.author ? s(72) + COL_GAP : 0) + (cols.sha ? s(62) + COL_GAP : 0);
+  for (const k of ["author", "date", "sha"] as const) {
+    if (room - used() >= subjectMin) break;
+    cols[k] = false;
+  }
+  return { ...cols, pills: room - used() >= s(220) ? 2 : 1 };
+}
+
+export const sameColumns = (a: RowColumns, b: RowColumns) =>
+  a.date === b.date && a.author === b.author && a.sha === b.sha && a.pills === b.pills;

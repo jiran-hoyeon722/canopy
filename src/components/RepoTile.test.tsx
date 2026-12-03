@@ -926,3 +926,73 @@ describe("RepoTile terminal", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 });
+
+describe("RepoTile narrow layout", () => {
+  const props = {
+    repo: { path: "/w/sample", name: "sample" }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+    onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
+  };
+  const heads = (c: HTMLElement) => [...c.querySelectorAll(".head-row > span")].map((s) => s.textContent);
+  let width = 0;
+  beforeEach(() => {
+    width = 0;
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("tile-body") ? width : 0;
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("picks its columns from its own width, not the board's column count", () => {
+    width = 362;
+    const { container } = render(<RepoTile {...props} log={state(base)} />);
+    expect(heads(container)).toEqual(["", "설명", "커밋"]);
+    expect(container.querySelector(".commit-row")!.children).toHaveLength(3);
+  });
+
+  it("keeps every column in a wide tile", () => {
+    width = 700;
+    const { container } = render(<RepoTile {...props} log={state(base)} />);
+    expect(heads(container).slice(1)).toEqual(["설명", "날짜", "작성자", "커밋"]);
+  });
+
+  it("leaves the graph header blank instead of wrapping it in a one-lane column", () => {
+    width = 700;
+    const { container } = render(<RepoTile {...props} log={state(base)} />);
+    expect(heads(container)[0]).toBe("");
+    cleanup();
+    // An octopus merge puts three lanes side by side, wide enough for the label.
+    const octopus = repoLog([
+      commit("ddddddd1", ["ccccccc1", "eeeeeee1", "fffffff1"], 400, [main], "merge"),
+      commit("fffffff1", ["aaaaaaa1"], 380, [], "f"),
+      commit("eeeeeee1", ["aaaaaaa1"], 350, [], "e"),
+      commit("ccccccc1", ["aaaaaaa1"], 300, [], "c"),
+      commit("aaaaaaa1", [], 100, [], "a"),
+    ]);
+    const wide = render(<RepoTile {...props} log={state(octopus)} />);
+    expect(heads(wide.container)[0]).toBe("그래프");
+  });
+
+  it("folds extra pills into +N in a very narrow tile", () => {
+    width = 232;
+    const refs = [main, { name: "feature/long-name", kind: "local" as const, isHead: false }];
+    const log = repoLog([commit("ccccccc1", [], 300, refs, "one")]);
+    const { container } = render(<RepoTile {...props} log={state(log)} />);
+    const row = container.querySelector(".commit-row")!;
+    expect([...row.querySelectorAll(".pill:not(.pill-more)")].map((p) => p.textContent)).toEqual(["main"]);
+    expect(row.querySelector(".pill-more")?.textContent).toBe("+1");
+  });
+
+  it("does not give a remote-only pill the icon's no-shrink class", () => {
+    width = 700;
+    const refs = [
+      { ...main }, { name: "origin/main", kind: "remote" as const, isHead: false },
+      { name: "origin/feature", kind: "remote" as const, isHead: false },
+    ];
+    const log = repoLog([commit("ccccccc1", [], 300, refs, "one")]);
+    const { container } = render(<RepoTile {...props} log={state(log)} />);
+    const row = container.querySelector(".commit-row")!;
+    expect(row.querySelectorAll(".pill-sync")).toHaveLength(1);
+    expect(row.querySelector(".pill-sync")!.closest(".pill")!.textContent).toContain("main");
+    expect(row.querySelector(".pill-remote")!.classList.contains("pill")).toBe(true);
+  });
+});
