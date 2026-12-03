@@ -56,20 +56,43 @@ describe("pillMoved", () => {
 });
 
 describe("pill sizing in a crowded row", () => {
-  const css: string = readFileSync("src/styles.css", "utf8");
-  const rule = (sel: string) => css.match(new RegExp(`^${sel.replace(/\./g, "\\.")} \\{([^}]*)\\}`, "m"))?.[1] ?? "";
+  const css: string = readFileSync("src/styles.css", "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = (sel: string): Record<string, string> => {
+    const decls: Record<string, string> = {};
+    for (const [, sels, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!sels.split(",").some((s) => s.trim() === sel)) continue;
+      for (const d of body.split(";")) {
+        const i = d.indexOf(":");
+        if (i > 0) decls[d.slice(0, i).trim()] = d.slice(i + 1).trim().replace(/\s+/g, " ");
+      }
+    }
+    return decls;
+  };
+  const flex = (v: string | undefined) => {
+    const [grow, shrink, basis] = (v ?? "").split(" ");
+    return { grow: Number(grow), shrink: Number(shrink), basis: basis?.replace(/^0(px|%)?$/, "0") };
+  };
 
   // Shrinking by flex-shrink weighs each pill by its full width, so a 446px name capped at 200px
   // squeezed the short pill beside it down to a single letter.
   it("shares the width evenly and caps each pill at its own text", () => {
-    expect(rule(".pill")).toMatch(/flex: \d+ 1 0;/);
-    expect(rule(".pill")).toMatch(/max-width: max-content;/);
-    expect(rule(".pill")).not.toMatch(/max-width: \d+px/);
-    expect(rule(".pill-label")).toMatch(/max-width: \d+px;/);
+    const pill = rule(".pill");
+    const f = flex(pill.flex);
+    expect(f.grow).toBeGreaterThan(0);
+    expect(f.basis).toBe("0");
+    expect(pill["max-width"]).toBe("max-content");
+    expect(rule(".pill-label")["max-width"]).toMatch(/var\(--fs\)/);
   });
 
   it("keeps short pills whole and lets popover pills size to their text", () => {
-    expect(rule(".pill.short")).toMatch(/flex: none;/);
-    expect(rule(".pill-pop .pill")).toMatch(/flex: none;/);
+    expect(rule(".pill.short").flex).toBe("none");
+    expect(rule(".pill-pop .pill").flex).toBe("none");
+  });
+
+  it("does not override the shared pill flex elsewhere", () => {
+    for (const sel of [".pill.head", ".tile.dense .pill"]) {
+      const r = rule(sel);
+      expect(r.flex ?? r["flex-grow"] ?? r["flex-basis"] ?? r["max-width"]).toBeUndefined();
+    }
   });
 });

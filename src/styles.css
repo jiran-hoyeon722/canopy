@@ -275,7 +275,7 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 
 /* Pills grow from zero up to their own width, so space is shared evenly and the longest name is the one cut short. */
 .pill { --c: #7aa2ff; flex: 1000 1 0; min-width: 4ch; height: calc(18px * var(--fs)); padding: 0 6px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--c) 60%, transparent); background: color-mix(in srgb, var(--c) 20%, transparent); color: color-mix(in srgb, var(--c) 45%, #ffffff); font-size: calc(11px * var(--fs)); font-weight: 500; display: inline-flex; align-items: center; gap: 4px; max-width: max-content; overflow: hidden; white-space: nowrap; }
-.pill-label { min-width: 0; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.pill-label { min-width: 0; max-width: calc(180px * var(--fs)); overflow: hidden; text-overflow: ellipsis; }
 /* Short names (main, develop) stay whole and long ones give way; among long ones the HEAD branch gives way last. */
 .pill.head { min-width: min(7ch, 50%); font-weight: 700; box-shadow: 0 0 0 1px var(--c) inset; }
 .pill.short { flex: none; }
