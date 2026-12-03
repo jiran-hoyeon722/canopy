@@ -58,7 +58,11 @@ export const LANE_COLORS = [
   "#2ED6CB", "#EA8BEF", "#A8D94A", "#F2885A", "#9C8CFF", "#F5D04A",
 ];
 
-export const laneColor = (i: number) => LANE_COLORS[((i % LANE_COLORS.length) + LANE_COLORS.length) % LANE_COLORS.length];
+// A CSS reference to the lane's themed color, so switching themes repaints every tile without a re-render.
+export const laneColor = (i: number) => {
+  const n = ((i % LANE_COLORS.length) + LANE_COLORS.length) % LANE_COLORS.length;
+  return `var(--lane-${n}, ${LANE_COLORS[n]})`;
+};
 
 export function hashColor(key: string) {
   let h = 0x811c9dc5;
