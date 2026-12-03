@@ -225,6 +225,8 @@ function RepoTileImpl({
   const [nowMs, refreshClock] = useClockWhile(minuteClock, visibleRef);
   // Maxed, or holding the search match the board steps to: it will scroll to its rows.
   if (!near && (maxed || activeMatch)) setNear(true);
+  // A revealed row only needs holding until the board's search cursor names it; activeMatch pins it from then on.
+  if (revealSha && activeMatch === revealSha) setRevealSha(null);
   // Rows the user is working in stay built when the tile leaves the near margin.
   const holdRows = useRef(false);
   holdRows.current = !!(maxed || activeMatch || sel.a || menu || closing);
@@ -885,6 +887,7 @@ function RepoTileImpl({
   };
 
   // Only rows in and near the body's viewport are built; unmeasured (no layout, as in jsdom) builds them all.
+  // A maxed body grows to fit and .main scrolls instead, so its window covers every row; maxed tiles are left unwindowed on purpose.
   const win: [number, number] = viewH > 0
     ? rowWindow(items.length, ROW, viewTop, viewH, detailSha ? detailIdx : -1, detailH, OVERSCAN)
     : [0, items.length - 1];

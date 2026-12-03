@@ -1092,6 +1092,18 @@ describe("RepoTile row window", () => {
     expect(shown()).toContain(150);
   });
 
+  it("lets go of a revealed row once the search cursor has moved on", () => {
+    const { props, view } = setup(state(long));
+    const at = (activeMatch: string | null) => view.rerender(<RepoTile {...props} log={state(long)} activeMatch={activeMatch} />);
+    act(() => {
+      view.container.querySelector("article")!.dispatchEvent(new CustomEvent(REVEAL_EVENT, { detail: sha(199 - 150) }));
+    });
+    at(sha(199 - 150));
+    expect(shown()).toContain(150);
+    at(null);
+    expect(shown()).not.toContain(150);
+  });
+
   it("keeps a live update's anchored scroll inside the built window", () => {
     const { view, rerender } = setup(state(long));
     const el = body(view.container);
