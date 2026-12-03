@@ -78,3 +78,77 @@ export function dropSide(rect: { left: number; top: number; width: number; heigh
   if (fullRow) return y < rect.top + rect.height / 2 ? "before" : "after";
   return x < rect.left + rect.width / 2 ? "before" : "after";
 }
+
+// Free resizing. The grid has SUB_COLS tracks per visible column, so a dragged width snaps to twelfths of a column
+// while whole-column presets still line up. Widths are stored in those tracks, heights as the body's pixel height.
+export const SUB_COLS = 12;
+export const MIN_SPAN = 3;
+const ROW_PX = 26;
+export const bodyPx = (rows: number) => rows * ROW_PX + 8;
+export const MIN_BODY = bodyPx(4);
+export const MAX_BODY = bodyPx(80);
+export const HEIGHT_STEP = ROW_PX * 2;
+export const WIDTH_STEP = 3;
+
+export interface TileCustom {
+  w?: number;
+  h?: number;
+}
+export type CustomPatch = { w?: number | null; h?: number | null };
+
+export const clampSpan = (w: number, cols: number) => Math.min(cols * SUB_COLS, Math.max(MIN_SPAN, Math.round(w)));
+export const clampBody = (h: number) => Math.min(MAX_BODY, Math.max(MIN_BODY, Math.round(h)));
+
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+export function normalizeCustom(v: unknown): Record<string, TileCustom> {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+  const out: Record<string, TileCustom> = {};
+  for (const [k, c] of Object.entries(v)) {
+    if (!c || typeof c !== "object") continue;
+    const { w, h } = c as Record<string, unknown>;
+    const next: TileCustom = {};
+    if (isNum(w)) next.w = clampSpan(w, 3);
+    if (isNum(h)) next.h = clampBody(h);
+    if (next.w !== undefined || next.h !== undefined) out[k] = next;
+  }
+  return out;
+}
+
+// null clears that axis back to the preset; an entry with neither axis is dropped.
+export function withCustom(prev: Record<string, TileCustom>, path: string, patch: CustomPatch): Record<string, TileCustom> {
+  const cur: TileCustom = { ...prev[path] };
+  if (patch.w === null) delete cur.w;
+  else if (patch.w !== undefined) cur.w = clampSpan(patch.w, 3);
+  if (patch.h === null) delete cur.h;
+  else if (patch.h !== undefined) cur.h = clampBody(patch.h);
+  const next = { ...prev };
+  if (cur.w === undefined && cur.h === undefined) delete next[path];
+  else next[path] = cur;
+  return next;
+}
+
+// col is in grid tracks (SUB_COLS per column). A manual height picks the row span nearest a preset with that many rows.
+export function resolveTile(size: TileSize, cols: number, custom?: TileCustom) {
+  const base = tileSpan(size, cols);
+  const bodyH = custom?.h ?? bodyPx(base.bodyRows);
+  return {
+    col: custom?.w !== undefined ? clampSpan(custom.w, cols) : base.col * SUB_COLS,
+    row: custom?.h !== undefined ? Math.max(1, Math.round((bodyH - 8) / ROW_PX / 6)) : base.row,
+    bodyH,
+    customH: custom?.h !== undefined,
+  };
+}
+
+// A span of n tracks is n tracks plus the n-1 gaps between them wide.
+export function snapSpan(px: number, gridWidth: number, gap: number, cols: number): number {
+  const pitch = (gridWidth + gap) / (cols * SUB_COLS);
+  return clampSpan(pitch > 0 ? (px + gap) / pitch : MIN_SPAN, cols);
+}
+
+export function stepTile(size: TileSize, cols: number, custom: TileCustom | undefined, axis: "w" | "h", dir: 1 | -1, step?: number): CustomPatch {
+  const cur = resolveTile(size, cols, custom);
+  return axis === "w"
+    ? { w: clampSpan(cur.col + dir * (step ?? WIDTH_STEP), cols) }
+    : { h: clampBody(cur.bodyH + dir * (step ?? HEIGHT_STEP)) };
+}

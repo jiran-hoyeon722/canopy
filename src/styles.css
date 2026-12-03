@@ -143,6 +143,18 @@ button:disabled { cursor: not-allowed; }
 .tile.drop-bottom { box-shadow: 0 2px 0 var(--accent), inset 0 -3px 0 var(--accent); }
 .drag-handle { width: 20px; margin-left: -6px; cursor: grab; touch-action: none; }
 body.tile-dragging, body.tile-dragging * { cursor: grabbing !important; user-select: none; }
+.tile { position: relative; }
+.tile.sized { align-self: start; }
+.tile.resizing, .tile.resizing .tile-body { transition: none; }
+.resize-x, .resize-y, .resize-xy { position: absolute; z-index: 2; touch-action: none; }
+.resize-x { top: 0; right: 0; bottom: 12px; width: 6px; cursor: ew-resize; }
+.resize-y { left: 0; right: 12px; bottom: 0; height: 6px; cursor: ns-resize; }
+.resize-xy { right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize; }
+.resize-x:hover, .resize-y:hover, .resize-xy:hover, .resize-x:focus-visible, .resize-y:focus-visible { background: var(--accent); opacity: 0.35; outline: none; }
+.resize-x:focus-visible, .resize-y:focus-visible { opacity: 0.8; }
+body.tile-resizing-x, body.tile-resizing-x * { cursor: ew-resize !important; user-select: none; }
+body.tile-resizing-y, body.tile-resizing-y * { cursor: ns-resize !important; user-select: none; }
+body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important; user-select: none; }
 .size-btn { flex: none; height: 22px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--line-3); background: transparent; color: var(--muted); font-size: 11px; }
 .size-btn:hover { color: var(--text); background: #232833; }
 .tile-banner { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12px; color: #e5c07b; background: rgba(229, 192, 123, 0.08); border-bottom: 1px solid var(--line-2); }

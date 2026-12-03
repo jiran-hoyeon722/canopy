@@ -13,7 +13,8 @@ import { createStagger } from "../lib/schedule";
 import { minuteClock, useClockWhile } from "../lib/clock";
 import { anchoredScrollTop, clampMenu, revealScrollTop, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
-import { nextSize, sizeLabel, type TileSize } from "../lib/layout";
+import { bodyPx, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, SUB_COLS, sizeLabel, type CustomPatch, type TileSize } from "../lib/layout";
+import type { ResizeAxis } from "../hooks/useTileResize";
 import { highlightRanges } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
 import { transitionName } from "../lib/transition";
@@ -42,8 +43,6 @@ const NEAR_MARGIN = "800px 0px";
 // Dispatched on a tile element to build its rows at once, before the board scrolls to or focuses one of them.
 export const REVEAL_EVENT = "rgb-reveal";
 
-// The body keeps one height in both densities; the compact one fits more rows into it.
-const bodyHeight = (detailOpen: boolean, rows = VISIBLE_ROWS) => rows * BASE_ROW + (detailOpen ? DETAIL_H : 0) + 8;
 
 // Shared by every tile: a fetch-all that updates many repos animates at most three of them.
 const rowSlots = createStagger(3, 80, 1_000);
@@ -91,14 +90,20 @@ interface Props {
   onChange?: (path: string, offscreen: boolean) => void;
   onSettled?: (path: string) => void;
   size?: TileSize;
+  // In grid tracks, SUB_COLS per column.
   colSpan?: number;
   rowSpan?: number;
-  bodyRows?: number;
+  // The body's height in px with the detail closed; it is the same in both densities, the compact one fits more rows.
+  bodyH?: number;
+  gridCols?: number;
+  customH?: boolean;
   // Where a dragged tile would land relative to this one, or "source" on the tile being dragged.
   drop?: DropMark | null;
   onDragStart?: (path: string, e: ReactPointerEvent) => void;
   onMove?: (path: string, dir: 1 | -1) => void;
   onResize?: (path: string, size: TileSize) => void;
+  onResizeStart?: (path: string, axis: ResizeAxis, e: ReactPointerEvent, at: { cols: number; span: number; bodyH: number }) => void;
+  onResizeFree?: (path: string, patch: CustomPatch) => void;
 }
 
 export type DropMark = "source" | "left" | "right" | "top" | "bottom";
@@ -148,7 +153,8 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
 function RepoTileImpl({
   repo, label, onLabel, log, compact, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, dimmed, seen, rowH = BASE_ROW,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
-  size = "normal", colSpan = 1, rowSpan = 2, bodyRows = VISIBLE_ROWS, drop, onDragStart, onMove, onResize,
+  size = "normal", colSpan = SUB_COLS, rowSpan = 2, bodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, customH, drop, onDragStart, onMove, onResize,
+  onResizeStart, onResizeFree,
 }: Props) {
   const [sel, setSel] = useState<Selection>({ a: null, b: null });
   const [files, setFiles] = useState<{ key: string; data?: FileChange[]; error?: string } | null>(null);
@@ -461,7 +467,7 @@ function RepoTileImpl({
     const raf = requestAnimationFrame(() => {
       const top = i * ROW;
       // The body is still growing toward its open height (CSS transition); measure against where it ends up.
-      const viewH = maxed ? body.clientHeight : Math.max(body.clientHeight, bodyHeight(true, bodyRows));
+      const viewH = maxed ? body.clientHeight : Math.max(body.clientHeight, bodyH + DETAIL_H);
       const target = revealScrollTop(body.scrollTop, viewH, top, top + ROW + DETAIL_H);
       if (target === body.scrollTop) return;
       if (typeof body.scrollTo === "function") body.scrollTo({ top: target, behavior: reducedMotion() ? "auto" : "smooth" });
@@ -895,9 +901,12 @@ function RepoTileImpl({
     <article ref={articleRef} data-path={repo.path}
       style={{
         viewTransitionName: transitionName(repo.path), ["--row-h" as string]: `${ROW}px`,
-        ...(maxed ? {} : { gridColumn: `span ${colSpan}`, gridRow: `span ${rowSpan}` }),
+        ...(maxed ? {} : {
+          ["--col-span" as string]: colSpan, ["--body-h" as string]: `${bodyH}px`, gridColumn: "span var(--col-span)", gridRow: `span ${rowSpan}`,
+          ...(customH ? { containIntrinsicSize: `auto ${bodyH + 100}px` } : {}),
+        }),
       }}
-      className={`tile size-${size}${drop ? ` drop-${drop}` : ""}${ROW < BASE_ROW ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${dimmed ? " dimmed" : ""}${seen ? " seen" : ""}`}
+      className={`tile size-${size}${customH ? " sized" : ""}${drop ? ` drop-${drop}` : ""}${ROW < BASE_ROW ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${dimmed ? " dimmed" : ""}${seen ? " seen" : ""}`}
       onPointerDown={acknowledge} onKeyDownCapture={acknowledge}>
       <header className="tile-head">
         <div className="tile-line">
@@ -1058,7 +1067,7 @@ function RepoTileImpl({
         <span>커밋</span>
       </div>
 
-      <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: bodyHeight(detailOpen, bodyRows) }}>
+      <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: detailOpen ? `calc(var(--body-h) + ${DETAIL_H}px)` : "var(--body-h)" }}>
         {pendingCount > 0 && (
           <div className="new-pill-wrap">
             <button className="new-pill" onClick={jumpToNew}>↑ 새 커밋 {pendingCount}</button>
@@ -1077,6 +1086,40 @@ function RepoTileImpl({
           </>
         )}
       </div>
+
+      {!maxed && onResizeStart && onResizeFree && (
+        <>
+          <div className="resize-x" role="separator" aria-orientation="vertical" tabIndex={0}
+            aria-label={`${repo.name} 너비`} aria-valuemin={MIN_SPAN} aria-valuemax={gridCols * SUB_COLS} aria-valuenow={colSpan}
+            aria-valuetext={`${+(colSpan / SUB_COLS).toFixed(2)}열`}
+            title="끌어서 너비 조절 · ← → 키 · 더블클릭하면 기본 너비"
+            onPointerDown={(e) => onResizeStart(repo.path, "x", e, { cols: gridCols, span: colSpan, bodyH })}
+            onDoubleClick={() => onResizeFree(repo.path, { w: null })}
+            onKeyDown={(e) => {
+              const dir = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+              if (!dir) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onResizeFree(repo.path, { w: Math.min(gridCols * SUB_COLS, Math.max(MIN_SPAN, colSpan + dir)) });
+            }} />
+          <div className="resize-y" role="separator" aria-orientation="horizontal" tabIndex={0}
+            aria-label={`${repo.name} 높이`} aria-valuemin={MIN_BODY} aria-valuemax={MAX_BODY} aria-valuenow={bodyH}
+            aria-valuetext={`${bodyH}px`}
+            title="끌어서 높이 조절 · ↑ ↓ 키 · 더블클릭하면 기본 높이"
+            onPointerDown={(e) => onResizeStart(repo.path, "y", e, { cols: gridCols, span: colSpan, bodyH })}
+            onDoubleClick={() => onResizeFree(repo.path, { h: null })}
+            onKeyDown={(e) => {
+              const dir = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
+              if (!dir) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onResizeFree(repo.path, { h: bodyH + dir * HEIGHT_STEP });
+            }} />
+          <div className="resize-xy" aria-hidden="true" title="끌어서 크기 조절 · 더블클릭하면 기본 크기"
+            onPointerDown={(e) => onResizeStart(repo.path, "xy", e, { cols: gridCols, span: colSpan, bodyH })}
+            onDoubleClick={() => onResizeFree(repo.path, { w: null, h: null })} />
+        </>
+      )}
 
       {morePop && createPortal(
         <div className="pill-pop" role="tooltip" style={{ left: morePop.left, top: morePop.top }}>
