@@ -46,7 +46,7 @@ const SHORTCUTS: [string, string][] = [
   ["⠿ 끌기  /  ← →", "타일 순서 바꾸기 (손잡이에서)"],
   ["⌘+  ⌘−  ⌘0", "화면 확대 · 축소 · 원래 크기"],
   ["⇧ 클릭", "선택한 커밋부터 범위 비교"],
-  ["Esc", "메뉴 → diff → 상세 → 크게 보기 순으로 닫기"],
+  ["Esc", "메뉴 → diff → 환경설정 → 상세 → 크게 보기 순으로 닫기"],
   ["⌘ ,", "환경설정"],
   ["?", "이 도움말"],
 ];
@@ -349,17 +349,18 @@ export default function App() {
         setDiff(null);
         openPalette();
       } else if (diff) return;
-      else if (mod && key === "k") {
+      // ⌘K is ignored under 환경설정 so two modals never stack; zoom still works there to preview the 화면 크기 row.
+      else if (mod && key === "k" && !settings) {
         if (palette) closePalette();
         else openPalette();
       } else if (palette) return;
       else if (mod && e.key === ",") {
         setHelp(false);
         setSettings((s) => !s);
-      } else if (settings) return;
-      else if (mod && (key === "=" || key === "+")) changeZoom(stepZoom(zoom, 1));
+      } else if (mod && (key === "=" || key === "+")) changeZoom(stepZoom(zoom, 1));
       else if (mod && key === "-") changeZoom(stepZoom(zoom, -1));
       else if (mod && key === "0") changeZoom(1);
+      else if (settings) return;
       else if (mod && key === "f") focusSearch();
       else if (mod && key === "r") boardRef.current.sync();
       else if (mod && key === "g") goToMatch(e.shiftKey ? -1 : 1);
@@ -674,8 +675,14 @@ export default function App() {
       {settings && (
         <SettingsDialog onClose={() => setSettings(false)}>
           <SettingsSection title="일반">
-            <SettingsRow label="사용 안내 표시" hint="툴바 아래에 클릭·단축키 안내를 띄웁니다"
-              control={<input type="checkbox" className="set-check" aria-label="사용 안내 표시" checked={!coachSeen} onChange={(e) => setCoachSeen(!e.target.checked)} />} />
+            <SettingsRow label="화면 크기" hint="앱 전체 확대·축소 (⌘+ / ⌘− / ⌘0)"
+              control={
+                <div role="group" aria-label="화면 크기" className="seg-group">
+                  <button className="seg" aria-label="화면 축소" title="화면 축소 (⌘−)" onClick={() => changeZoom(stepZoom(zoom, -1))}>−</button>
+                  <button className="seg" aria-label={`원래 크기로 (현재 ${zoomLabel(zoom)})`} title="원래 크기 (⌘0)" onClick={() => changeZoom(1)}>{zoomLabel(zoom)}</button>
+                  <button className="seg" aria-label="화면 확대" title="화면 확대 (⌘+)" onClick={() => changeZoom(stepZoom(zoom, 1))}>+</button>
+                </div>
+              } />
           </SettingsSection>
           <SettingsSection title="그래프">
             <SettingsRow label="행 간격" hint={density === "compact" ? "행 높이 20px: 한 타일에 더 많은 커밋" : "행 높이 26px"}
