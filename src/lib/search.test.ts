@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { commitMatches, highlightRanges, isEmptyQuery, matchRepo, matchTargets, parseQuery, stepIndex } from "./search";
 import { commit } from "./fixtures";
+import { repoSearchText } from "./alias";
 
 const ctx = { nowS: 1_000_000, identity: { name: "Kim", email: "kim@ex.com" } };
 
@@ -74,5 +75,14 @@ describe("highlightRanges", () => {
   it("finds every term case-insensitively and merges overlaps", () => {
     expect(highlightRanges("Fix fix FIX", ["fix"])).toEqual([[0, 3], [4, 7], [8, 11]]);
     expect(highlightRanges("abcdef", ["abc", "cde"])).toEqual([[0, 5]]);
+  });
+});
+
+describe("matchRepo with an alias", () => {
+  it("hits the alias or the real name, each term on its own", () => {
+    const text = repoSearchText("web-app", { alias: "프론트 메인" });
+    expect(matchRepo(text, [], parseQuery("프론트"), ctx).nameHit).toBe(true);
+    expect(matchRepo(text, [], parseQuery("web 메인"), ctx).nameHit).toBe(true);
+    expect(matchRepo(text, [], parseQuery("app프론트"), ctx).nameHit).toBe(false);
   });
 });

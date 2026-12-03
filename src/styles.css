@@ -141,7 +141,9 @@ button:disabled { cursor: not-allowed; }
 .stat { flex: none; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .stat.dirty { color: #e5c07b; }
 .stat.dim { color: var(--dim); }
-.tile-name { margin: 0; font-size: 14px; font-weight: 600; }
+.tile-name { display: flex; align-items: baseline; min-width: 0; margin: 0; font-size: 14px; font-weight: 600; }
+.tile-emoji { flex: none; margin-right: 6px; }
+.tile-real { flex: none; max-width: 50%; margin-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 400; color: var(--dim); }
 .badge { flex: none; height: 22px; padding: 0 8px; border-radius: 999px; border: 0; background: var(--accent-bg); color: #a9c1ff; font-size: 12px; font-weight: 600; }
 .badge:hover { background: #2a3a60; }
 .tile-body { position: relative; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; padding-bottom: 8px; transition: height var(--dur-med) var(--ease-out); }
@@ -187,6 +189,13 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 .path-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 14px; font-size: 12px; color: var(--text-2); background: #161a22; border-bottom: 1px solid var(--line-2); }
 .path-input { flex: 1; min-width: 0; height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line-3); background: #181b21; font-size: 12px; outline: none; }
 .path-input:focus-visible { border-color: var(--accent-line); }
+.label-bar { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px 8px 14px; background: #161a22; border-bottom: 1px solid var(--line-2); }
+.label-fields, .label-actions { display: flex; align-items: center; gap: 8px; }
+.label-emoji { flex: none; width: 44px; text-align: center; }
+.emoji-grid { display: flex; flex-wrap: wrap; gap: 4px; }
+.emoji-btn { width: 28px; height: 28px; border: 1px solid transparent; border-radius: 6px; background: transparent; font-size: 15px; line-height: 1; }
+.emoji-btn:hover { background: #232833; }
+.emoji-btn.on { border-color: var(--accent-line); background: var(--accent-bg); }
 .file-row { display: flex; align-items: center; gap: 2px; }
 .file-row .file-item { flex: 1; min-width: 0; }
 .file-filter { opacity: 0; }

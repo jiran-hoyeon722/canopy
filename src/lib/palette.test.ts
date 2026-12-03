@@ -35,3 +35,11 @@ describe("rankCommands", () => {
     expect(rankCommands(list, "web").map((c) => c.id)).toEqual(["repo:web", "finder:web"]);
   });
 });
+
+describe("rankCommands with a repo alias", () => {
+  it("finds a repo by its alias label or its real name keyword", () => {
+    const list = [cmd("repo:web", "🚀 프론트", { keywords: ["web-app", "프론트", "/w/web-app"] }), cmd("sync", "동기화")];
+    expect(rankCommands(list, "프론트").map((c) => c.id)).toEqual(["repo:web"]);
+    expect(rankCommands(list, "web").map((c) => c.id)).toEqual(["repo:web"]);
+  });
+});

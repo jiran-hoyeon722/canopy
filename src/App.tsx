@@ -16,6 +16,7 @@ import { withViewTransition } from "./lib/transition";
 import { normalizeDensity, normalizeZoom, ROW_HEIGHT, stepZoom, zoomLabel, type Density } from "./lib/zoom";
 import { findTrunk, nameCommits } from "./lib/graph";
 import { isTypingTarget } from "./lib/nav";
+import { normalizeLabels, repoSearchText, repoTitle, withLabel, type RepoLabel, type RepoLabels } from "./lib/alias";
 import { isEmptyQuery, matchRepo, matchTargets, parseQuery, stepIndex, type ParsedQuery, type RepoMatch } from "./lib/search";
 import "./styles.css";
 
@@ -76,6 +77,7 @@ export default function App() {
   const [cursor, setCursor] = useState(-1);
   const [density, setDensity] = useStored<Density>("rgb.density", "comfortable", normalizeDensity);
   const [zoom, setZoom] = useStored<number>("rgb.zoom", 1, normalizeZoom);
+  const [labels, setLabels] = useStored<RepoLabels>("rgb.labels", {}, normalizeLabels);
   // The tile the palette was opened from (maxed or holding focus), for "Finder에서 열기" and the like.
   const [palette, setPalette] = useState<{ ctx: string | null; opener: HTMLElement | null } | null>(null);
   const boardRef = useRef(board);
@@ -88,7 +90,7 @@ export default function App() {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const changedCursor = useRef(0);
   const searchRef = useRef<HTMLInputElement>(null);
-  const matchCache = useRef(new Map<string, { data: RepoLog | undefined; q: ParsedQuery; identity: Identity | null; clock: number; m: RepoMatch; s: TileSearch | null }>());
+  const matchCache = useRef(new Map<string, { data: RepoLog | undefined; text: string; q: ParsedQuery; identity: Identity | null; clock: number; m: RepoMatch; s: TileSearch | null }>());
 
   // The grid order is a snapshot: it only changes on a user sync, a sort change, or a finished folder scan, never on a live update.
   useEffect(() => {
@@ -116,6 +118,7 @@ export default function App() {
   // Grid ↔ maxed and column changes morph through a View Transition where the engine has one.
   const transition = useCallback((update: () => void) => withViewTransition(() => flushSync(update), { reduced: reduced() }), []);
   const onToggleMax = useCallback((path: string) => transition(() => setMaxed((m) => (m === path ? null : path))), [transition]);
+  const onLabel = useCallback((path: string, label: RepoLabel | null) => setLabels((prev) => withLabel(prev, path, label)), [setLabels]);
   const pickCols = (n: number) => transition(() => setCols(n));
   const unmax = () => transition(() => setMaxed(null));
 
@@ -184,21 +187,22 @@ export default function App() {
     }
     for (const r of board.repos) {
       const data = board.logs[r.path]?.data;
+      const text = repoSearchText(r.name, labels[r.path]);
       const hit = matchCache.current.get(r.path);
-      if (hit && hit.data === data && hit.q === parsed && hit.identity === identity && hit.clock === clock) {
+      if (hit && hit.data === data && hit.text === text && hit.q === parsed && hit.identity === identity && hit.clock === clock) {
         out.set(r.path, hit);
         continue;
       }
       const commits = data?.commits ?? [];
       const names = parsed.branches.length ? nameCommits(commits, findTrunk(commits)?.name ?? null) : undefined;
-      const m = matchRepo(r.name, commits, parsed, { nowS: (clock || Date.now()) / 1000, identity, names });
+      const m = matchRepo(text, commits, parsed, { nowS: (clock || Date.now()) / 1000, identity, names });
       const s = m.shas.length ? { shas: new Set(m.shas), terms: parsed.text } : null;
-      const entry = { data, q: parsed, identity, clock, m, s };
+      const entry = { data, text, q: parsed, identity, clock, m, s };
       matchCache.current.set(r.path, entry);
       out.set(r.path, entry);
     }
     return out;
-  }, [searching, parsed, board.repos, board.logs, identity, clock]);
+  }, [searching, parsed, board.repos, board.logs, labels, identity, clock]);
 
   const targets = useMemo(
     () => (searching ? matchTargets(visible.map((r) => r.path), new Map([...matches].map(([p, v]) => [p, v.m]))) : []),
@@ -351,7 +355,11 @@ export default function App() {
     openIn(path, target).catch((e) => showToast({ text: `열지 못했습니다: ${String(e)}` }));
 
   const buildCommands = (ctx: string | null): PaletteCommand[] => {
-    const repoName = (p: string) => board.repos.find((r) => r.path === p)?.name ?? p.split("/").pop() ?? p;
+    const repoName = (p: string) => {
+      const r = board.repos.find((x) => x.path === p);
+      return r ? repoTitle(r.name, labels[p]) : p.split("/").pop() ?? p;
+    };
+    const repoWords = (p: string, name: string) => [name, ...(labels[p]?.alias ? [labels[p].alias!] : []), p];
     const list: PaletteCommand[] = [];
     if (ctx) {
       const n = repoName(ctx);
@@ -376,10 +384,10 @@ export default function App() {
       { id: "zoom-out", group: "보기", label: "화면 축소", hint: "⌘−", keywords: ["zoom", "작게"], run: () => changeZoom(stepZoom(zoom, -1)) },
       { id: "zoom-reset", group: "보기", label: "화면 원래 크기", hint: "⌘0", keywords: ["zoom", "100%"], run: () => changeZoom(1) },
       { id: "help", group: "보기", label: "키보드 단축키", hint: "?", keywords: ["도움말", "help"], run: () => setHelp(true) },
-      ...board.repos.map((r): PaletteCommand => ({ id: `repo:${r.path}`, group: "레포로 이동", label: r.name, keywords: [r.path], run: () => goToRepo(r.path) })),
+      ...board.repos.map((r): PaletteCommand => ({ id: `repo:${r.path}`, group: "레포로 이동", label: repoTitle(r.name, labels[r.path]), keywords: repoWords(r.path, r.name), run: () => goToRepo(r.path) })),
       ...board.repos.flatMap((r): PaletteCommand[] => r.path === ctx ? [] : [
-        { id: `finder:${r.path}`, group: "열기", label: `Finder에서 열기 · ${r.name}`, keywords: [r.path, "폴더"], searchOnly: true, run: () => open(r.path, "finder") },
-        { id: `terminal:${r.path}`, group: "열기", label: `터미널에서 열기 · ${r.name}`, keywords: [r.path, "terminal"], searchOnly: true, run: () => open(r.path, "terminal") },
+        { id: `finder:${r.path}`, group: "열기", label: `Finder에서 열기 · ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), "폴더"], searchOnly: true, run: () => open(r.path, "finder") },
+        { id: `terminal:${r.path}`, group: "열기", label: `터미널에서 열기 · ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), "terminal"], searchOnly: true, run: () => open(r.path, "terminal") },
       ]),
     );
     return list;
@@ -545,6 +553,8 @@ export default function App() {
                 <RepoTile
                   key={r.path}
                   repo={r}
+                  label={labels[r.path]}
+                  onLabel={onLabel}
                   log={board.logs[r.path]}
                   compact={!maxed && cols >= 3}
                   maxed={maxed === r.path}

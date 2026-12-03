@@ -10,6 +10,7 @@ const PATHS = {
   warn: "M12 4 2.5 20h19L12 4zM12 10v4.5M12 17.5v.01",
   filter: "M4 5h16l-6.5 7.5V18l-3 1.5v-7z",
   wrap: "M4 6h16M4 12h13a3 3 0 0 1 0 6h-5M14 15l-3 3 3 3M4 18h3",
+  edit: "M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4",
   command: "M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z",
 } as const;
 
