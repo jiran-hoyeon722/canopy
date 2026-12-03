@@ -495,8 +495,8 @@ export default function App() {
     <div className="app">
       <aside className="sidebar">
         <div className="brand">
-          <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect width="26" height="26" rx="7" fill="#1F2A44" /><path d="M8 6v14M8 11c0 3 10 2 10 6" stroke="#7AA2FF" strokeWidth="2" fill="none" strokeLinecap="round" /><circle cx="8" cy="7" r="2.4" fill="#7AA2FF" /><circle cx="8" cy="19" r="2.4" fill="#7AA2FF" /><circle cx="18" cy="17" r="2.4" fill="#F2A65A" /></svg>
-          <span>Repo Board</span>
+          <img src="/canopy-mark.svg" width="26" height="26" alt="" />
+          <span>Canopy</span>
         </div>
         <nav aria-label="폴더" className="nav-group">
           <div className="nav-label">스캔할 폴더 · 레포 {board.repos.length}</div>
