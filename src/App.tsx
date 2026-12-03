@@ -83,6 +83,8 @@ export default function App() {
   const [filter, setFilter] = useStored<Filter>("rgb.filter", "all", normalizeFilter);
   const [cols, setCols] = useStored<number>("rgb.cols", 2, (v) => ([1, 2, 3].includes(v as number) ? (v as number) : 2));
   const [showRemote, setShowRemote] = useStored<boolean>("rgb.showRemote", true, (v) => v !== false);
+  const [muteMerges, setMuteMerges] = useStored<boolean>("rgb.muteMerges", false, (v) => v === true);
+  const [muteNonAncestors, setMuteNonAncestors] = useStored<boolean>("rgb.muteNonAncestors", false, (v) => v === true);
   const [coachSeen, setCoachSeen] = useStored<boolean>("rgb.coachSeen", false, (v) => v === true);
   const [maxed, setMaxed] = useState<string | null>(null);
   const [diff, setDiff] = useState<DiffRequest | null>(null);
@@ -662,6 +664,8 @@ export default function App() {
                   activeMatch={activeTarget?.path === r.path ? activeTarget.sha : null}
                   dimmed={searching && !m?.m.shas.length && !m?.m.nameHit}
                   seen={seenInFilter.has(r.path)}
+                  muteMerges={muteMerges}
+                  muteNonAncestors={muteNonAncestors}
                   rowH={ROW_HEIGHT[density]}
                   onPathFilter={board.setPathFilter}
                   onToggleMax={onToggleMax}
@@ -723,6 +727,10 @@ export default function App() {
               } />
             <SettingsRow label="원격 브랜치 표시" hint="origin/… 같은 원격 브랜치 라벨을 그래프에 함께 그립니다"
               control={<input type="checkbox" className="set-check" aria-label="원격 브랜치 표시" checked={showRemote} onChange={(e) => setShowRemote(e.target.checked)} />} />
+            <SettingsRow label="머지 커밋 흐리게" hint="머지 커밋 행을 옅게 그립니다. HEAD 행은 그대로 둡니다"
+              control={<input type="checkbox" className="set-check" aria-label="머지 커밋 흐리게" checked={muteMerges} onChange={(e) => setMuteMerges(e.target.checked)} />} />
+            <SettingsRow label="HEAD 밖 커밋 흐리게" hint="현재 HEAD의 조상이 아닌 커밋(다른 브랜치에만 있는 커밋)을 옅게 그립니다. HEAD가 불러온 목록 안에 있을 때만 적용됩니다"
+              control={<input type="checkbox" className="set-check" aria-label="HEAD 밖 커밋 흐리게" checked={muteNonAncestors} onChange={(e) => setMuteNonAncestors(e.target.checked)} />} />
             <SettingsRow label="그래프 색상" hint="브랜치 레인마다 쓰는 색">
               <ThemePanel theme={laneTheme} onChange={setLaneTheme} />
             </SettingsRow>

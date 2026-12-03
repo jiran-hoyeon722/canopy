@@ -164,12 +164,33 @@ describe("ancestry", () => {
     expect(rows).toContain(1);
   });
 
-  it("dims merges and commits HEAD cannot reach, but never HEAD itself", () => {
+  describe("faintRows", () => {
     const items = [{ sha: "W", parents: ["m"], virtual: true }, c("o", "a"), c("m", "b", "f"), c("f", "a"), c("b", "a"), c("a")];
-    expect([...faintRows(items, "b")].sort()).toEqual(["f", "m", "o"]);
-    expect([...faintRows(items, "m")].sort()).toEqual(["o"]);
-    expect(faintRows(items, null).size).toBe(0);
-    expect(faintRows(items, "not-loaded").size).toBe(0);
+    const both = { merges: true, nonAncestors: true };
+    const sorted = (s: Set<string>) => [...s].sort();
+
+    it("mutes nothing by default, like Git Graph", () => {
+      expect(faintRows(items, "b", { merges: false, nonAncestors: false }).size).toBe(0);
+      expect(faintRows(items, "m", { merges: false, nonAncestors: false }).size).toBe(0);
+    });
+
+    it("mutes merges only when asked, wherever HEAD is", () => {
+      expect(sorted(faintRows(items, "b", { merges: true, nonAncestors: false }))).toEqual(["m"]);
+      expect(sorted(faintRows(items, null, { merges: true, nonAncestors: false }))).toEqual(["m"]);
+    });
+
+    it("mutes commits HEAD cannot reach only when asked", () => {
+      expect(sorted(faintRows(items, "b", { merges: false, nonAncestors: true }))).toEqual(["f", "m", "o"]);
+      expect(sorted(faintRows(items, "m", { merges: false, nonAncestors: true }))).toEqual(["o"]);
+      expect(faintRows(items, null, { merges: false, nonAncestors: true }).size).toBe(0);
+      expect(faintRows(items, "not-loaded", { merges: false, nonAncestors: true }).size).toBe(0);
+    });
+
+    it("never mutes HEAD or the uncommitted row", () => {
+      expect(sorted(faintRows(items, "b", both))).toEqual(["f", "m", "o"]);
+      expect(sorted(faintRows(items, "m", both))).toEqual(["o"]);
+      expect(faintRows(items, "m", both).has("W")).toBe(false);
+    });
   });
 });
 
