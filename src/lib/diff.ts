@@ -37,3 +37,18 @@ export function parsePatch(patch: string): DiffLine[] {
   }
   return lines;
 }
+
+const TAB = 8;
+const MAX_HANG = 40;
+
+// Continuation rows of a wrapped line start this many columns in: the line's own indentation plus two, so they read as
+// part of the same statement. Capped so deeply nested lines keep room for text.
+export function hangingIndent(text: string): number {
+  let col = 0;
+  for (const ch of text) {
+    if (ch === " ") col++;
+    else if (ch === "\t") col += TAB - (col % TAB);
+    else break;
+  }
+  return Math.min(col, MAX_HANG) + 2;
+}

@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { parsePatch } from "../lib/diff";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { hangingIndent, parsePatch } from "../lib/diff";
+import { useStored } from "../hooks/useBoard";
 import type { DiffRequest } from "./RepoTile";
 import { Icon } from "./Icon";
 
@@ -12,6 +13,8 @@ const FOCUSABLE = "button:not(:disabled), [href], input, select, textarea, [tabi
 export function DiffDrawer({ req, onClose }: { req: DiffRequest; onClose: () => void }) {
   const [path, setPath] = useState(req.path);
   const [closing, setClosing] = useState(false);
+  const [full, setFull] = useStored<boolean>("rgb.diffFullscreen", false, (v) => v === true);
+  const [wrap, setWrap] = useStored<boolean>("rgb.diffWrap", false, (v) => v === true);
   const drawerRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const returnTo = useRef<HTMLElement | null>(null);
@@ -74,7 +77,7 @@ export function DiffDrawer({ req, onClose }: { req: DiffRequest; onClose: () => 
   return (
     <>
       <button className={`scrim${closing ? " closing" : ""}`} aria-label="diff 닫기" tabIndex={-1} onClick={close} />
-      <aside ref={drawerRef} className={`drawer${closing ? " closing" : ""}`} role="dialog" aria-modal="true" aria-label={`${req.repoName} diff`} tabIndex={-1}>
+      <aside ref={drawerRef} className={`drawer${full ? " full" : ""}${closing ? " closing" : ""}`} role="dialog" aria-modal="true" aria-label={`${req.repoName} diff`} tabIndex={-1}>
         <header className="drawer-head">
           <div className="grow min0">
             <div className="tile-sub">{req.repoName} · {req.range}</div>
@@ -84,6 +87,8 @@ export function DiffDrawer({ req, onClose }: { req: DiffRequest; onClose: () => 
             <span className="small"><span className="add">+{file.additions}</span> <span className="del">−{file.deletions}</span></span>
           )}
           <span className="dim small" aria-hidden="true">j/k 파일 이동</span>
+          <button className={`icon-btn${wrap ? " on" : ""}`} aria-label="줄바꿈" aria-pressed={wrap} title="긴 줄 줄바꿈" onClick={() => setWrap((v) => !v)}><Icon name="wrap" size={16} /></button>
+          <button className={`icon-btn${full ? " on" : ""}`} aria-label="전체 화면" aria-pressed={full} title={full ? "원래 크기로" : "전체 화면"} onClick={() => setFull((v) => !v)}><Icon name={full ? "shrink" : "expand"} size={16} /></button>
           <button ref={closeRef} className="icon-btn" aria-label="닫기" onClick={close}><Icon name="close" size={16} /></button>
         </header>
         <div className="drawer-body">
@@ -102,7 +107,7 @@ export function DiffDrawer({ req, onClose }: { req: DiffRequest; onClose: () => 
             })}
           </nav>
           {/* Keyed by file so switching files starts at the top instead of keeping the old scroll offset. */}
-          <div className="diff" key={file?.path ?? ""} tabIndex={-1}>
+          <div className={`diff${wrap ? " wrap" : ""}`} key={file?.path ?? ""} tabIndex={-1}>
             {file?.truncated && <p className="hint pad">파일이 커서 앞부분만 보여 줍니다.</p>}
             {lines.length === 0 && <p className="hint pad">표시할 변경 줄이 없습니다.</p>}
             {lines.map((l, i) => (
@@ -110,7 +115,7 @@ export function DiffDrawer({ req, onClose }: { req: DiffRequest; onClose: () => 
                 <span className="no">{l.oldNo ?? ""}</span>
                 <span className="no">{l.newNo ?? ""}</span>
                 <span className="mk">{l.kind === "add" ? "+" : l.kind === "del" ? "−" : ""}</span>
-                <span className="code">{l.text}</span>
+                <span className="code" style={wrap ? ({ "--hang": `${hangingIndent(l.text)}ch` } as CSSProperties) : undefined}>{l.text}</span>
               </div>
             ))}
           </div>
