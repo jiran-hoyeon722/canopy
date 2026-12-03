@@ -384,6 +384,29 @@ describe("RepoTile header, pills and search", () => {
     expect(row("두 번째 커밋").querySelector("mark")?.textContent).toBe("두 번째");
   });
 
+  it("draws every row at full strength unless muting is turned on in settings", () => {
+    const log = state(repoLog([
+      commit("fffffff1", ["aaaaaaa1"], 400, [{ name: "feature", kind: "local", isHead: false }], "다른 브랜치"),
+      commit("mmmmmmm1", ["bbbbbbb1", "aaaaaaa1"], 300, [main], "머지 커밋"),
+      commit("eeeeeee1", ["bbbbbbb1"], 250, [], "옛 머지"),
+      commit("bbbbbbb1", ["aaaaaaa1"], 200, [], "두 번째 커밋"),
+      commit("aaaaaaa1", [], 100, [], "첫 커밋"),
+    ], { head: "eeeeeee1", uncommitted: 1 }));
+    const { view, props } = setup(log);
+    expect(view.container.querySelectorAll(".commit-row.faint")).toHaveLength(0);
+
+    view.rerender(<RepoTile {...props} log={log} muteMerges />);
+    expect(row("머지 커밋").className).toContain("faint");
+    expect(row("다른 브랜치").className).not.toContain("faint");
+
+    view.rerender(<RepoTile {...props} log={log} muteNonAncestors />);
+    expect(row("다른 브랜치").className).toContain("faint");
+    expect(row("옛 머지").className).not.toContain("faint");
+    expect(row("두 번째 커밋").className).not.toContain("faint");
+    const wt = view.container.querySelector(".commit-row .subject.wt")!.closest(".commit-row")!;
+    expect(wt.className).not.toContain("faint");
+  });
+
   it("acknowledges new commits when a fresh row is opened or the badge is pressed", () => {
     const { view, props } = setup();
     view.rerender(<RepoTile {...props} log={state(base)} freshCount={1} />);
@@ -569,10 +592,12 @@ describe("RepoTile P2 interactions", () => {
     expect(screen.getByText("이 커밋 이후 작업 디렉터리까지의 변경입니다.")).toBeTruthy();
   });
 
-  it("thickens the selected commit's history and fades commits HEAD cannot reach", () => {
+  it("thickens the selected commit's history and, when asked, fades commits HEAD cannot reach", () => {
     const side = { name: "side", kind: "local" as const, isHead: false };
     const log = repoLog([commit("eeeeeee1", ["aaaaaaa1"], 400, [side], "옆 브랜치"), ...base.commits], { head: "ccccccc1" });
-    const { view } = setup(state(log));
+    const { view, props } = setup(state(log));
+    expect(row("옆 브랜치").className).not.toContain("faint");
+    view.rerender(<RepoTile {...props} log={state(log)} muteNonAncestors />);
     expect(row("옆 브랜치").className).toContain("faint");
     expect(row("세 번째 커밋").className).not.toContain("faint");
     expect(view.container.querySelectorAll("path[stroke-width='4']").length).toBe(0);
@@ -669,16 +694,16 @@ describe("RepoTile P2 review fixes", () => {
 
   it("fades a row and its dot together, never a search hit, a range row or a merge HEAD", () => {
     const p = props();
-    const view = render(<RepoTile {...p} log={state(withSide)} search={{ shas: new Set(["eeeeeee1"]), terms: [] }} />);
+    const view = render(<RepoTile {...p} muteMerges muteNonAncestors log={state(withSide)} search={{ shas: new Set(["eeeeeee1"]), terms: [] }} />);
     const dot = (i: number) => view.container.querySelectorAll("circle.dot")[i];
     expect(row("옆 브랜치").className).not.toContain("faint");
     expect(dot(0).getAttribute("opacity")).toBeNull();
-    view.rerender(<RepoTile {...p} log={state(withSide)} />);
+    view.rerender(<RepoTile {...p} muteMerges muteNonAncestors log={state(withSide)} />);
     expect(row("옆 브랜치").className).toContain("faint");
     expect(dot(0).getAttribute("opacity")).toBe("0.55");
 
     const merge = repoLog([commit("mmmmmmm1", ["ccccccc1", "eeeeeee1"], 500, [main], "병합"), ...withSide.commits.map((c) => ({ ...c, refs: [] }))]);
-    view.rerender(<RepoTile {...p} log={state(merge)} />);
+    view.rerender(<RepoTile {...p} muteMerges muteNonAncestors log={state(merge)} />);
     expect(row("병합").className).not.toContain("faint");
   });
 

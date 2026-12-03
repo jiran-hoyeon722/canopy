@@ -275,15 +275,21 @@ export function ancestorEdges(items: GraphInput[], edges: GraphEdge[], sha: stri
   return out;
 }
 
-// Rows drawn faint: merge commits and commits HEAD cannot reach. Nothing is faint when HEAD is not in the window.
-// HEAD itself never is, merge or not: it is the row users orient by.
-export function faintRows(items: GraphInput[], head: string | null): Set<string> {
-  const fromHead = reachable(items, head);
+export interface MuteOptions {
+  merges: boolean;
+  nonAncestors: boolean;
+}
+
+// Rows drawn faint, opt-in like VS Code Git Graph's "Mute merge commits" / "Mute commits that are not ancestors of HEAD".
+// HEAD itself never is, merge or not: it is the row users orient by. With HEAD outside the window, ancestry is unknown
+// and nothing is muted for it.
+export function faintRows(items: GraphInput[], head: string | null, mute: MuteOptions): Set<string> {
   const out = new Set<string>();
-  if (!fromHead.size) return out;
+  if (!mute.merges && !mute.nonAncestors) return out;
+  const fromHead = mute.nonAncestors ? reachable(items, head) : new Set<string>();
   for (const c of items) {
     if (c.virtual || c.sha === head) continue;
-    if (c.parents.length > 1 || !fromHead.has(c.sha)) out.add(c.sha);
+    if ((mute.merges && c.parents.length > 1) || (fromHead.size > 0 && !fromHead.has(c.sha))) out.add(c.sha);
   }
   return out;
 }

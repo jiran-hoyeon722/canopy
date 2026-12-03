@@ -137,7 +137,7 @@ button:disabled { cursor: not-allowed; }
 
 .grid { display: grid; gap: 16px; align-items: stretch; grid-auto-flow: row dense; }
 .tile { transition: box-shadow var(--dur-fast) var(--ease-std), opacity var(--dur-med) var(--ease-std); background: var(--card); border: 1px solid var(--line-2); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; content-visibility: auto; contain-intrinsic-size: auto 360px; }
-.tile.dimmed { opacity: 0.45; }
+.tile.dimmed { opacity: 0.75; }
 .tile.seen { opacity: 0.6; }
 .tile.changed { box-shadow: inset 3px 0 0 var(--accent); }
 .tile.size-small { contain-intrinsic-size: auto 200px; }

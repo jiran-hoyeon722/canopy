@@ -79,6 +79,9 @@ interface Props {
   activeMatch?: string | null;
   dimmed?: boolean;
   seen?: boolean;
+  // Opt-in row muting (Settings); both off by default so every commit reads at full contrast.
+  muteMerges?: boolean;
+  muteNonAncestors?: boolean;
   // Row height in px: 26 comfortable, 20 compact.
   rowH?: number;
   onPathFilter?: (path: string, filter: string | null) => void;
@@ -146,7 +149,7 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
 }
 
 function RepoTileImpl({
-  repo, label, onLabel, log, compact, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, dimmed, seen, rowH = BASE_ROW,
+  repo, label, onLabel, log, compact, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, dimmed, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
   size = "normal", colSpan = 1, rowSpan = 2, bodyRows = VISIBLE_ROWS, drop, onDragStart, onMove, onResize,
 }: Props) {
@@ -251,7 +254,10 @@ function RepoTileImpl({
   );
   const commitOf = (sha: string) => bySha.get(sha) ?? (sha === WORKTREE ? wtStub : undefined);
   const hot = useMemo(() => (sel.a && !sel.b && indexOf.has(sel.a) ? ancestorEdges(items, graph.edges, sel.a) : null), [sel.a, sel.b, items, graph, indexOf]);
-  const faint = useMemo(() => faintRows(items, data?.head ?? null), [items, data?.head]);
+  const faint = useMemo(
+    () => faintRows(items, data?.head ?? null, { merges: muteMerges, nonAncestors: muteNonAncestors }),
+    [items, data?.head, muteMerges, muteNonAncestors],
+  );
   // One rule for the row text and its dot: whatever the user picked or searched for stays at full strength.
   const isFaint = (sha: string) =>
     faint.has(sha) && sha !== sel.a && sha !== sel.b && !range?.shas.has(sha) && !search?.shas.has(sha);
