@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dropSide, moveBy, moveTo, nextSize, normalizePaths, normalizeSizes, tileSpan } from "./layout";
+import { dropSide, mergeOrder, moveBy, moveTo, nextSize, normalizePaths, normalizeSizes, sameOrder, tileSpan } from "./layout";
 
 describe("moveTo", () => {
   const order = ["a", "b", "c", "d"];
@@ -68,5 +68,29 @@ describe("stored values", () => {
   it("cycles sizes", () => {
     expect(nextSize("normal")).toBe("large");
     expect(nextSize("wide")).toBe("small");
+  });
+});
+
+describe("mergeOrder", () => {
+  it("keeps repos that aren't loaded in their slots and fills the rest in the new order", () => {
+    expect(mergeOrder(["a", "x", "b", "c"], ["c", "a", "b"])).toEqual(["c", "x", "a", "b"]);
+  });
+
+  it("appends new repos and seeds an empty list", () => {
+    expect(mergeOrder(["a", "b"], ["b", "a", "n"])).toEqual(["b", "a", "n"]);
+    expect(mergeOrder([], ["a", "b"])).toEqual(["a", "b"]);
+  });
+});
+
+describe("sameOrder", () => {
+  it("compares by content", () => {
+    expect(sameOrder(["a", "b"], ["a", "b"])).toBe(true);
+    expect(sameOrder(["a", "b"], ["b", "a"])).toBe(false);
+    expect(sameOrder(["a"], ["a", "b"])).toBe(false);
+  });
+
+  it("catches a drop that leaves the order as it was", () => {
+    const order = ["a", "b", "c"];
+    expect(sameOrder(moveTo(order, "a", "b", "before"), order)).toBe(true);
   });
 });

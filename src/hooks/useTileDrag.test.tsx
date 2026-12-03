@@ -16,7 +16,7 @@ function Board({ onDrop }: { onDrop: (path: string, target: string, side: string
   );
 }
 
-const move = (x: number, y: number) => act(() => { window.dispatchEvent(Object.assign(new Event("pointermove"), { clientX: x, clientY: y })); });
+const move = (x: number, y: number, buttons = 1) => act(() => { window.dispatchEvent(Object.assign(new Event("pointermove"), { clientX: x, clientY: y, buttons })); });
 
 afterEach(() => {
   cleanup();
@@ -56,5 +56,37 @@ describe("useTileDrag", () => {
     act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
     act(() => { window.dispatchEvent(new Event("pointerup")); });
     expect(onDrop).not.toHaveBeenCalled();
+  });
+
+  it("cancels when a move arrives with no button held (released outside the window)", () => {
+    const { onDrop } = setup();
+    move(180, 50);
+    move(180, 50, 0);
+    expect(document.body.classList.contains("tile-dragging")).toBe(false);
+    act(() => { window.dispatchEvent(new Event("pointerup")); });
+    expect(onDrop).not.toHaveBeenCalled();
+  });
+
+  it("re-targets while auto-scrolling with the pointer held still", () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    const onDrop = vi.fn();
+    const view = render(<div className="main"><Board onDrop={onDrop} /></div>);
+    const main = view.container.querySelector<HTMLElement>(".main")!;
+    vi.spyOn(main, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 200 } as DOMRect);
+    const a = view.container.querySelector<HTMLElement>("[data-path='/a']")!;
+    const b = view.container.querySelector<HTMLElement>("[data-path='/b']")!;
+    vi.spyOn(b, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 100, height: 100 } as DOMRect);
+    let under: HTMLElement = a;
+    document.elementFromPoint = () => under;
+    fireEvent.pointerDown(view.getByText("/a"), { button: 0, clientX: 10, clientY: 100 });
+    move(20, 190);
+    expect(b.dataset.over).toBeUndefined();
+    under = b;
+    act(() => { frames.shift()!(0); });
+    expect(b.dataset.over).toBe("after");
+    act(() => { window.dispatchEvent(new Event("pointerup")); });
+    expect(onDrop).toHaveBeenCalledWith("/a", "/b", "after");
   });
 });

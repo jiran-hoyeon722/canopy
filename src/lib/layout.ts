@@ -28,7 +28,10 @@ export function normalizePaths(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((p): p is string => typeof p === "string") : [];
 }
 
-// Grid rows are half a normal tile tall, so two small tiles stack beside one normal tile and dense flow fills the gaps.
+// Row spans are relative: rows are sized from content (no grid-auto-rows, since header height varies with banners and
+// filter lines), so a small tile's body is sized to take about half of a normal tile's two rows. Alignment is approximate
+// and bodies stretch to fill their cells. Dense flow fills gaps, so the on-screen order can differ from the saved order
+// that keyboard moves, [ ] navigation and the drop line follow.
 // bodyRows is the commit rows the body shows before the grid stretches it.
 export function tileSpan(size: TileSize, cols: number): { col: number; row: number; bodyRows: number } {
   switch (size) {
@@ -41,6 +44,18 @@ export function tileSpan(size: TileSize, cols: number): { col: number; row: numb
     default:
       return { col: 1, row: 2, bodyRows: 12 };
   }
+}
+
+export const sameOrder = (a: string[], b: string[]) => a.length === b.length && a.every((p, i) => p === b[i]);
+
+// Writes `next` into the saved list without dropping repos that aren't loaded right now (unmounted volume, root
+// removed for a while): they keep their slots, the loaded ones fill the remaining slots in their new order.
+export function mergeOrder(stored: string[], next: string[]): string[] {
+  const inNext = new Set(next);
+  const out: string[] = [];
+  let k = 0;
+  for (const p of stored) out.push(inNext.has(p) ? next[k++] : p);
+  return out.concat(next.slice(k));
 }
 
 export function moveTo(order: string[], path: string, target: string, side: DropSide): string[] {

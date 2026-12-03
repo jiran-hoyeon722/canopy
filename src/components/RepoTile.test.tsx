@@ -655,7 +655,7 @@ describe("RepoTile layout controls", () => {
     const { props } = renderTile({ size: "large" });
     fireEvent.pointerDown(screen.getByRole("button", { name: "sample 옮기기" }));
     expect(props.onDragStart).toHaveBeenCalledWith("/w/sample", expect.anything());
-    fireEvent.click(screen.getByRole("button", { name: "타일 크기: 크게" }));
+    fireEvent.click(screen.getByRole("button", { name: "타일 크기 바꾸기 (현재 크게)" }));
     expect(props.onResize).toHaveBeenCalledWith("/w/sample", "wide");
   });
 

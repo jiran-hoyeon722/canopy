@@ -4,13 +4,19 @@ interface TransitionDoc {
 
 // Runs `update` inside a View Transition when the engine has one and motion is allowed; otherwise right away.
 // `update` must apply the DOM change synchronously (flushSync for React state).
-export function withViewTransition(update: () => void, opts: { doc?: TransitionDoc; reduced?: boolean } = {}) {
+// `after` runs once the DOM shows the update: the engine calls `update` only after capturing the old frame, so a
+// requestAnimationFrame scheduled by the caller would run too early (e.g. to restore focus on a moved node).
+export function withViewTransition(update: () => void, opts: { doc?: TransitionDoc; reduced?: boolean; after?: () => void } = {}) {
   const doc = opts.doc ?? (typeof document === "undefined" ? undefined : (document as unknown as TransitionDoc));
-  if (opts.reduced || typeof doc?.startViewTransition !== "function") {
+  const run = () => {
     update();
+    opts.after?.();
+  };
+  if (opts.reduced || typeof doc?.startViewTransition !== "function") {
+    run();
     return false;
   }
-  doc.startViewTransition(update);
+  doc.startViewTransition(run);
   return true;
 }
 

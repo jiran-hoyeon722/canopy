@@ -8,7 +8,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
 import { formatAgo } from "./lib/time";
 import { applyOrder, sortPaths, type SortMode } from "./lib/order";
-import { moveBy, moveTo, normalizePaths, normalizeSizes, tileSpan, TILE_SIZES, type DropSide, type TileSize } from "./lib/layout";
+import { mergeOrder, moveBy, moveTo, normalizePaths, sameOrder, normalizeSizes, tileSpan, TILE_SIZES, type DropSide, type TileSize } from "./lib/layout";
 import { useTileDrag } from "./hooks/useTileDrag";
 import { FETCH_INTERVALS, intervalLabel } from "./lib/schedule";
 import { freshView, normalizeFilter, type Filter } from "./lib/filter";
@@ -119,7 +119,8 @@ export default function App() {
   }, []);
 
   // Grid ↔ maxed and column changes morph through a View Transition where the engine has one.
-  const transition = useCallback((update: () => void) => withViewTransition(() => flushSync(update), { reduced: reduced() }), []);
+  const transition = useCallback((update: () => void, after?: () => void) =>
+    withViewTransition(() => flushSync(update), { reduced: reduced(), after }), []);
   const onToggleMax = useCallback((path: string) => transition(() => setMaxed((m) => (m === path ? null : path))), [transition]);
   const pickCols = (n: number) => transition(() => setCols(n));
   const unmax = () => transition(() => setMaxed(null));
@@ -178,21 +179,29 @@ export default function App() {
   const orderedPaths = ordered.map((r) => r.path);
   const visiblePaths = visible.map((r) => r.path);
   // Read through a ref so the tile callbacks stay stable and don't defeat RepoTile's memo.
-  const paths = useRef({ ordered: orderedPaths, visible: visiblePaths });
-  paths.current = { ordered: orderedPaths, visible: visiblePaths };
-  const saveOrder = useCallback((next: string[]) => {
-    if (next === paths.current.ordered) return;
+  const paths = useRef({ ordered: orderedPaths, visible: visiblePaths, repos: board.repos });
+  paths.current = { ordered: orderedPaths, visible: visiblePaths, repos: board.repos };
+  const announce = useCallback((msg: string) => {
+    setStatus(msg);
+    clearTimeout(statusClear.current);
+    statusClear.current = setTimeout(() => setStatus(""), STATUS_CLEAR_MS);
+  }, []);
+  const saveOrder = useCallback((next: string[], after?: () => void) => {
+    if (sameOrder(next, paths.current.ordered)) return;
     transition(() => {
-      setCustomOrder(next);
+      setCustomOrder((prev) => mergeOrder(prev, next));
       setSortMode("custom");
-    });
+    }, after);
   }, [transition]);
   const dropTile = useCallback((path: string, target: string, side: DropSide) => saveOrder(moveTo(paths.current.ordered, path, target, side)), [saveOrder]);
   const moveTile = useCallback((path: string, dir: 1 | -1) => {
-    saveOrder(moveBy(paths.current.ordered, paths.current.visible, path, dir));
-    // Reordering re-inserts the tile's DOM node, which drops focus; put it back on the handle for the next key press.
-    requestAnimationFrame(() => tileEl(path)?.querySelector<HTMLElement>(".drag-handle")?.focus({ preventScroll: true }));
-  }, [saveOrder]);
+    saveOrder(moveBy(paths.current.ordered, paths.current.visible, path, dir), () => {
+      // Reordering re-inserts the tile's DOM node, which drops focus; put it back on the handle for the next key press.
+      tileEl(path)?.querySelector<HTMLElement>(".drag-handle")?.focus({ preventScroll: true });
+      const name = paths.current.repos.find((r) => r.path === path)?.name ?? path;
+      announce(`${name} ${paths.current.visible.indexOf(path) + 1}번째로 이동`);
+    });
+  }, [saveOrder, announce]);
   const resizeTile = useCallback((path: string, size: TileSize) =>
     transition(() => setSizes((prev) => {
       const next = { ...prev };

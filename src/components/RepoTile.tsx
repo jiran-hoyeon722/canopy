@@ -843,7 +843,7 @@ function RepoTileImpl({
         <div className="tile-line">
           {!maxed && onDragStart && (
             <button className="icon-btn drag-handle" aria-label={`${repo.name} 옮기기`} title="끌어서 순서 바꾸기 · ← → 키로 한 칸씩"
-              aria-keyshortcuts="ArrowLeft ArrowRight"
+              aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
               onPointerDown={(e) => onDragStart(repo.path, e)}
               onKeyDown={(e) => {
                 const dir = e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : 0;
@@ -881,7 +881,7 @@ function RepoTileImpl({
             <Icon name="refresh" className={log?.loading ? "spin" : ""} />
           </button>
           {!maxed && onResize && (
-            <button className="size-btn" aria-label={`타일 크기: ${sizeLabel(size)}`} title="타일 크기 바꾸기 (작게 → 보통 → 크게 → 넓게)"
+            <button className="size-btn" aria-label={`타일 크기 바꾸기 (현재 ${sizeLabel(size)})`} title="타일 크기 바꾸기 (작게 → 보통 → 크게 → 넓게)"
               onClick={() => onResize(repo.path, nextSize(size))}>
               {sizeLabel(size)}
             </button>
