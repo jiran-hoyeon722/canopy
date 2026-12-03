@@ -12,7 +12,7 @@ import { AboutSection, FontSizeControl, SettingsDialog, SettingsRow, SettingsSec
 import { formatAgo } from "./lib/time";
 import { applyOrder, sortPaths, type SortMode } from "./lib/order";
 import {
-  mergeOrder, moveBy, moveTo, normalizeCustom, normalizePaths, resolveTile, sameOrder, normalizeSizes, stepTile, SUB_COLS, TILE_SIZES, withCustom,
+  GRID_GAP, mergeOrder, minSpan, MIN_SPAN, moveBy, moveTo, normalizeCustom, normalizePaths, resolveTile, sameOrder, normalizeSizes, stepTile, SUB_COLS, TILE_SIZES, withCustom,
   type CustomPatch, type DropSide, type TileCustom, type TileSize,
 } from "./lib/layout";
 import { useTileDrag } from "./hooks/useTileDrag";
@@ -280,6 +280,27 @@ export default function App() {
     }), [transition]);
   const resizeFree = useCallback((path: string, patch: CustomPatch) => setCustom((prev) => withCustom(prev, path, patch)), [setCustom]);
   const startResize = useTileResize(resizeFree);
+  // The narrowest a tile may get, in tracks of the grid as it is now wide; keyboard, palette and saved widths all honour it.
+  const [minW, setMinW] = useState(MIN_SPAN);
+  const colsRef = useRef(cols);
+  colsRef.current = cols;
+  const gridEl = useRef<HTMLElement | null>(null);
+  const gridRo = useRef<ResizeObserver | null>(null);
+  const measureGrid = useCallback(() => {
+    const el = gridEl.current;
+    if (el) setMinW(minSpan(colsRef.current, el.clientWidth, parseFloat(getComputedStyle(el).columnGap) || GRID_GAP));
+  }, []);
+  const gridRef = useCallback((el: HTMLElement | null) => {
+    gridRo.current?.disconnect();
+    gridRo.current = null;
+    gridEl.current = el;
+    if (!el) return;
+    measureGrid();
+    if (typeof ResizeObserver === "undefined") return;
+    gridRo.current = new ResizeObserver(measureGrid);
+    gridRo.current.observe(el);
+  }, [measureGrid]);
+  useLayoutEffect(measureGrid, [cols, measureGrid]);
   const resetSizes = (size?: TileSize) => transition(() => {
     setSizes(size ? Object.fromEntries(board.repos.map((r) => [r.path, size])) : {});
     setCustom({});
@@ -516,7 +537,7 @@ export default function App() {
           )),
           ...([["w", 1, "넓히기"], ["w", -1, "좁히기"], ["h", 1, "높이기"], ["h", -1, "낮추기"]] as const).map(([axis, dir, label]): PaletteCommand => ({
             id: `ctx:grow:${axis}${dir}`, group: n, label: `타일 ${label}`, keywords: [n, "크기", "너비", "높이", "size", "resize"],
-            run: () => resizeFree(ctx, stepTile(sizes[ctx] ?? "normal", cols, custom[ctx], axis, dir)),
+            run: () => resizeFree(ctx, stepTile(sizes[ctx] ?? "normal", cols, custom[ctx], axis, dir, undefined, minW)),
           })),
           ...(custom[ctx] ? [{ id: "ctx:size:free-reset", group: n, label: "직접 조절한 크기 되돌리기", keywords: [n, "크기", "초기화"], run: () => resizeFree(ctx, { w: null, h: null }) }] : []),
         );
@@ -687,11 +708,11 @@ export default function App() {
         )}
 
         {visible.length === 0 ? renderEmpty() : (
-          <section className="grid" aria-label="레포 그래프" style={{ gridTemplateColumns: `repeat(${maxed ? 1 : cols * SUB_COLS}, minmax(0, 1fr))` }}>
+          <section ref={gridRef} className="grid" aria-label="레포 그래프" style={{ gridTemplateColumns: `repeat(${maxed ? 1 : cols * SUB_COLS}, minmax(0, 1fr))` }}>
             {visible.map((r) => {
               const m = matches.get(r.path);
               const size = sizes[r.path] ?? "normal";
-              const span = resolveTile(size, cols, custom[r.path]);
+              const span = resolveTile(size, cols, custom[r.path], minW);
               return (
                 <RepoTile
                   key={r.path}
@@ -699,7 +720,6 @@ export default function App() {
                   label={labels[r.path]}
                   onLabel={onLabel}
                   log={board.logs[r.path]}
-                  compact={!maxed && cols >= 3 && span.col < 2 * SUB_COLS}
                   maxed={maxed === r.path}
                   showRemote={showRemote}
                   freshCount={board.freshCount(r.path)}
@@ -728,6 +748,7 @@ export default function App() {
                   rowSpan={span.row}
                   bodyH={span.bodyH}
                   gridCols={cols}
+                  minColSpan={minW}
                   customW={span.customW}
                   customH={span.customH}
                   drop={dropMark(r.path)}

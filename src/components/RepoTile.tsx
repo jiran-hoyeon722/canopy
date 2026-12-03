@@ -13,7 +13,7 @@ import { createStagger } from "../lib/schedule";
 import { minuteClock, useClockWhile } from "../lib/clock";
 import { anchoredScrollTop, clampMenu, revealScrollTop, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
-import { bodyPx, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, ROW_PX, SUB_COLS, sizeLabel, type CustomPatch, type TileSize } from "../lib/layout";
+import { ALL_COLUMNS, bodyPx, headWraps, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SUB_COLS, sizeLabel, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
 import type { ResizeAxis } from "../hooks/useTileResize";
 import { highlightRanges } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
@@ -65,7 +65,6 @@ interface Props {
   label?: RepoLabel;
   onLabel?: (path: string, label: RepoLabel | null) => void;
   log?: LogState;
-  compact: boolean;
   maxed: boolean;
   showRemote: boolean;
   freshCount: number;
@@ -100,6 +99,8 @@ interface Props {
   // The body's height in px with the detail closed; it is the same in both densities, the compact one fits more rows.
   bodyH?: number;
   gridCols?: number;
+  // The narrowest width in grid tracks the board allows right now (MIN_TILE_PX on the current grid).
+  minColSpan?: number;
   customW?: boolean;
   customH?: boolean;
   // Where a dragged tile would land relative to this one, or "source" on the tile being dragged.
@@ -157,9 +158,9 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
 }
 
 function RepoTileImpl({
-  repo, label, onLabel, log, compact, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, dimmed, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
+  repo, label, onLabel, log, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, dimmed, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
-  size = "normal", colSpan = SUB_COLS, rowSpan = 2, bodyH: givenBodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, customW, customH, drop, onDragStart, onMove, onResize,
+  size = "normal", colSpan = SUB_COLS, rowSpan = 2, bodyH: givenBodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, minColSpan = MIN_SPAN, customW, customH, drop, onDragStart, onMove, onResize,
   onResizeStart, onResizeFree, onTerminal,
 }: Props) {
   const [sel, setSel] = useState<Selection>({ a: null, b: null });
@@ -219,6 +220,14 @@ function RepoTileImpl({
   const holdRows = useRef(false);
   holdRows.current = !!(maxed || activeMatch || sel.a || menu || closing);
   const keptScroll = useRef(0);
+  const [fitCols, setFitCols] = useState<RowColumns>(ALL_COLUMNS);
+  const fitInput = useRef({ graphW: 0, fontScale });
+  const [headWrap, setHeadWrap] = useState(false);
+  const lineRef = useRef<HTMLDivElement>(null);
+  const toolsRef = useRef<HTMLDivElement>(null);
+  const hasGrip = !maxed && !!onDragStart;
+  const gripRef = useRef(hasGrip);
+  gripRef.current = hasGrip;
 
   const later = useCallback((fn: () => void, ms: number) => {
     const t = setTimeout(() => {
@@ -413,6 +422,31 @@ function RepoTileImpl({
       io?.disconnect();
     };
   }, []);
+
+  // Columns follow the tile's real width, so a narrow tile in any column count keeps its subject readable.
+  const measureCols = useCallback(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const next = rowColumns(el.clientWidth, fitInput.current.graphW, fitInput.current.fontScale);
+    setFitCols((cur) => (sameColumns(cur, next) ? cur : next));
+    const line = lineRef.current;
+    const tools = toolsRef.current;
+    if (!line || !tools) return;
+    const toolsW = [...tools.children].reduce((w, c) => w + (c as HTMLElement).offsetWidth, 0);
+    setHeadWrap(headWraps(line.clientWidth, toolsW, fitInput.current.fontScale, gripRef.current));
+  }, []);
+  const graphW = PAD * 2 + (graph.laneCount - 1) * LANE_W + 4;
+  useLayoutEffect(() => {
+    fitInput.current = { graphW, fontScale };
+    measureCols();
+  }, [graphW, fontScale, hasGrip, maxed, customW, customH, measureCols]);
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measureCols);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [measureCols]);
 
   // Rows rebuilt after the tile comes back near pick up the scroll position they were dropped at.
   useLayoutEffect(() => {
@@ -644,9 +678,12 @@ function RepoTileImpl({
   };
 
   const lx = (lane: number) => PAD + lane * LANE_W;
-  const graphW = PAD * 2 + (graph.laneCount - 1) * LANE_W + 4;
+  const fit = fitCols;
+  const stacked = !fit.date && !fit.author;
   // The text columns grow with 글자 크기 so their text keeps fitting; the graph column keeps its lane geometry.
-  const cols = compact ? `${graphW}px minmax(0,1fr) ${px(62)}` : `${graphW}px minmax(0,1fr) ${px(92)} ${px(72)} ${px(62)}`;
+  const cols = [`${graphW}px`, "minmax(0,1fr)", fit.date && px(92), fit.author && px(72), fit.sha && px(62)].filter(Boolean).join(" ");
+  // '그래프' needs about 32px of text past the 10px padding; a one- or two-lane column leaves the header blank instead of wrapping it.
+  const graphLabel = graphW >= 10 + Math.round(32 * fontScale);
 
   const endLabel = (sha: string) => (sha === WORKTREE ? "작업 디렉터리" : shortSha(sha));
   const rangeLabel = (aSha: string, bSha: string | null) => {
@@ -670,7 +707,7 @@ function RepoTileImpl({
     const dels = list.reduce((n, f) => n + (f.deletions ?? 0), 0);
     const label = rangeLabel(aSha, bSha);
     return (
-      <div className={`detail${compact ? " stacked" : ""}`} style={{ marginLeft: compact ? 24 : graphW, height: detailH - 8 }}>
+      <div className={`detail${stacked ? " stacked" : ""}`} style={{ marginLeft: stacked ? 24 : graphW, height: detailH - 8 }}>
         <div className="detail-meta">
           <div className="detail-title">{r ? `범위 ${endLabel(r.from)} … ${endLabel(r.to)} · 커밋 ${r.shas.size}개` : b ? `${label} 비교` : a.subject}</div>
           <dl>
@@ -756,7 +793,7 @@ function RepoTileImpl({
     const terms = hit ? search!.terms : [];
     const shaHit = hit && terms.some((t) => c.sha.toLowerCase().startsWith(t));
     const color = laneColor(graph.rows[i].color);
-    const { shown, hidden } = splitPills(toPills(c.refs, showRemote));
+    const { shown, hidden } = splitPills(toPills(c.refs, showRemote), fit.pills);
     const pillStyle = (p: Pill) => (p.kind === "tag" ? undefined : { ["--c" as string]: color });
     return (
       <div
@@ -792,9 +829,9 @@ function RepoTileImpl({
         <span className="desc">
           {shown.map((p) => (
             <span key={p.key} title={p.remote && showRemote ? `${p.label} · ${p.remote}와 같은 커밋` : p.label}
-              className={`pill pill-${p.kind}${p.isHead ? " head" : ""}${pillMoved(p, flashRefs) ? " pill-flash" : ""}`} style={pillStyle(p)}>
+              className={`pill pill-${p.kind}${p.isHead ? " head" : ""}${p.label.length <= SHORT_PILL ? " short" : ""}${pillMoved(p, flashRefs) ? " pill-flash" : ""}`} style={pillStyle(p)}>
               <span className="pill-label">{p.label}</span>
-              {p.remote && showRemote && <span className="pill-remote" aria-label={`${p.remote}와 같은 커밋`}>⇅</span>}
+              {p.remote && showRemote && <span className="pill-sync" aria-label={`${p.remote}와 같은 커밋`}>⇅</span>}
             </span>
           ))}
           {hidden.length > 0 && (
@@ -807,11 +844,13 @@ function RepoTileImpl({
           )}
           <span className={`subject trunc${isWt ? " wt" : ""}`}><Highlight text={c.subject} terms={terms} /></span>
         </span>
-        {!compact && <span className="dim small trunc">{isWt ? "" : formatCommitAgo(c.time, nowMs)}</span>}
-        {!compact && <span className="trunc muted">{c.author}</span>}
-        <span className="mono dim small">
-          {shaHit ? <mark className="hit">{shortSha(c.sha)}</mark> : shortSha(c.sha)}
-        </span>
+        {fit.date && <span className="dim small trunc">{isWt ? "" : formatCommitAgo(c.time, nowMs)}</span>}
+        {fit.author && <span className="trunc muted">{c.author}</span>}
+        {fit.sha && (
+          <span className="mono dim small">
+            {shaHit ? <mark className="hit">{shortSha(c.sha)}</mark> : shortSha(c.sha)}
+          </span>
+        )}
       </div>
     );
   };
@@ -925,8 +964,9 @@ function RepoTileImpl({
       className={`tile size-${size}${customH ? " sized" : ""}${drop ? ` drop-${drop}` : ""}${ROW < baseRow ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${dimmed ? " dimmed" : ""}${seen ? " seen" : ""}`}
       onPointerDown={acknowledge} onKeyDownCapture={acknowledge}>
       <header className="tile-head">
-        <div className="tile-line">
-          {!maxed && onDragStart && (
+        <div ref={lineRef} className={`tile-line${headWrap ? " wrap" : ""}`}>
+          <div className="tile-title">
+          {hasGrip && (
             <button className="icon-btn drag-handle" aria-label={`${repo.name} 옮기기`} data-tip="끌어서 순서 바꾸기 · ← → 키로 한 칸씩"
               aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
               onPointerDown={(e) => onDragStart(repo.path, e)}
@@ -956,48 +996,51 @@ function RepoTileImpl({
           {shownFresh > 0 && (
             <button className="badge" onClick={markSeen} data-tip="새 커밋을 확인한 것으로 표시">새 커밋 {shownFresh}</button>
           )}
-          <button className={`icon-btn${fetchError ? " danger" : ""}`} aria-label="git fetch" data-tip={fetchError ? `fetch 실패: ${fetchError}` : "이 레포에서 git fetch로 원격 변경 확인"} onClick={() => onFetch(repo.path)} disabled={fetching}>
-            <Icon name="fetch" className={fetching ? "pulse" : ""} />
-          </button>
-          {onPathFilter && (
-            <button className={`icon-btn${pathFilter ? " on" : ""}`} aria-label="경로 필터" aria-pressed={!!pathFilter} data-tip="경로·패턴을 바꾼 커밋만 보기"
-              onClick={() => {
-                setFilterDraft((d) => (d === null ? pathFilter ?? "" : null));
-                requestAnimationFrame(() => filterInput.current?.focus());
-              }}>
-              <Icon name="filter" />
+          </div>
+          <div ref={toolsRef} className="tile-tools">
+            <button className={`icon-btn${fetchError ? " danger" : ""}`} aria-label="git fetch" data-tip={fetchError ? `fetch 실패: ${fetchError}` : "이 레포에서 git fetch로 원격 변경 확인"} onClick={() => onFetch(repo.path)} disabled={fetching}>
+              <Icon name="fetch" className={fetching ? "pulse" : ""} />
             </button>
-          )}
-          {onLabel && (
-            <button ref={labelBtn} className={`icon-btn${labelDraft ? " on" : ""}`} aria-label="별칭·이모지 편집" aria-expanded={!!labelDraft} data-tip="별칭·이모지 편집 (이름 더블클릭)"
-              onClick={() => (labelDraft ? closeLabel() : openLabel())}>
-              <Icon name="edit" />
-            </button>
-          )}
-          {onTerminal && (
-            <button className="icon-btn" aria-label="이 레포에서 터미널 열기" data-tip="이 레포에서 터미널 열기" onClick={() => onTerminal(repo.path)}>
-              <Icon name="terminal" />
-            </button>
-          )}
-          <button className="icon-btn" aria-label="새로고침" data-tip="이 레포의 그래프 다시 읽기" onClick={() => onRefresh(repo.path)} disabled={log?.loading}>
-            <Icon name="refresh" className={log?.loading ? "spin" : ""} />
-          </button>
-          {!maxed && onResize && (
-            customW || customH ? (
-              <button className="size-btn" aria-label={`직접 조절한 크기 되돌리기 (현재 직접, 기본 ${sizeLabel(size)})`} data-tip={`직접 조절한 크기를 ${sizeLabel(size)}(으)로 되돌리기`}
-                onClick={() => onResizeFree ? onResizeFree(repo.path, { w: null, h: null }) : onResize(repo.path, size)}>
-                직접
+            {onPathFilter && (
+              <button className={`icon-btn${pathFilter ? " on" : ""}`} aria-label="경로 필터" aria-pressed={!!pathFilter} data-tip="경로·패턴을 바꾼 커밋만 보기"
+                onClick={() => {
+                  setFilterDraft((d) => (d === null ? pathFilter ?? "" : null));
+                  requestAnimationFrame(() => filterInput.current?.focus());
+                }}>
+                <Icon name="filter" />
               </button>
-            ) : (
-              <button className="size-btn" aria-label={`타일 크기 바꾸기 (현재 ${sizeLabel(size)})`} data-tip="타일 크기 바꾸기 (작게 → 보통 → 크게 → 넓게)"
-                onClick={() => onResize(repo.path, nextSize(size))}>
-                {sizeLabel(size)}
+            )}
+            {onLabel && (
+              <button ref={labelBtn} className={`icon-btn${labelDraft ? " on" : ""}`} aria-label="별칭·이모지 편집" aria-expanded={!!labelDraft} data-tip="별칭·이모지 편집 (이름 더블클릭)"
+                onClick={() => (labelDraft ? closeLabel() : openLabel())}>
+                <Icon name="edit" />
               </button>
-            )
-          )}
-          <button className="icon-btn" aria-label={maxed ? "바둑판으로 복원" : "크게 보기"} data-tip={maxed ? "바둑판으로 돌아가기 (Esc)" : "이 레포만 크게 보기"} onClick={() => onToggleMax(repo.path)}>
-            <Icon name={maxed ? "shrink" : "expand"} />
-          </button>
+            )}
+            {onTerminal && (
+              <button className="icon-btn" aria-label="이 레포에서 터미널 열기" data-tip="이 레포에서 터미널 열기" onClick={() => onTerminal(repo.path)}>
+                <Icon name="terminal" />
+              </button>
+            )}
+            <button className="icon-btn" aria-label="새로고침" data-tip="이 레포의 그래프 다시 읽기" onClick={() => onRefresh(repo.path)} disabled={log?.loading}>
+              <Icon name="refresh" className={log?.loading ? "spin" : ""} />
+            </button>
+            {!maxed && onResize && (
+              customW || customH ? (
+                <button className="size-btn" aria-label={`직접 조절한 크기 되돌리기 (현재 직접, 기본 ${sizeLabel(size)})`} data-tip={`직접 조절한 크기를 ${sizeLabel(size)}(으)로 되돌리기`}
+                  onClick={() => onResizeFree ? onResizeFree(repo.path, { w: null, h: null }) : onResize(repo.path, size)}>
+                  직접
+                </button>
+              ) : (
+                <button className="size-btn" aria-label={`타일 크기 바꾸기 (현재 ${sizeLabel(size)})`} data-tip="타일 크기 바꾸기 (작게 → 보통 → 크게 → 넓게)"
+                  onClick={() => onResize(repo.path, nextSize(size))}>
+                  {sizeLabel(size)}
+                </button>
+              )
+            )}
+            <button className="icon-btn" aria-label={maxed ? "바둑판으로 복원" : "크게 보기"} data-tip={maxed ? "바둑판으로 돌아가기 (Esc)" : "이 레포만 크게 보기"} onClick={() => onToggleMax(repo.path)}>
+              <Icon name={maxed ? "shrink" : "expand"} />
+            </button>
+          </div>
         </div>
         <div className="tile-sub" title={repo.path}>
           {branchLabel ? (
@@ -1006,7 +1049,7 @@ function RepoTileImpl({
                 {chipOut && <span key={`out-${chipOut.key}`} className="branch-chip chip-out" aria-hidden="true">{chipOut.label}</span>}
                 <span key={chipFlash} className={`branch-chip${chipFlash ? " flash" : ""}`}>{branchLabel}</span>
               </span>
-              {branchFrom && <span className="dim trunc">← {branchFrom}</span>}
+              {branchFrom && <span className="dim trunc branch-from">← {branchFrom}</span>}
             </>
           ) : (
             <span className="trunc">{repo.path}</span>
@@ -1088,11 +1131,11 @@ function RepoTileImpl({
       )}
 
       <div className="grow-row head-row" style={{ gridTemplateColumns: cols }} aria-hidden="true">
-        <span className="pl">그래프</span>
+        <span className="pl">{graphLabel ? "그래프" : ""}</span>
         <span>설명</span>
-        {!compact && <span>날짜</span>}
-        {!compact && <span>작성자</span>}
-        <span>커밋</span>
+        {fit.date && <span>날짜</span>}
+        {fit.author && <span>작성자</span>}
+        {fit.sha && <span>커밋</span>}
       </div>
 
       <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: detailOpen ? `calc(var(--body-h) + ${detailH}px)` : "var(--body-h)" }}>
@@ -1118,7 +1161,7 @@ function RepoTileImpl({
       {!maxed && onResizeStart && onResizeFree && (
         <>
           <div className="resize-x" role="separator" aria-orientation="vertical" tabIndex={-1}
-            aria-label={`${repo.name} 너비`} aria-valuemin={MIN_SPAN} aria-valuemax={gridCols * SUB_COLS} aria-valuenow={colSpan}
+            aria-label={`${repo.name} 너비`} aria-valuemin={Math.min(minColSpan, colSpan)} aria-valuemax={gridCols * SUB_COLS} aria-valuenow={colSpan}
             aria-valuetext={`${+(colSpan / SUB_COLS).toFixed(2)}열`}
             data-tip="끌어서 너비 조절 · ← → 키 · 더블클릭하면 기본 너비"
             onPointerDown={(e) => onResizeStart(repo.path, "x", e, { cols: gridCols, span: colSpan, bodyH })}
@@ -1128,7 +1171,7 @@ function RepoTileImpl({
               if (!dir) return;
               e.preventDefault();
               e.stopPropagation();
-              onResizeFree(repo.path, { w: Math.min(gridCols * SUB_COLS, Math.max(MIN_SPAN, colSpan + dir)) });
+              onResizeFree(repo.path, { w: Math.min(gridCols * SUB_COLS, Math.max(minColSpan, colSpan + dir)) });
             }} />
           <div className="resize-y" role="separator" aria-orientation="horizontal" tabIndex={-1}
             aria-label={`${repo.name} 높이`} aria-valuemin={MIN_BODY} aria-valuemax={MAX_BODY} aria-valuenow={bodyH}
@@ -1154,7 +1197,7 @@ function RepoTileImpl({
           {morePop.pills.map((p) => (
             <span key={p.key} className={`pill pill-${p.kind}${p.isHead ? " head" : ""}`} style={p.kind === "tag" ? undefined : { ["--c" as string]: morePop.color }}>
               <span className="pill-label">{p.label}</span>
-              {p.remote && showRemote && <span className="pill-remote">⇅</span>}
+              {p.remote && showRemote && <span className="pill-sync">⇅</span>}
             </span>
           ))}
         </div>,
