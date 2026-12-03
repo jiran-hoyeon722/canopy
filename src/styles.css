@@ -72,16 +72,26 @@ button:disabled { cursor: not-allowed; }
 .root-item { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 4px 0 10px; border-radius: 8px; color: var(--text-2); font-size: calc(13px * var(--fs)); }
 .root-item:hover { background: #1a1e25; }
 
-.main { flex: 1; min-width: 0; overflow: auto; padding: 18px 24px 32px; display: flex; flex-direction: column; gap: 12px; }
-.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.search { position: relative; flex: 1 1 220px; max-width: 340px; }
+.main { flex: 1; min-width: 0; overflow: auto; padding: 0 24px 32px; display: flex; flex-direction: column; gap: 12px; scroll-padding-top: var(--toolbar-h, 0px); }
+/* Every item has a width that does not depend on transient content, so live updates never change the row count. */
+.toolbar { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0 -24px -8px; padding: 18px 24px 8px; background: var(--bg); }
+.search { position: relative; flex: none; width: calc(300px * var(--fs)); }
+/* Wide enough for '모두 확인' and '변경 N' together; only the status text gives way. */
+.toolbar-live { flex: 1 1 calc(170px * var(--fs)); min-width: calc(170px * var(--fs)); min-height: 32px; display: flex; align-items: center; gap: 8px; }
+.toolbar-live > button { flex: none; }
+.stack { display: grid; justify-items: end; align-items: center; }
+.stack > * { grid-area: 1 / 1; }
+.stack > .off { visibility: hidden; }
+.toolbar-status { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .search-icon { position: absolute; left: 12px; top: 12px; color: var(--dim); }
 .search input { width: 100%; height: 40px; padding: 0 12px 0 36px; border-radius: 10px; border: 1px solid var(--line-3); background: #181b21; outline: none; }
 .search input::placeholder { color: #7d8592; }
+.search.searching input { padding-right: calc(80px * var(--fs)); }
+.search input::-webkit-search-cancel-button { margin-right: 2px; }
 .chip { height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line-3); background: transparent; color: var(--muted); font-size: calc(13px * var(--fs)); display: inline-flex; align-items: center; gap: 6px; }
 .chip:hover { background: #1c2028; }
 .chip.on { background: var(--accent-bg); border-color: var(--accent-line); color: #dce6ff; }
-.chip .count { font-size: calc(12px * var(--fs)); opacity: 0.75; }
+.chip .count { min-width: var(--count-w, 0); text-align: right; font-size: calc(12px * var(--fs)); font-variant-numeric: tabular-nums; opacity: 0.75; }
 .check { display: inline-flex; align-items: center; gap: 6px; font-size: calc(13px * var(--fs)); color: var(--muted); cursor: pointer; }
 .check input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
 .select { height: 28px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--line-3); background: #181b21; font-size: calc(12px * var(--fs)); color: var(--text-2); }
@@ -117,7 +127,7 @@ button:disabled { cursor: not-allowed; }
 .coach { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 12px; border-radius: 8px; background: #161a22; border: 1px solid var(--line-2); font-size: calc(12px * var(--fs)); color: var(--dim); }
 .coach b { color: var(--text-2); font-weight: 600; }
 .coach .link-btn { margin-left: auto; }
-.search-count { position: absolute; right: 10px; top: 11px; font-size: calc(12px * var(--fs)); color: var(--dim); pointer-events: none; }
+.search-count { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); max-width: calc(66px * var(--fs)); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: calc(12px * var(--fs)); font-variant-numeric: tabular-nums; color: var(--dim); pointer-events: none; }
 .search-empty { display: flex; align-items: center; gap: 8px; font-size: calc(13px * var(--fs)); color: var(--muted); }
 .push-bottom { margin-top: auto; }
 .help { position: fixed; z-index: 31; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(520px, 92vw); max-height: 86vh; overflow: auto; padding: 16px 20px 20px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-3); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5); animation: pop-in var(--dur-med) var(--ease-out); }

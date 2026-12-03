@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, type CSSProperties, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useBoard, useStored } from "./hooks/useBoard";
@@ -26,7 +26,7 @@ import { normalizeDensity, normalizeZoom, stepZoom, zoomLabel, type Density } fr
 import { FONT_MAX, FONT_MIN, fontScale, rowHeight } from "./lib/font";
 import { useFontSize } from "./hooks/useFontSize";
 import { findTrunk, nameCommits } from "./lib/graph";
-import { isTypingTarget } from "./lib/nav";
+import { isTypingTarget, nextChanged, type ChangedStep } from "./lib/nav";
 import { normalizeLabels, repoSearchText, repoTitle, withLabel, type RepoLabel, type RepoLabels } from "./lib/alias";
 import { DEFAULT_THEME, laneVars, normalizeLaneTheme, themeColors, type LaneTheme } from "./lib/theme";
 import { addTab, clampHeight, EMPTY_TERMS, folderTitle, inTerminal, isTerminalToggle, normalizeHeight, removeTab, TERM_DEFAULT_H, togglePanel, type TermState } from "./lib/terminal";
@@ -145,7 +145,9 @@ export default function App() {
   const [zoomNote, setZoomNote] = useState("");
   const zoomClear = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const changedCursor = useRef(0);
+  const changedStep = useRef<ChangedStep | null>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const toolbarRef = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const matchCache = useRef(new Map<string, { data: RepoLog | undefined; text: string; q: ParsedQuery; identity: Identity | null; clock: number; m: RepoMatch; s: TileSearch | null }>());
 
@@ -479,10 +481,25 @@ export default function App() {
   const shownChanged = visible.map((r) => r.path).filter((p) => changed.includes(p));
   const freshTotal = board.repos.reduce((n, r) => n + board.freshCount(r.path), 0);
 
+  const statusText = board.scanProgress
+    ? `레포 읽는 중 ${board.scanProgress.done}/${board.scanProgress.total}`
+    : zoomNote || status || (fetchingAny ? "원격 확인 중…" : board.fetchedAt ? `${formatAgo(board.fetchedAt, now)} 원격 확인` : "");
+
+  // The toolbar sticks to the top of the board, so scrolling a tile into view must stop below it.
+  useEffect(() => {
+    const bar = toolbarRef.current, main = mainRef.current;
+    if (!bar || !main || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => main.style.setProperty("--toolbar-h", `${bar.offsetHeight}px`));
+    ro.observe(bar);
+    return () => ro.disconnect();
+  }, []);
+
   const jumpToChanged = () => {
     if (!shownChanged.length) return;
-    const path = shownChanged[changedCursor.current++ % shownChanged.length];
-    tileEl(path)?.scrollIntoView({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
+    const step = nextChanged(shownChanged, changedStep.current);
+    if (!step) return;
+    changedStep.current = step;
+    tileEl(step.path)?.scrollIntoView({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
   };
   const fetchLabel = intervalLabel(board.fetchInterval);
   const liveTitle = [
@@ -550,6 +567,7 @@ export default function App() {
       { id: "term:open", group: "동작", label: "터미널 열기", keywords: ["terminal", "shell", "셸", "새 탭"], run: () => openTerminalAt(terms.lastCwd) },
       { id: "term:toggle", group: "동작", label: "터미널 패널 토글", hint: "⌃`", keywords: ["terminal", "shell", "숨기기", "보이기"], run: toggleTerminal },
       { id: "search", group: "동작", label: "커밋·레포 검색", hint: "/", keywords: ["찾기", "search"], run: focusSearch },
+      ...(shownChanged.length ? [{ id: "changed", group: "동작", label: `다음 변경된 레포로 이동 (${shownChanged.length})`, keywords: ["변경", "업데이트", "이동"], run: jumpToChanged }] : []),
       ...(freshTotal > 0 ? [{ id: "seen", group: "동작", label: "새 커밋 모두 확인", keywords: ["읽음"], run: board.markAllSeen }] : []),
       ...chips.map(([id, label]): PaletteCommand => ({ id: `filter:${id}`, group: "필터", label: `필터: ${label}`, keywords: ["보기"], run: () => pickFilter(id) })),
       ...[1, 2, 3].map((n): PaletteCommand => ({ id: `cols:${n}`, group: "보기", label: `${n}열로 보기`, keywords: ["열", "column", "레이아웃"], run: () => transition(() => { setMaxed(null); setCols(n); }) })),
@@ -620,9 +638,9 @@ export default function App() {
         <button className="nav dim" onClick={() => setHelp(true)} data-tip="키보드 단축키 목록 보기 (?)"><span className="kbd">?</span>단축키</button>
       </aside>
 
-      <main className="main">
-        <header className="toolbar">
-          <div className="search">
+      <main className="main" ref={mainRef}>
+        <header className="toolbar" ref={toolbarRef}>
+          <div className={`search${searching ? " searching" : ""}`}>
             <label htmlFor="q" className="sr">커밋·레포 검색</label>
             <Icon name="search" size={16} className="search-icon" />
             <input
@@ -644,21 +662,30 @@ export default function App() {
               </span>
             )}
           </div>
-          <div role="group" aria-label="필터" className="row gap6">
+          <div role="group" aria-label="필터" className="row gap6" style={{ "--count-w": `${String(board.repos.length).length}ch` } as CSSProperties}>
             {chips.map(([id, label]) => (
               <button key={id} className={`chip${filter === id ? " on" : ""}`} aria-pressed={filter === id} data-tip={CHIP_TIPS[id]} onClick={() => pickFilter(id)}>
                 {label}
                 <span className="count">{board.repos.filter((r) => passes(r.path, id)).length}</span>
               </button>
             ))}
+          </div>
+          <div className="toolbar-live">
             {freshTotal > 0 && <button className="chip" onClick={board.markAllSeen} data-tip="모든 레포의 새 커밋을 확인한 것으로 표시">모두 확인</button>}
+            {shownChanged.length > 0 && (
+              <button className="chip on" onClick={jumpToChanged} data-tip="화면 밖에서 바뀐 레포로 차례로 이동">변경 {shownChanged.length}</button>
+            )}
+            {statusText && <span className="toolbar-status dim small" title={statusText}>{statusText}</span>}
+            <span className="sr" role="status">{status}</span>
           </div>
           <div className="row gap12 push">
-            {maxed && <button className="btn" onClick={unmax} data-tip="크게 보기를 닫고 모든 레포 보기 (Esc)">바둑판으로 돌아가기</button>}
-            <div role="group" aria-label="열 수" className="seg-group">
-              {[1, 2, 3].map((n) => (
-                <button key={n} className={`seg${cols === n && !maxed ? " on" : ""}`} aria-pressed={cols === n} disabled={!!maxed} data-tip={`한 줄에 레포 ${n}개씩 보기`} onClick={() => pickCols(n)}>{n}열</button>
-              ))}
+            <div className="stack">
+              <div role="group" aria-label="열 수" className={`seg-group${maxed ? " off" : ""}`}>
+                {[1, 2, 3].map((n) => (
+                  <button key={n} className={`seg${cols === n && !maxed ? " on" : ""}`} aria-pressed={cols === n} disabled={!!maxed} data-tip={`한 줄에 레포 ${n}개씩 보기`} onClick={() => pickCols(n)}>{n}열</button>
+                ))}
+              </div>
+              <button className={`btn${maxed ? "" : " off"}`} onClick={unmax} data-tip="크게 보기를 닫고 모든 레포 보기 (Esc)">바둑판으로 돌아가기</button>
             </div>
             <label className="check">
               정렬
@@ -671,13 +698,6 @@ export default function App() {
             <span className="live" title={liveTitle}>
               <span className={`live-dot${board.unwatched.length ? " warn" : ""}`} />실시간
             </span>
-            {shownChanged.length > 0 && (
-              <button className="chip on" onClick={jumpToChanged} data-tip="화면 밖에서 바뀐 레포로 차례로 이동">변경 {shownChanged.length}</button>
-            )}
-            <span className="dim small">
-              {board.scanProgress ? `레포 읽는 중 ${board.scanProgress.done}/${board.scanProgress.total}` : zoomNote || status || (fetchingAny ? "원격 확인 중…" : board.fetchedAt ? `${formatAgo(board.fetchedAt, now)} 원격 확인` : "")}
-            </span>
-            <span className="sr" role="status">{status}</span>
             <button className="btn" onClick={board.fetchAll} disabled={fetchingAny} data-tip="모든 레포에서 git fetch로 원격 변경 확인">
               <Icon name="fetch" size={14} className={fetchingAny ? "pulse" : ""} />Fetch
             </button>
