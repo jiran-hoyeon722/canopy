@@ -28,7 +28,6 @@ const state = (data: RepoLog): LogState => ({ data, loading: false });
 function setup(log: LogState | undefined = state(base)) {
   const props = {
     repo: { path: "/w/sample", name: "sample" },
-    compact: false,
     maxed: false,
     showRemote: true,
     freshCount: 0,
@@ -374,7 +373,7 @@ describe("RepoTile header, pills and search", () => {
   it("highlights matching rows without hiding the others", () => {
     const { view } = setup();
     view.rerender(
-      <RepoTile repo={{ path: "/w/sample", name: "sample" }} log={state(base)} compact={false} maxed={false} showRemote freshCount={0} fetching={false}
+      <RepoTile repo={{ path: "/w/sample", name: "sample" }} log={state(base)} maxed={false} showRemote freshCount={0} fetching={false}
         search={{ shas: new Set(["bbbbbbb1"]), terms: ["두 번째"] }}
         onToggleMax={vi.fn()} onMarkSeen={vi.fn()} onRefresh={vi.fn()} onFetch={vi.fn()} onOpenDiff={vi.fn()} />,
     );
@@ -478,7 +477,7 @@ describe("RepoTile review fixes", () => {
     vi.stubGlobal("IntersectionObserver", IO);
     const onVisible = vi.fn();
     const props = {
-      repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      repo: { path: "/w/sample", name: "sample" }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
       onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(), onVisible,
     };
     render(<RepoTile {...props} log={state(base)} />);
@@ -490,7 +489,7 @@ describe("RepoTile review fixes", () => {
 
 describe("RepoTile far from view", () => {
   const props = {
-    repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+    repo: { path: "/w/sample", name: "sample" }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
     onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
   };
   // The first observer a tile makes watches for it nearing the viewport; the second tracks plain visibility.
@@ -608,7 +607,7 @@ describe("RepoTile P2 interactions", () => {
   it("applies and clears a path filter from the tile", () => {
     const onPathFilter = vi.fn();
     const props = {
-      repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      repo: { path: "/w/sample", name: "sample" }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
       onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(), onPathFilter,
     };
     const view = render(<RepoTile {...props} log={state(base)} />);
@@ -625,7 +624,7 @@ describe("RepoTile P2 interactions", () => {
 
   it("drops a selection the path filter hid without the 'disappeared' banner or new-commit flashes", () => {
     const props = {
-      repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      repo: { path: "/w/sample", name: "sample" }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
       onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(), onPathFilter: vi.fn(),
     };
     const view = render(<RepoTile {...props} log={state(base)} />);
@@ -639,7 +638,7 @@ describe("RepoTile P2 interactions", () => {
   it("offers 'only this path' next to each changed file", async () => {
     const onPathFilter = vi.fn();
     const props = {
-      repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      repo: { path: "/w/sample", name: "sample" }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
       onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(), onPathFilter,
     };
     render(<RepoTile {...props} log={state(base)} />);
@@ -650,7 +649,7 @@ describe("RepoTile P2 interactions", () => {
 
   it("sets the row height from the density and names the tile for view transitions", () => {
     const props = {
-      repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      repo: { path: "/w/sample", name: "sample" }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
       onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
     };
     const view = render(<RepoTile {...props} rowH={20} log={state(base)} />);
@@ -661,7 +660,7 @@ describe("RepoTile P2 interactions", () => {
 
   it("scales the body with the font and keeps density, not font size, deciding dense", () => {
     const props = {
-      repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      repo: { path: "/w/sample", name: "sample" }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
       onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
     };
     const view = render(<RepoTile {...props} rowH={33} fontScale={18 / 14} bodyH={12 * 26 + 8} log={state(base)} />);
@@ -682,21 +681,19 @@ describe("RepoTile P2 interactions", () => {
       onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
     };
     const cols = (c: HTMLElement) => (c.querySelector(".head-row") as HTMLElement).style.gridTemplateColumns.split(" ");
-    const view = render(<RepoTile {...props} compact={false} rowH={26} fontScale={1} log={state(base)} />);
+    const view = render(<RepoTile {...props} rowH={26} fontScale={1} log={state(base)} />);
     const [graph1, ...rest1] = cols(view.container);
     expect(rest1.slice(-3)).toEqual(["92px", "72px", "62px"]);
-    view.rerender(<RepoTile {...props} compact={false} rowH={33} fontScale={18 / 14} log={state(base)} />);
+    view.rerender(<RepoTile {...props} rowH={33} fontScale={18 / 14} log={state(base)} />);
     const [graph2, ...rest2] = cols(view.container);
     expect(graph2).toBe(graph1);
     expect(rest2.slice(-3)).toEqual(["118px", "93px", "80px"]);
-    view.rerender(<RepoTile {...props} compact rowH={33} fontScale={18 / 14} log={state(base)} />);
-    expect(cols(view.container).slice(-2)).toEqual(["1fr)", "80px"]);
   });
 });
 
 describe("RepoTile P2 review fixes", () => {
   const props = () => ({
-    repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+    repo: { path: "/w/sample", name: "sample" }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
     onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
   });
   const side = { name: "side", kind: "local" as const, isHead: false };
@@ -765,7 +762,6 @@ describe("RepoTile alias and emoji", () => {
   const props = () => ({
     repo: { path: "/w/sample", name: "sample" },
     log: state(base),
-    compact: false,
     maxed: false,
     showRemote: true,
     freshCount: 0,
@@ -834,7 +830,7 @@ describe("RepoTile alias and emoji", () => {
 describe("RepoTile layout controls", () => {
   const renderTile = (extra: Record<string, unknown>) => {
     const props = {
-      repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      repo: { path: "/w/sample", name: "sample" }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
       onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
       onDragStart: vi.fn(), onMove: vi.fn(), onResize: vi.fn(), ...extra,
     };
@@ -902,6 +898,16 @@ describe("RepoTile layout controls", () => {
     expect(height.tabIndex).toBe(-1);
   });
 
+  it("stops keyboard narrowing at the pixel floor the board passes down", () => {
+    const onResizeFree = vi.fn();
+    renderTile({ colSpan: 7, gridCols: 2, minColSpan: 7, customW: true, onResizeFree, onResizeStart: vi.fn() });
+    const width = screen.getByRole("separator", { name: "sample 너비" });
+    expect(width.getAttribute("aria-valuemin")).toBe("7");
+    fireEvent.keyDown(width, { key: "ArrowLeft" });
+    fireEvent.keyDown(width, { key: "ArrowRight" });
+    expect(onResizeFree.mock.calls).toEqual([["/w/sample", { w: 7 }], ["/w/sample", { w: 8 }]]);
+  });
+
   it("shows a manual size on the size button and clears it on the first click", () => {
     const onResizeFree = vi.fn();
     const onResize = vi.fn();
@@ -917,7 +923,7 @@ describe("RepoTile layout controls", () => {
 describe("RepoTile terminal", () => {
   it("opens an in-app terminal from the header and the commit menu", () => {
     const onTerminal = vi.fn();
-    render(<RepoTile repo={{ path: "/w/sample", name: "sample" }} compact={false} maxed={false} showRemote freshCount={0} fetching={false}
+    render(<RepoTile repo={{ path: "/w/sample", name: "sample" }} maxed={false} showRemote freshCount={0} fetching={false}
       onToggleMax={vi.fn()} onMarkSeen={vi.fn()} onRefresh={vi.fn()} onFetch={vi.fn()} onOpenDiff={vi.fn()} onTerminal={onTerminal} log={state(base)} />);
     fireEvent.click(screen.getByRole("button", { name: "이 레포에서 터미널 열기" }));
     fireEvent.contextMenu(screen.getAllByRole("option")[0]);
@@ -980,6 +986,39 @@ describe("RepoTile narrow layout", () => {
     const row = container.querySelector(".commit-row")!;
     expect([...row.querySelectorAll(".pill:not(.pill-more)")].map((p) => p.textContent)).toEqual(["main"]);
     expect(row.querySelector(".pill-more")?.textContent).toBe("+1");
+  });
+
+  it("keeps a short pill whole and lets the long HEAD pill give way", () => {
+    width = 700;
+    const refs = [{ name: "feature/JIRA-1234-long-name", kind: "local" as const, isHead: true }, { ...main, isHead: false }];
+    const log = repoLog([commit("ccccccc1", [], 300, refs, "one")]);
+    const { container } = render(<RepoTile {...props} log={state(log)} />);
+    const pills = [...container.querySelectorAll(".commit-row .pill")];
+    expect(pills.map((p) => p.classList.contains("short"))).toEqual([false, true]);
+  });
+
+  it("decides the header wrap from the tile's width, so a new-commit badge does not move the tools", () => {
+    const lineW = { v: 0 };
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains("tile-body")) return lineW.v + 24;
+      return this.classList.contains("tile-line") ? lineW.v : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.parentElement?.classList.contains("tile-tools") ? 60 : 0;
+    });
+    const line = (c: HTMLElement) => c.querySelector(".tile-line")!;
+    lineW.v = 346;
+    const narrow = render(<RepoTile {...props} log={state(base)} />);
+    expect(line(narrow.container).classList.contains("wrap")).toBe(true);
+    narrow.rerender(<RepoTile {...props} freshCount={3} log={state(base)} />);
+    expect(line(narrow.container).classList.contains("wrap")).toBe(true);
+    cleanup();
+    lineW.v = 600;
+    const wide = render(<RepoTile {...props} log={state(base)} />);
+    expect(line(wide.container).classList.contains("wrap")).toBe(false);
+    wide.rerender(<RepoTile {...props} freshCount={3} log={state(base)} />);
+    expect(line(wide.container).classList.contains("wrap")).toBe(false);
+    expect(wide.container.querySelector(".tile-title .badge")).not.toBeNull();
   });
 
   it("does not give a remote-only pill the icon's no-shrink class", () => {

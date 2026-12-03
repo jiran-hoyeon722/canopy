@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   bodyPx, clampBody, dropSide, MAX_BODY, mergeOrder, MIN_BODY, MIN_SPAN, moveBy, moveTo, nextSize, normalizeCustom, normalizePaths, normalizeSizes,
-  resolveTile, rowColumns, rowSpanFor, sameOrder, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX,
+  resolveTile, rowColumns, rowSpanFor, sameOrder, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, headWraps,
 } from "./layout";
 
 describe("moveTo", () => {
@@ -172,5 +172,31 @@ describe("rowColumns", () => {
   it("drops columns earlier at a larger font size", () => {
     expect(rowColumns(560, 42).author).toBe(true);
     expect(rowColumns(560, 42, 18 / 14).author).toBe(false);
+  });
+});
+
+describe("minSpan", () => {
+  it("turns the pixel floor into tracks of the grid as it is now wide", () => {
+    // 1024px window, 2열: grid 968px, pitch (968 + 16) / 24 = 41px.
+    expect(minSpan(2, 968)).toBe(Math.ceil((MIN_TILE_PX + 16) / 41));
+    expect(minSpan(1, 4000)).toBe(MIN_SPAN);
+    expect(minSpan(1, 200)).toBe(SUB_COLS);
+    expect(minSpan(2, 0)).toBe(MIN_SPAN);
+  });
+
+  it("is the floor for palette steps and saved widths too", () => {
+    const min = minSpan(2, 968);
+    expect(stepTile("normal", 2, { w: min }, "w", -1, undefined, min)).toEqual({ w: min });
+    expect(resolveTile("normal", 2, { w: MIN_SPAN }, min).col).toBe(min);
+  });
+});
+
+describe("headWraps", () => {
+  it("wraps the tools when the title would not keep its room", () => {
+    expect(headWraps(346, 190)).toBe(true);
+    expect(headWraps(600, 190)).toBe(false);
+    expect(headWraps(0, 190)).toBe(false);
+    expect(headWraps(400, 190, 1, false)).toBe(false);
+    expect(headWraps(400, 190, 18 / 14, false)).toBe(true);
   });
 });

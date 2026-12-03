@@ -186,12 +186,13 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 .slow-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--dim); }
 .warn-icon { flex: none; display: inline-flex; color: #e5c07b; }
 .tile-head { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px 10px 14px; border-bottom: 1px solid var(--line-2); }
-.tile-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
-/* Sized to the whole name: when it does not fit beside the tools, the tools wrap to the next line instead of cutting it. */
-.tile-line > .tile-name { flex: 1 1 auto; min-width: 0; }
-/* The handle's 20px, less its -6px margin, plus the 8px gap: the name never wraps away from its handle. */
-.drag-handle + .tile-name { max-width: calc(100% - 22px); }
+.tile-line { display: flex; align-items: center; gap: 4px 8px; min-width: 0; }
+/* The tile's width alone decides this (RepoTile measures it), so the header keeps its height when a badge appears. */
+.tile-line.wrap { flex-wrap: wrap; }
+.tile-title { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tile-title > .tile-name { flex: 0 1 auto; min-width: 0; }
 .tile-tools { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 2px 0; max-width: 100%; margin-left: auto; }
+.tile-line.wrap > .tile-tools { flex-basis: 100%; }
 .tile-sub { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; font-size: calc(11px * var(--fs)); color: var(--dim); }
 .stat { flex: none; font-size: calc(12px * var(--fs)); color: var(--text-2); font-variant-numeric: tabular-nums; }
 .stat.dirty { color: #e5c07b; }
@@ -260,8 +261,9 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 
 .pill { --c: #7aa2ff; flex: 0 10 auto; min-width: 4ch; height: calc(18px * var(--fs)); padding: 0 6px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--c) 60%, transparent); background: color-mix(in srgb, var(--c) 20%, transparent); color: color-mix(in srgb, var(--c) 45%, #ffffff); font-size: calc(11px * var(--fs)); font-weight: 500; display: inline-flex; align-items: center; gap: 4px; max-width: 200px; overflow: hidden; white-space: nowrap; }
 .pill-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* The HEAD branch is the name that matters most and is usually short: longer sibling pills give way first. */
+/* Short names (main, develop) stay whole and long ones give way; among long ones the HEAD branch gives way last. */
 .pill.head { flex-shrink: 1; min-width: min(7ch, 50%); font-weight: 700; box-shadow: 0 0 0 1px var(--c) inset; }
+.pill.short { flex-shrink: 0; }
 .pill-sync { flex: none; font-size: calc(10px * var(--fs)); opacity: 0.8; }
 .pill-more { --c: #8b93a1; flex: none; min-width: 0; cursor: default; }
 .pill-pop { position: fixed; z-index: 25; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 6px; max-width: 280px; border-radius: 8px; background: #1b1f27; border: 1px solid #2f3541; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); animation: chip-in var(--dur-fast) var(--ease-out); pointer-events: none; }

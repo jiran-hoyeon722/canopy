@@ -101,7 +101,16 @@ export type CustomPatch = { w?: number | null; h?: number | null };
 // A manual height picks the row span nearest a preset with that many rows.
 export const rowSpanFor = (bodyH: number) => Math.max(1, Math.round((bodyH - 8) / ROW_PX / 6));
 
-export const clampSpan = (w: number, cols: number) => Math.min(cols * SUB_COLS, Math.max(MIN_SPAN, Math.round(w)));
+export const clampSpan = (w: number, cols: number, min = MIN_SPAN) => Math.min(cols * SUB_COLS, Math.max(min, Math.round(w)));
+
+export const GRID_GAP = 16;
+
+// The fewest tracks that are still MIN_TILE_PX wide on a grid this wide; MIN_SPAN until the grid has been measured.
+export function minSpan(cols: number, gridWidth: number, gap = GRID_GAP): number {
+  if (!(gridWidth > 0)) return MIN_SPAN;
+  const pitch = (gridWidth + gap) / (cols * SUB_COLS);
+  return Math.min(cols * SUB_COLS, Math.max(MIN_SPAN, Math.ceil((MIN_TILE_PX + gap) / pitch)));
+}
 export const clampBody = (h: number) => Math.min(MAX_BODY, Math.max(MIN_BODY, Math.round(h)));
 
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -134,11 +143,11 @@ export function withCustom(prev: Record<string, TileCustom>, path: string, patch
 }
 
 // col is in grid tracks (SUB_COLS per column).
-export function resolveTile(size: TileSize, cols: number, custom?: TileCustom) {
+export function resolveTile(size: TileSize, cols: number, custom?: TileCustom, min = MIN_SPAN) {
   const base = tileSpan(size, cols);
   const bodyH = custom?.h ?? bodyPx(base.bodyRows);
   return {
-    col: custom?.w !== undefined ? clampSpan(custom.w, cols) : base.col * SUB_COLS,
+    col: custom?.w !== undefined ? clampSpan(custom.w, cols, min) : base.col * SUB_COLS,
     row: custom?.h !== undefined ? rowSpanFor(bodyH) : base.row,
     bodyH,
     customW: custom?.w !== undefined,
@@ -149,14 +158,14 @@ export function resolveTile(size: TileSize, cols: number, custom?: TileCustom) {
 // A span of n tracks is n tracks plus the n-1 gaps between them wide.
 export function snapSpan(px: number, gridWidth: number, gap: number, cols: number): number {
   const pitch = (gridWidth + gap) / (cols * SUB_COLS);
-  if (pitch <= 0) return clampSpan(MIN_SPAN, cols);
-  return clampSpan(Math.max(Math.ceil((MIN_TILE_PX + gap) / pitch), (px + gap) / pitch), cols);
+  const min = minSpan(cols, gridWidth, gap);
+  return clampSpan(pitch > 0 ? (px + gap) / pitch : min, cols, min);
 }
 
-export function stepTile(size: TileSize, cols: number, custom: TileCustom | undefined, axis: "w" | "h", dir: 1 | -1, step?: number): CustomPatch {
-  const cur = resolveTile(size, cols, custom);
+export function stepTile(size: TileSize, cols: number, custom: TileCustom | undefined, axis: "w" | "h", dir: 1 | -1, step?: number, min = MIN_SPAN): CustomPatch {
+  const cur = resolveTile(size, cols, custom, min);
   return axis === "w"
-    ? { w: clampSpan(cur.col + dir * (step ?? WIDTH_STEP), cols) }
+    ? { w: clampSpan(cur.col + dir * (step ?? WIDTH_STEP), cols, min) }
     : { h: clampBody(cur.bodyH + dir * (step ?? HEIGHT_STEP)) };
 }
 
@@ -190,3 +199,17 @@ export function rowColumns(width: number, graphW: number, scale = 1): RowColumns
 
 export const sameColumns = (a: RowColumns, b: RowColumns) =>
   a.date === b.date && a.author === b.author && a.sha === b.sha && a.pills === b.pills;
+
+// Room the title keeps beside the tools: a readable name, a '새 커밋 N' badge and the gaps between them.
+const TITLE_ROOM = 200;
+const GRIP_W = 22;
+
+// Whether the tile header moves its tools to a second line. It is decided from widths alone, never from what the title
+// holds right now, so a badge or warning icon appearing never changes the header's height.
+export function headWraps(lineW: number, toolsW: number, scale = 1, grip = true): boolean {
+  if (!(lineW > 0)) return false;
+  return lineW < toolsW + (grip ? GRIP_W : 0) + Math.round(TITLE_ROOM * scale);
+}
+
+// A ref name this short is shown whole; longer sibling pills give way instead.
+export const SHORT_PILL = 8;
