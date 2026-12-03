@@ -2,13 +2,15 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { flushSync } from "react-dom";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useBoard, useStored } from "./hooks/useBoard";
-import { RepoTile, type DiffRequest, type TileSearch } from "./components/RepoTile";
+import { RepoTile, type DiffRequest, type DropMark, type TileSearch } from "./components/RepoTile";
 import { DiffDrawer } from "./components/DiffDrawer";
 import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
 import { ThemePanel } from "./components/ThemePanel";
 import { formatAgo } from "./lib/time";
 import { applyOrder, sortPaths, type SortMode } from "./lib/order";
+import { mergeOrder, moveBy, moveTo, normalizePaths, sameOrder, normalizeSizes, tileSpan, TILE_SIZES, type DropSide, type TileSize } from "./lib/layout";
+import { useTileDrag } from "./hooks/useTileDrag";
 import { FETCH_INTERVALS, intervalLabel } from "./lib/schedule";
 import { freshView, normalizeFilter, type Filter } from "./lib/filter";
 import { gitIdentity, openIn, type Identity, type RepoLog } from "./lib/git";
@@ -40,6 +42,7 @@ const SHORTCUTS: [string, string][] = [
   ["/  ⌘F", "검색"],
   ["Enter  ⌘G", "다음 검색 결과 (⇧ 이전)"],
   ["⌘R", "동기화"],
+  ["⠿ 끌기  /  ← →", "타일 순서 바꾸기 (손잡이에서)"],
   ["⌘+  ⌘−  ⌘0", "화면 확대 · 축소 · 원래 크기"],
   ["⇧ 클릭", "선택한 커밋부터 범위 비교"],
   ["Esc", "메뉴 → diff → 상세 → 크게 보기 순으로 닫기"],
@@ -67,7 +70,9 @@ export default function App() {
   const [coachSeen, setCoachSeen] = useStored<boolean>("rgb.coachSeen", false, (v) => v === true);
   const [maxed, setMaxed] = useState<string | null>(null);
   const [diff, setDiff] = useState<DiffRequest | null>(null);
-  const [sortMode, setSortMode] = useStored<SortMode>("rgb.sort", "recent", (v) => (v === "name" ? "name" : "recent"));
+  const [sortMode, setSortMode] = useStored<SortMode>("rgb.sort", "recent", (v) => (v === "name" || v === "custom" ? v : "recent"));
+  const [customOrder, setCustomOrder] = useStored<string[]>("rgb.customOrder", [], normalizePaths);
+  const [sizes, setSizes] = useStored<Record<string, TileSize>>("rgb.tileSizes", {}, normalizeSizes);
   const [order, setOrder] = useState<string[]>([]);
   const [changed, setChanged] = useState<string[]>([]);
   const [status, setStatus] = useState("");
@@ -124,7 +129,8 @@ export default function App() {
   }, []);
 
   // Grid ↔ maxed and column changes morph through a View Transition where the engine has one.
-  const transition = useCallback((update: () => void) => withViewTransition(() => flushSync(update), { reduced: reduced() }), []);
+  const transition = useCallback((update: () => void, after?: () => void) =>
+    withViewTransition(() => flushSync(update), { reduced: reduced(), after }), []);
   const onToggleMax = useCallback((path: string) => transition(() => setMaxed((m) => (m === path ? null : path))), [transition]);
   const onLabel = useCallback((path: string, label: RepoLabel | null) => setLabels((prev) => withLabel(prev, path, label)), [setLabels]);
   const pickCols = (n: number) => transition(() => setCols(n));
@@ -172,13 +178,60 @@ export default function App() {
     return true;
   };
 
-  const ordered = applyOrder(order, board.repos);
+  // Custom order follows the saved list; repos it doesn't know yet go to the end.
+  const ordered = applyOrder(sortMode === "custom" ? customOrder : order, board.repos);
   const freshRows = filter === "fresh" ? freshView(ordered.map((r) => r.path), freshSnap, board.freshCount) : [];
   const seenInFilter = new Set(freshRows.filter((r) => r.seen).map((r) => r.path));
   const inFresh = new Set(freshRows.map((r) => r.path));
   const visible = maxed
     ? board.repos.filter((r) => r.path === maxed)
     : ordered.filter((r) => (filter === "fresh" ? inFresh.has(r.path) : passes(r.path, filter)));
+
+  const orderedPaths = ordered.map((r) => r.path);
+  const visiblePaths = visible.map((r) => r.path);
+  // Read through a ref so the tile callbacks stay stable and don't defeat RepoTile's memo.
+  const paths = useRef({ ordered: orderedPaths, visible: visiblePaths, repos: board.repos });
+  paths.current = { ordered: orderedPaths, visible: visiblePaths, repos: board.repos };
+  const announce = useCallback((msg: string) => {
+    setStatus(msg);
+    clearTimeout(statusClear.current);
+    statusClear.current = setTimeout(() => setStatus(""), STATUS_CLEAR_MS);
+  }, []);
+  const saveOrder = useCallback((next: string[], after?: () => void) => {
+    if (sameOrder(next, paths.current.ordered)) return;
+    transition(() => {
+      setCustomOrder((prev) => mergeOrder(prev, next));
+      setSortMode("custom");
+    }, after);
+  }, [transition]);
+  const dropTile = useCallback((path: string, target: string, side: DropSide) => saveOrder(moveTo(paths.current.ordered, path, target, side)), [saveOrder]);
+  const moveTile = useCallback((path: string, dir: 1 | -1) => {
+    saveOrder(moveBy(paths.current.ordered, paths.current.visible, path, dir), () => {
+      // Reordering re-inserts the tile's DOM node, which drops focus; put it back on the handle for the next key press.
+      tileEl(path)?.querySelector<HTMLElement>(".drag-handle")?.focus({ preventScroll: true });
+      const name = paths.current.repos.find((r) => r.path === path)?.name ?? path;
+      announce(`${name} ${paths.current.visible.indexOf(path) + 1}번째로 이동`);
+    });
+  }, [saveOrder, announce]);
+  const resizeTile = useCallback((path: string, size: TileSize) =>
+    transition(() => setSizes((prev) => {
+      const next = { ...prev };
+      if (size === "normal") delete next[path];
+      else next[path] = size;
+      return next;
+    })), [transition]);
+  const pickSort = (mode: SortMode) => {
+    if (mode === "custom" && !customOrder.length) setCustomOrder(orderedPaths);
+    setSortMode(mode);
+  };
+  const { drag, start: startDrag } = useTileDrag(dropTile);
+  const dropMark = (path: string): DropMark | null => {
+    if (!drag) return null;
+    if (drag.path === path) return "source";
+    if (drag.over !== path) return null;
+    if (drag.fullRow) return drag.side === "before" ? "top" : "bottom";
+    return drag.side === "before" ? "left" : "right";
+  };
 
   const deferredQuery = useDeferredValue(query);
   const parsed = useMemo(() => parseQuery(deferredQuery), [deferredQuery]);
@@ -377,6 +430,15 @@ export default function App() {
         { id: "ctx:fetch", group: n, label: `이 레포 fetch`, keywords: [n, "원격"], run: () => board.fetchOne(ctx) },
         { id: "ctx:max", group: n, label: maxed === ctx ? "바둑판으로 돌아가기" : "크게 보기", keywords: [n], run: () => onToggleMax(ctx) },
       );
+      if (!maxed) {
+        list.push(
+          { id: "ctx:earlier", group: n, label: "앞으로 옮기기", keywords: [n, "순서", "이동"], run: () => moveTile(ctx, -1) },
+          { id: "ctx:later", group: n, label: "뒤로 옮기기", keywords: [n, "순서", "이동"], run: () => moveTile(ctx, 1) },
+          ...TILE_SIZES.filter((s) => s.id !== (sizes[ctx] ?? "normal")).map((s): PaletteCommand => (
+            { id: `ctx:size:${s.id}`, group: n, label: `타일 크기: ${s.label}`, keywords: [n, "크기", "size"], run: () => resizeTile(ctx, s.id) }
+          )),
+        );
+      }
       if (board.pathFilters[ctx]) list.push({ id: "ctx:unfilter", group: n, label: "경로 필터 해제", keywords: [n, board.pathFilters[ctx]], run: () => board.setPathFilter(ctx, null) });
     }
     list.push(
@@ -386,6 +448,8 @@ export default function App() {
       ...(freshTotal > 0 ? [{ id: "seen", group: "동작", label: "새 커밋 모두 확인", keywords: ["읽음"], run: board.markAllSeen }] : []),
       ...chips.map(([id, label]): PaletteCommand => ({ id: `filter:${id}`, group: "필터", label: `필터: ${label}`, keywords: ["보기"], run: () => pickFilter(id) })),
       ...[1, 2, 3].map((n): PaletteCommand => ({ id: `cols:${n}`, group: "보기", label: `${n}열로 보기`, keywords: ["열", "column", "레이아웃"], run: () => transition(() => { setMaxed(null); setCols(n); }) })),
+      { id: "sizes:reset", group: "보기", label: "레이아웃: 모든 타일 보통 크기", keywords: ["크기", "프리셋", "초기화"], run: () => transition(() => setSizes({})) },
+      { id: "sizes:small", group: "보기", label: "레이아웃: 모든 타일 작게", keywords: ["크기", "프리셋", "한눈에"], run: () => transition(() => setSizes(Object.fromEntries(board.repos.map((r) => [r.path, "small" as const])))) },
       { id: "remote", group: "보기", label: showRemote ? "원격 브랜치 숨기기" : "원격 브랜치 표시", keywords: ["remote", "origin"], run: () => setShowRemote(!showRemote) },
       { id: "density", group: "보기", label: density === "compact" ? "행 간격: 편안하게" : "행 간격: 촘촘하게", keywords: ["밀도", "density", "compact"], run: () => setDensity(density === "compact" ? "comfortable" : "compact") },
       { id: "zoom-in", group: "보기", label: "화면 확대", hint: "⌘+", keywords: ["zoom", "크게"], run: () => changeZoom(stepZoom(zoom, 1)) },
@@ -504,9 +568,10 @@ export default function App() {
             <ThemePanel theme={laneTheme} onChange={setLaneTheme} />
             <label className="check">
               정렬
-              <select className="select" value={sortMode} onChange={(e) => setSortMode(e.target.value as SortMode)}>
+              <select className="select" value={sortMode} onChange={(e) => pickSort(e.target.value as SortMode)} title="타일 손잡이를 끌면 사용자 지정 순서로 바뀝니다">
                 <option value="recent">최근 활동순</option>
                 <option value="name">이름순</option>
+                <option value="custom">사용자 지정</option>
               </select>
             </label>
             <span className="live" title={liveTitle}>
@@ -558,6 +623,8 @@ export default function App() {
           <section className="grid" aria-label="레포 그래프" style={{ gridTemplateColumns: `repeat(${maxed ? 1 : cols}, minmax(0, 1fr))` }}>
             {visible.map((r) => {
               const m = matches.get(r.path);
+              const size = sizes[r.path] ?? "normal";
+              const span = tileSpan(size, cols);
               return (
                 <RepoTile
                   key={r.path}
@@ -565,7 +632,7 @@ export default function App() {
                   label={labels[r.path]}
                   onLabel={onLabel}
                   log={board.logs[r.path]}
-                  compact={!maxed && cols >= 3}
+                  compact={!maxed && cols >= 3 && span.col < 2}
                   maxed={maxed === r.path}
                   showRemote={showRemote}
                   freshCount={board.freshCount(r.path)}
@@ -587,6 +654,14 @@ export default function App() {
                   onVisible={board.markVisible}
                   onChange={onTileChange}
                   onSettled={onTileSettled}
+                  size={size}
+                  colSpan={span.col}
+                  rowSpan={span.row}
+                  bodyRows={span.bodyRows}
+                  drop={dropMark(r.path)}
+                  onDragStart={startDrag}
+                  onMove={moveTile}
+                  onResize={resizeTile}
                 />
               );
             })}

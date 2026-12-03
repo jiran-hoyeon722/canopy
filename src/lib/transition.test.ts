@@ -20,6 +20,21 @@ describe("withViewTransition", () => {
   });
 });
 
+describe("withViewTransition after", () => {
+  it("runs after the update even when the engine calls the update later", () => {
+    const calls: string[] = [];
+    let pending: (() => void) | undefined;
+    const doc = { startViewTransition: vi.fn((fn: () => void) => { pending = fn; }) };
+    withViewTransition(() => calls.push("update"), { doc, after: () => calls.push("after") });
+    expect(calls).toEqual([]);
+    pending!();
+    expect(calls).toEqual(["update", "after"]);
+
+    withViewTransition(() => calls.push("update"), { doc: {}, after: () => calls.push("after") });
+    expect(calls).toEqual(["update", "after", "update", "after"]);
+  });
+});
+
 describe("transitionName", () => {
   it("is a valid ident and differs for paths that a character swap would merge", () => {
     const names = ["/w/a b", "/w/a_b", "/w/a-b", "/w/한글", "/w/a/b", "/w/a.b"].map(transitionName);

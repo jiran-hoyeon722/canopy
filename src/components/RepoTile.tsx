@@ -1,6 +1,6 @@
 import {
   memo, startTransition, useCallback, useEffect, useId, useLayoutEffect, useMemo, useOptimistic, useRef, useState,
-  type KeyboardEvent, type MouseEvent, type ReactNode,
+  type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import { commitDiff, shortSha, WORKTREE, type Commit, type FileChange, type RepoInfo, type RepoLog } from "../lib/git";
@@ -12,6 +12,7 @@ import { rangeDiff } from "../lib/range";
 import { createStagger } from "../lib/schedule";
 import { anchoredScrollTop, clampMenu, revealScrollTop, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
+import { nextSize, sizeLabel, type TileSize } from "../lib/layout";
 import { highlightRanges } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
 import { transitionName } from "../lib/transition";
@@ -36,7 +37,7 @@ const SCROLL_SETTLE_MS = 500;
 const VIRTUAL_COLOR = "#8B93A1";
 
 // The body keeps one height in both densities; the compact one fits more rows into it.
-const bodyHeight = (detailOpen: boolean) => VISIBLE_ROWS * BASE_ROW + (detailOpen ? DETAIL_H : 0) + 8;
+const bodyHeight = (detailOpen: boolean, rows = VISIBLE_ROWS) => rows * BASE_ROW + (detailOpen ? DETAIL_H : 0) + 8;
 
 // Shared by every tile: a fetch-all that updates many repos animates at most three of them.
 const rowSlots = createStagger(3, 80, 1_000);
@@ -85,7 +86,18 @@ interface Props {
   onVisible?: (path: string, visible: boolean) => void;
   onChange?: (path: string, offscreen: boolean) => void;
   onSettled?: (path: string) => void;
+  size?: TileSize;
+  colSpan?: number;
+  rowSpan?: number;
+  bodyRows?: number;
+  // Where a dragged tile would land relative to this one, or "source" on the tile being dragged.
+  drop?: DropMark | null;
+  onDragStart?: (path: string, e: ReactPointerEvent) => void;
+  onMove?: (path: string, dir: 1 | -1) => void;
+  onResize?: (path: string, size: TileSize) => void;
 }
+
+export type DropMark = "source" | "left" | "right" | "top" | "bottom";
 
 interface Selection {
   a: string | null;
@@ -132,6 +144,7 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
 function RepoTileImpl({
   repo, label, onLabel, log, compact, maxed, showRemote, freshCount, periodic, fetching, fetchError, now, search, activeMatch, dimmed, seen, rowH = BASE_ROW,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
+  size = "normal", colSpan = 1, rowSpan = 2, bodyRows = VISIBLE_ROWS, drop, onDragStart, onMove, onResize,
 }: Props) {
   const [sel, setSel] = useState<Selection>({ a: null, b: null });
   const [files, setFiles] = useState<{ key: string; data?: FileChange[]; error?: string } | null>(null);
@@ -405,7 +418,7 @@ function RepoTileImpl({
     const raf = requestAnimationFrame(() => {
       const top = i * ROW;
       // The body is still growing toward its open height (CSS transition); measure against where it ends up.
-      const viewH = maxed ? body.clientHeight : bodyHeight(true);
+      const viewH = maxed ? body.clientHeight : Math.max(body.clientHeight, bodyHeight(true, bodyRows));
       const target = revealScrollTop(body.scrollTop, viewH, top, top + ROW + DETAIL_H);
       if (target === body.scrollTop) return;
       if (typeof body.scrollTo === "function") body.scrollTo({ top: target, behavior: reducedMotion() ? "auto" : "smooth" });
@@ -834,11 +847,28 @@ function RepoTileImpl({
 
   return (
     <article ref={articleRef} data-path={repo.path}
-      style={{ viewTransitionName: transitionName(repo.path), ["--row-h" as string]: `${ROW}px` }}
-      className={`tile${ROW < BASE_ROW ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${dimmed ? " dimmed" : ""}${seen ? " seen" : ""}`}
+      style={{
+        viewTransitionName: transitionName(repo.path), ["--row-h" as string]: `${ROW}px`,
+        ...(maxed ? {} : { gridColumn: `span ${colSpan}`, gridRow: `span ${rowSpan}` }),
+      }}
+      className={`tile size-${size}${drop ? ` drop-${drop}` : ""}${ROW < BASE_ROW ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${dimmed ? " dimmed" : ""}${seen ? " seen" : ""}`}
       onPointerDown={acknowledge} onKeyDownCapture={acknowledge}>
       <header className="tile-head">
         <div className="tile-line">
+          {!maxed && onDragStart && (
+            <button className="icon-btn drag-handle" aria-label={`${repo.name} 옮기기`} title="끌어서 순서 바꾸기 · ← → 키로 한 칸씩"
+              aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
+              onPointerDown={(e) => onDragStart(repo.path, e)}
+              onKeyDown={(e) => {
+                const dir = e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : 0;
+                if (!dir || !onMove) return;
+                e.preventDefault();
+                e.stopPropagation();
+                onMove(repo.path, dir);
+              }}>
+              <Icon name="grip" />
+            </button>
+          )}
           <h2 className="tile-name grow" onDoubleClick={openLabel}
             onMouseDown={(e) => { if (onLabel && e.detail > 1) e.preventDefault(); }}
             title={onLabel ? `${label?.alias ? `${label.alias} (${repo.name})` : repo.name} · 더블클릭해 별칭·이모지 편집` : undefined}>
@@ -876,6 +906,12 @@ function RepoTileImpl({
           <button className="icon-btn" aria-label="새로고침" onClick={() => onRefresh(repo.path)} disabled={log?.loading}>
             <Icon name="refresh" className={log?.loading ? "spin" : ""} />
           </button>
+          {!maxed && onResize && (
+            <button className="size-btn" aria-label={`타일 크기 바꾸기 (현재 ${sizeLabel(size)})`} title="타일 크기 바꾸기 (작게 → 보통 → 크게 → 넓게)"
+              onClick={() => onResize(repo.path, nextSize(size))}>
+              {sizeLabel(size)}
+            </button>
+          )}
           <button className="icon-btn" aria-label={maxed ? "바둑판으로 복원" : "크게 보기"} onClick={() => onToggleMax(repo.path)}>
             <Icon name={maxed ? "shrink" : "expand"} />
           </button>
@@ -976,7 +1012,7 @@ function RepoTileImpl({
         <span>커밋</span>
       </div>
 
-      <div ref={bodyRef} className="tile-body" onScroll={onScroll} style={maxed ? undefined : { height: bodyHeight(detailOpen) }}>
+      <div ref={bodyRef} className="tile-body" onScroll={onScroll} style={maxed ? undefined : { height: bodyHeight(detailOpen, bodyRows) }}>
         {pendingCount > 0 && (
           <div className="new-pill-wrap">
             <button className="new-pill" onClick={jumpToNew}>↑ 새 커밋 {pendingCount}</button>
