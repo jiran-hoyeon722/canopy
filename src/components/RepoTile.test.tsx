@@ -135,6 +135,22 @@ describe("RepoTile live updates", () => {
     await screen.findByText("app.ts");
   });
 
+  it("announces only the rewrite message and keeps focus in the tile when its banners are dismissed", () => {
+    const { rerender } = setup();
+    fireEvent.click(row("세 번째 커밋"));
+    rerender(state(repoLog([commit("eeeeeee1", ["bbbbbbb1"], 300, [main], "고친 커밋"), ...base.commits.slice(1)])));
+    expect(screen.getByRole("status").textContent).toBe("히스토리가 다시 쓰였습니다");
+    const ok = screen.getByRole("button", { name: "확인" });
+    ok.focus();
+    fireEvent.click(ok);
+    expect(screen.queryByText("히스토리가 다시 쓰였습니다")).toBeNull();
+    expect(document.activeElement?.getAttribute("role")).toBe("option");
+    const close = screen.getByRole("button", { name: "닫기" });
+    close.focus();
+    fireEvent.click(close);
+    expect(document.activeElement?.getAttribute("role")).toBe("option");
+  });
+
   it("drops the selection and says so when the commit left the history", () => {
     const { rerender } = setup();
     fireEvent.click(row("세 번째 커밋"));
@@ -414,6 +430,16 @@ describe("RepoTile header, pills and search", () => {
     props.onMarkSeen.mockClear();
     fireEvent.click(row("세 번째 커밋"));
     expect(props.onMarkSeen).toHaveBeenCalledWith("/w/sample");
+  });
+
+  it("moves keyboard focus to the tile's current row when the badge removes itself", () => {
+    const { view, props } = setup();
+    view.rerender(<RepoTile {...props} log={state(base)} freshCount={1} />);
+    const badge = screen.getByRole("button", { name: "새 커밋 1" });
+    badge.focus();
+    fireEvent.click(badge);
+    expect(props.onMarkSeen).toHaveBeenCalledWith("/w/sample");
+    expect(document.activeElement?.getAttribute("role")).toBe("option");
   });
 });
 
@@ -896,6 +922,11 @@ describe("RepoTile layout controls", () => {
     expect(body(view.container).style.height).toBe("var(--body-h)");
     expect(width.tabIndex).toBe(-1);
     expect(height.tabIndex).toBe(-1);
+    // Out of the Tab order, so the tips must not promise arrow keys; the palette commands are the keyboard path.
+    expect(width.dataset.tip).not.toMatch(/[←→]/);
+    expect(height.dataset.tip).not.toMatch(/[↑↓]/);
+    expect(width.dataset.tip).toContain("타일 넓히기");
+    expect(height.dataset.tip).toContain("타일 높이기");
   });
 
   it("stops keyboard narrowing at the pixel floor the board passes down", () => {

@@ -48,7 +48,7 @@ export function useStored<T>(key: string, initial: T, normalize?: (v: unknown) =
   return [value, setValue] as const;
 }
 
-async function runPool<T>(items: T[], size: number, task: (item: T) => Promise<void>) {
+async function runPool<T>(items: T[], size: number, task: (item: T) => Promise<unknown>) {
   const queue = items.slice();
   await Promise.all(
     Array.from({ length: Math.min(size, queue.length) }, async () => {
@@ -323,8 +323,9 @@ export function useBoard() {
   // Every fetch path (timer, focus, button) shares the same FETCH_POOL slots; inFlight is claimed while queued so a repo is never queued twice.
   const fetchOne = useCallback(
     async (path: string) => {
-      if (inFlight.current.has(path)) return;
+      if (inFlight.current.has(path)) return true;
       inFlight.current.add(path);
+      let ok = true;
       await fetchSlots.run(async () => {
         muteRef.current[path] = Infinity;
         setFetching((prev) => ({ ...prev, [path]: true }));
@@ -337,6 +338,7 @@ export function useBoard() {
             return rest;
           });
         } catch (e) {
+          ok = false;
           const error = String(e);
           setFetchErrors((prev) => (prev[path] === error ? prev : { ...prev, [path]: error }));
         } finally {
@@ -349,15 +351,20 @@ export function useBoard() {
           if (moved || pending) loadLog(path, { silent: true });
         }
       });
+      return ok;
     },
     [loadLog, fetchSlots],
   );
 
   const fetchMany = useCallback(
     async (paths: string[]) => {
-      if (!paths.length) return;
-      await runPool(visibleFirst(paths, visibleRef.current), FETCH_POOL, fetchOne);
+      if (!paths.length) return 0;
+      let failed = 0;
+      await runPool(visibleFirst(paths, visibleRef.current), FETCH_POOL, async (p) => {
+        if (!(await fetchOne(p))) failed++;
+      });
       setFetchedAt(Date.now());
+      return failed;
     },
     [fetchOne],
   );

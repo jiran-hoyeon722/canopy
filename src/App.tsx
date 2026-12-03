@@ -8,7 +8,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
 import { ThemePanel } from "./components/ThemePanel";
 import { TooltipLayer } from "./components/Tooltip";
-import { AboutSection, FontSizeControl, SettingsDialog, SettingsRow, SettingsSection } from "./components/Settings";
+import { AboutSection, FontSizeControl, ModalDialog, SettingsDialog, SettingsRow, SettingsSection } from "./components/Settings";
 import { formatAgo } from "./lib/time";
 import { applyOrder, sortPaths, type SortMode } from "./lib/order";
 import {
@@ -79,6 +79,17 @@ const reveal = (tile: HTMLElement, sha?: string) => {
   return tile;
 };
 
+// The repo's title as the tiles show it; two repos with the same title fall back to their paths so they can be told apart.
+const unwatchedNames = (list: string[], repos: { path: string; name: string }[], labels: RepoLabels) => {
+  const titles = list.map((p) => {
+    const r = repos.find((x) => x.path === p);
+    return r ? repoTitle(r.name, labels[p]) : p.split("/").pop() ?? p;
+  });
+  return titles.map((t, i) => (titles.indexOf(t) !== titles.lastIndexOf(t) ? list[i] : t));
+};
+
+const inTermPanel = (el: Element) => !!el.closest(".term-panel");
+
 const tileEl = (path: string, sha?: string) => {
   const tile = [...document.querySelectorAll<HTMLElement>("[data-path]")].find((n) => n.dataset.path === path);
   return tile && reveal(tile, sha);
@@ -148,6 +159,7 @@ export default function App() {
   const changedStep = useRef<ChangedStep | null>(null);
   const mainRef = useRef<HTMLElement>(null);
   const toolbarRef = useRef<HTMLElement>(null);
+  const filterRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const matchCache = useRef(new Map<string, { data: RepoLog | undefined; text: string; q: ParsedQuery; identity: Identity | null; clock: number; m: RepoMatch; s: TileSearch | null }>());
 
@@ -177,10 +189,28 @@ export default function App() {
   // Grid ↔ maxed and column changes morph through a View Transition where the engine has one.
   const transition = useCallback((update: () => void, after?: () => void) =>
     withViewTransition(() => flushSync(update), { reduced: reduced(), after }), []);
-  const onToggleMax = useCallback((path: string) => transition(() => setMaxed((m) => (m === path ? null : path))), [transition]);
+  const maxedRef = useRef(maxed);
+  maxedRef.current = maxed;
+  // Where the board was scrolled before maximizing, so restoring puts the user back where they were.
+  const gridScroll = useRef(0);
+  const setMax = useCallback((next: string | null) => {
+    const prev = maxedRef.current;
+    if (prev === next) return;
+    const main = mainRef.current;
+    if (!prev && main) gridScroll.current = main.scrollTop;
+    transition(() => setMaxed(next), () => {
+      const path = next ?? prev;
+      const tile = path ? tileEl(path) : undefined;
+      if (main) main.scrollTop = next ? 0 : gridScroll.current;
+      if (!next) tile?.scrollIntoView?.({ block: "nearest" });
+      // The toolbar's 바둑판으로 돌아가기 hides itself once used; keep keyboard users on the tile they were looking at.
+      tile?.querySelector<HTMLElement>("[data-max-toggle]")?.focus({ preventScroll: true });
+    });
+  }, [transition]);
+  const onToggleMax = useCallback((path: string) => setMax(maxedRef.current === path ? null : path), [setMax]);
   const onLabel = useCallback((path: string, label: RepoLabel | null) => setLabels((prev) => withLabel(prev, path, label)), [setLabels]);
   const pickCols = (n: number) => transition(() => setCols(n));
-  const unmax = () => transition(() => setMaxed(null));
+  const unmax = () => setMax(null);
 
   useEffect(() => {
     const cssZoom = () => {
@@ -253,8 +283,28 @@ export default function App() {
     const r = path ? paths.current.repos.find((x) => x.path === path) : undefined;
     setTerms((s) => addTab(s, path, r ? repoTitle(r.name, labelsRef.current[r.path]) : folderTitle(path)));
   }, []);
+  // The last control outside the terminal panel that had focus: hiding the panel hands focus back to it.
+  const beforeTerm = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const onFocus = (e: FocusEvent) => {
+      if (e.target instanceof HTMLElement && !inTermPanel(e.target)) beforeTerm.current = e.target;
+    };
+    document.addEventListener("focusin", onFocus);
+    return () => document.removeEventListener("focusin", onFocus);
+  }, []);
+  const leaveTerminal = () => {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !inTermPanel(active)) return;
+    const back = beforeTerm.current;
+    if (back?.isConnected) back.focus({ preventScroll: true });
+    else active.blur();
+  };
+  const hideTerminal = () => {
+    leaveTerminal();
+    setTerms((s) => ({ ...s, shown: false }));
+  };
   const toggleTerminal = () => {
-    if (terms.shown && inTerminal(document.activeElement)) (document.activeElement as HTMLElement).blur();
+    if (terms.shown) leaveTerminal();
     setTerms(togglePanel);
   };
   const saveOrder = useCallback((next: string[], after?: () => void) => {
@@ -485,9 +535,16 @@ export default function App() {
   const shownChanged = visible.map((r) => r.path).filter((p) => changed.includes(p));
   const freshTotal = board.repos.reduce((n, r) => n + board.freshCount(r.path), 0);
 
+  const fetchFailed = Object.keys(board.fetchErrors).length;
+  // Only the fetch the user asked for is announced; background rounds keep the count on the toolbar line.
+  const fetchAll = async () => {
+    const failed = await board.fetchAll();
+    if (failed) announce(`레포 ${failed}개 fetch 실패`);
+  };
+
   const statusText = board.scanProgress
     ? `레포 읽는 중 ${board.scanProgress.done}/${board.scanProgress.total}`
-    : zoomNote || status || (fetchingAny ? "원격 확인 중…" : board.fetchedAt ? `${formatAgo(board.fetchedAt, now)} 원격 확인` : "");
+    : zoomNote || status || (fetchingAny ? "원격 확인 중…" : board.fetchedAt ? `${formatAgo(board.fetchedAt, now)} 원격 확인${fetchFailed ? ` · ${fetchFailed}개 실패` : ""}` : "");
 
   // The toolbar sticks to the top of the board, so scrolling a tile into view must stop below it.
   useEffect(() => {
@@ -509,7 +566,7 @@ export default function App() {
   const liveTitle = [
     `로컬 커밋·브랜치 변경: 즉시 반영 · 원격 push: ${board.fetchInterval ? `${fetchLabel}마다 확인` : "자동 확인 꺼짐"}`,
     `마지막 동기화 ${board.syncedAt ? formatAgo(board.syncedAt, now) : "아직 없음"}${board.fetchedAt ? ` · 원격 확인 ${formatAgo(board.fetchedAt, now)}` : ""}`,
-    ...(board.unwatched.length ? [`감시하지 못한 레포 (2분마다 확인): ${board.unwatched.join(", ")}`] : []),
+    ...(board.unwatched.length ? [`감시하지 못한 레포 (2분마다 확인): ${unwatchedNames(board.unwatched, board.repos, labels).join(", ")}`] : []),
   ].join("\n");
 
   const pickFilter = (id: Filter) => {
@@ -517,6 +574,12 @@ export default function App() {
     setMaxed(null);
     // Entering (or pressing again) the new-commits filter takes a fresh snapshot, dropping tiles acknowledged meanwhile.
     setFreshSnap(id === "fresh" ? board.repos.map((r) => r.path).filter((p) => board.freshCount(p) > 0) : null);
+  };
+
+  // The button disappears once nothing is new; keep focus in the toolbar on the filter that is in effect.
+  const markAllSeen = (e: React.MouseEvent<HTMLElement>) => {
+    if (document.activeElement === e.currentTarget) filterRef.current?.querySelector<HTMLElement>("[aria-pressed=true]")?.focus({ preventScroll: true });
+    board.markAllSeen();
   };
 
   const chips: [Filter, string][] = [["all", "전체"], ["fresh", "새 커밋 있음"], ["week", "최근 7일"]];
@@ -567,7 +630,7 @@ export default function App() {
     }
     list.push(
       { id: "sync", group: "동작", label: "동기화", hint: "⌘R", keywords: ["새로고침", "refresh", "sync"], run: () => board.sync() },
-      { id: "fetch", group: "동작", label: "모든 레포 fetch", keywords: ["원격", "fetch", "pull"], run: () => board.fetchAll() },
+      { id: "fetch", group: "동작", label: "모든 레포 fetch", keywords: ["원격", "fetch", "pull"], run: () => { void fetchAll(); } },
       { id: "term:open", group: "동작", label: "터미널 열기", keywords: ["terminal", "shell", "셸", "새 탭"], run: () => openTerminalAt(terms.lastCwd) },
       { id: "term:toggle", group: "동작", label: "터미널 패널 토글", hint: "⌃`", keywords: ["terminal", "shell", "숨기기", "보이기"], run: toggleTerminal },
       { id: "search", group: "동작", label: "커밋·레포 검색", hint: "/", keywords: ["찾기", "search"], run: focusSearch },
@@ -666,7 +729,7 @@ export default function App() {
               </span>
             )}
           </div>
-          <div role="group" aria-label="필터" className="row gap6" style={{ "--count-w": `${String(board.repos.length).length}ch` } as CSSProperties}>
+          <div ref={filterRef} role="group" aria-label="필터" className="row gap6" style={{ "--count-w": `${String(board.repos.length).length}ch` } as CSSProperties}>
             {chips.map(([id, label]) => (
               <button key={id} className={`chip${filter === id ? " on" : ""}`} aria-pressed={filter === id} data-tip={CHIP_TIPS[id]} onClick={() => pickFilter(id)}>
                 {label}
@@ -675,7 +738,7 @@ export default function App() {
             ))}
           </div>
           <div className="toolbar-live">
-            {freshTotal > 0 && <button className="chip" onClick={board.markAllSeen} data-tip="모든 레포의 새 커밋을 확인한 것으로 표시">모두 확인</button>}
+            {freshTotal > 0 && <button className="chip" onClick={markAllSeen} data-tip="모든 레포의 새 커밋을 확인한 것으로 표시">모두 확인</button>}
             {shownChanged.length > 0 && (
               <button className="chip on" onClick={jumpToChanged} data-tip="화면 밖에서 바뀐 레포로 차례로 이동">변경 {shownChanged.length}</button>
             )}
@@ -699,10 +762,11 @@ export default function App() {
                 <option value="custom">사용자 지정</option>
               </select>
             </label>
-            <span className="live" title={liveTitle}>
+            <span className="live" tabIndex={0} role="note" data-tip={liveTitle}
+              aria-label={board.unwatched.length ? `실시간 · 감시하지 못한 레포 ${board.unwatched.length}개` : "실시간"}>
               <span className={`live-dot${board.unwatched.length ? " warn" : ""}`} />실시간
             </span>
-            <button className="btn" onClick={board.fetchAll} disabled={fetchingAny} data-tip="모든 레포에서 git fetch로 원격 변경 확인">
+            <button className="btn" onClick={() => void fetchAll()} disabled={fetchingAny} data-tip="모든 레포에서 git fetch로 원격 변경 확인">
               <Icon name="fetch" size={14} className={fetchingAny ? "pulse" : ""} />Fetch
             </button>
             <button className="btn" onClick={openPalette} data-tip="명령 팔레트: 레포 이동·필터·보기 전환 등 모든 명령 (⌘K)" aria-label="명령 팔레트 (⌘K)">
@@ -795,7 +859,7 @@ export default function App() {
             onSelect={(key) => setTerms((s) => ({ ...s, active: key }))}
             onClose={(key) => setTerms((s) => removeTab(s, key))}
             onNew={() => openTerminalAt(terms.lastCwd)}
-            onHide={() => setTerms((s) => ({ ...s, shown: false }))} />
+            onHide={hideTerminal} />
         </Suspense>
       )}
 
@@ -851,21 +915,14 @@ export default function App() {
       )}
 
       {help && (
-        <>
-          <button className="scrim" aria-label="도움말 닫기" tabIndex={-1} onClick={() => setHelp(false)} />
-          <div className="help" role="dialog" aria-modal="true" aria-labelledby="help-title">
-            <div className="row">
-              <h2 id="help-title" className="help-title grow">키보드 단축키</h2>
-              <button className="icon-btn" aria-label="닫기" data-tip="닫기 (Esc)" autoFocus onClick={() => setHelp(false)}><Icon name="close" size={16} /></button>
-            </div>
-            <dl className="help-list">
-              {SHORTCUTS.map(([k, v]) => (
-                <div key={k} className="help-row"><dt className="kbd">{k}</dt><dd>{v}</dd></div>
-              ))}
-            </dl>
-            <p className="hint">검색: {SEARCH_HELP}</p>
-          </div>
-        </>
+        <ModalDialog className="help" title="키보드 단축키" scrimLabel="도움말 닫기" onClose={() => setHelp(false)}>
+          <dl className="help-list">
+            {SHORTCUTS.map(([k, v]) => (
+              <div key={k} className="help-row"><dt className="kbd">{k}</dt><dd>{v}</dd></div>
+            ))}
+          </dl>
+          <p className="hint">검색: {SEARCH_HELP}</p>
+        </ModalDialog>
       )}
 
       <TooltipLayer />

@@ -58,6 +58,26 @@ describe("in-app terminal and global shortcuts", () => {
     expect(screen.getByRole("dialog", { name: "키보드 단축키" })).toBeTruthy();
   });
 
+  it("hiding the panel hands focus back to where it was before the shell", async () => {
+    render(<App />);
+    await act(async () => {});
+    const search = screen.getByRole("searchbox");
+    search.focus();
+    toggle(search);
+    await screen.findByRole("tablist", { name: "터미널 탭" });
+    await act(async () => {});
+    expect(document.activeElement).toBe(FakeTerm.all[0].textarea);
+    toggle(FakeTerm.all[0].textarea!);
+    expect(document.activeElement).toBe(search);
+
+    toggle(search);
+    await act(async () => {});
+    const hide = screen.getByRole("button", { name: "터미널 패널 숨기기" });
+    hide.focus();
+    fireEvent.click(hide);
+    expect(document.activeElement).toBe(search);
+  });
+
   it("the palette offers opening and toggling the terminal", async () => {
     render(<App />);
     await act(async () => {});

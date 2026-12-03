@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { placeTip, unzoom, withDescribedBy, type TipPlacement } from "../lib/tooltip";
+import { clippedOut, placeTip, unzoom, withDescribedBy, type Box, type TipPlacement } from "../lib/tooltip";
 
 export const TIP_DELAY_MS = 500;
 
@@ -10,6 +10,23 @@ const describe = (el: HTMLElement, id: string, on: boolean) => {
   const next = withDescribedBy(el.getAttribute("aria-describedby"), id, on);
   if (next) el.setAttribute("aria-describedby", next);
   else el.removeAttribute("aria-describedby");
+};
+
+// About half a second of frames: long enough for a CSS transition started by the same change to finish.
+const SETTLE_FRAMES = 30;
+
+const rectKey = (r: DOMRect) => `${r.left},${r.top},${r.width},${r.height}`;
+
+const scrollClips = (el: HTMLElement) => {
+  const out: Box[] = [];
+  for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+    const { overflowX, overflowY } = getComputedStyle(p);
+    if (overflowX === "visible" && overflowY === "visible") continue;
+    const r = p.getBoundingClientRect();
+    // A box with no size (display: contents, or no layout at all) clips nothing it could be measured against.
+    if (r.width || r.height) out.push(r);
+  }
+  return out;
 };
 
 // One tooltip for the whole app: any element with a data-tip attribute gets it, so tiles and dialogs only add the text.
@@ -86,7 +103,8 @@ export function TooltipLayer() {
     const onKey = (e: KeyboardEvent) => {
       pointerFocus = false;
       if (e.key === "Escape" && current) {
-        // Esc only dismisses the tip; the next one reaches the drawer, dialog or maximized tile underneath.
+        // On a dialog or the maximized tile's restore button the same Esc does what the tip says; elsewhere it only dismisses the tip.
+        if (current.closest("[role=dialog], [data-max-toggle]")) return hide();
         e.preventDefault();
         e.stopImmediatePropagation();
         return hide();
@@ -134,10 +152,49 @@ export function TooltipLayer() {
     const tip = tipRef.current;
     if (!shown || !tip) return setPlace(null);
     const a = shown.el.getBoundingClientRect();
+    const view = { width: window.innerWidth, height: window.innerHeight };
+    // An anchor scrolled out of its dialog or list would leave a tip pinned to the viewport edge over something else.
+    if (!shown.el.isConnected || clippedOut(a, [{ left: 0, top: 0, ...view }, ...scrollClips(shown.el)])) return setPlace(null);
     const t = tip.getBoundingClientRect();
     const zoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("zoom")) || 1;
-    setPlace(unzoom(placeTip(a, t, { width: window.innerWidth, height: window.innerHeight }), zoom));
+    setPlace(unzoom(placeTip(a, t, view), zoom));
   }, [shown, tick]);
+
+  // Layout can move the anchor without any scroll or resize (a reorder, a toolbar line appearing). Measure per frame only
+  // while the page is changing: a DOM mutation or a finished transition starts it, and it stops once the anchor holds still.
+  useEffect(() => {
+    if (!shown || typeof requestAnimationFrame === "undefined") return;
+    let last = rectKey(shown.el.getBoundingClientRect());
+    let raf = 0;
+    let still = 0;
+    const check = () => {
+      raf = 0;
+      const key = rectKey(shown.el.getBoundingClientRect());
+      if (key !== last) {
+        last = key;
+        still = 0;
+        setTick((t) => t + 1);
+      } else still++;
+      if (still < SETTLE_FRAMES) raf = requestAnimationFrame(check);
+    };
+    const kick = () => {
+      still = 0;
+      if (!raf) raf = requestAnimationFrame(check);
+    };
+    const moves = new MutationObserver((records) => {
+      if (records.some((r) => !tipRef.current?.contains(r.target))) kick();
+    });
+    moves.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    document.addEventListener("transitionend", kick, true);
+    document.addEventListener("animationend", kick, true);
+    kick();
+    return () => {
+      cancelAnimationFrame(raf);
+      moves.disconnect();
+      document.removeEventListener("transitionend", kick, true);
+      document.removeEventListener("animationend", kick, true);
+    };
+  }, [shown]);
 
   // Always mounted, so an aria-describedby pointing here never names a missing element.
   return createPortal(
