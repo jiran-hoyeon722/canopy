@@ -2,14 +2,15 @@ import {
   memo, startTransition, useCallback, useEffect, useId, useLayoutEffect, useMemo, useOptimistic, useRef, useState,
   type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { commitDiff, shortSha, WORKTREE, type Commit, type FileChange, type RepoInfo, type RepoLog } from "../lib/git";
-import { ancestorEdges, faintRows, laneColor, layoutRepo, type GraphEdge } from "../lib/graph";
+import { ancestorEdges, faintRows, laneColor, layoutRepo, straightRuns, type GraphEdge } from "../lib/graph";
 import { DETACHED, diffLogs, hasChange } from "../lib/logdiff";
 import { childRow, clampRow, parentRow } from "../lib/nav";
 import { pillMoved, splitPills, toPills, type Pill } from "../lib/pills";
 import { rangeDiff } from "../lib/range";
 import { createStagger } from "../lib/schedule";
+import { minuteClock, useClockWhile } from "../lib/clock";
 import { anchoredScrollTop, clampMenu, revealScrollTop, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { nextSize, sizeLabel, type TileSize } from "../lib/layout";
@@ -35,6 +36,11 @@ const COPIED_MS = 800;
 // WebKit has no scrollend event; a smooth scroll of one tile body is over well within this.
 const SCROLL_SETTLE_MS = 500;
 const VIRTUAL_COLOR = "#8B93A1";
+// How far outside the board's scroll area a tile starts building its rows.
+const NEAR_MARGIN = "800px 0px";
+
+// Dispatched on a tile element to build its rows at once, before the board scrolls to or focuses one of them.
+export const REVEAL_EVENT = "rgb-reveal";
 
 // The body keeps one height in both densities; the compact one fits more rows into it.
 const bodyHeight = (detailOpen: boolean, rows = VISIBLE_ROWS) => rows * BASE_ROW + (detailOpen ? DETAIL_H : 0) + 8;
@@ -68,8 +74,6 @@ interface Props {
   periodic?: boolean;
   fetching: boolean;
   fetchError?: string;
-  // Re-renders relative times; the board bumps it once a minute.
-  now?: number;
   search?: TileSearch | null;
   // The search match Enter stepped to; marked without taking focus from the search box.
   activeMatch?: string | null;
@@ -142,7 +146,7 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
 }
 
 function RepoTileImpl({
-  repo, label, onLabel, log, compact, maxed, showRemote, freshCount, periodic, fetching, fetchError, now, search, activeMatch, dimmed, seen, rowH = BASE_ROW,
+  repo, label, onLabel, log, compact, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, dimmed, seen, rowH = BASE_ROW,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
   size = "normal", colSpan = 1, rowSpan = 2, bodyRows = VISIBLE_ROWS, drop, onDragStart, onMove, onResize,
 }: Props) {
@@ -188,6 +192,16 @@ function RepoTileImpl({
   const labelBtn = useRef<HTMLButtonElement>(null);
   const menuNow = useRef(menu);
   menuNow.current = menu;
+  // A tile far below the fold renders no rows until it nears the viewport; 62 tiles x 200 rows is ~160k DOM nodes.
+  const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
+  // Offscreen tiles skip the minute tick; their relative times catch up when they scroll back in.
+  const [nowMs, refreshClock] = useClockWhile(minuteClock, visibleRef);
+  // Maxed, or holding the search match the board steps to: it will scroll to its rows.
+  if (!near && (maxed || activeMatch)) setNear(true);
+  // Rows the user is working in stay built when the tile leaves the near margin.
+  const holdRows = useRef(false);
+  holdRows.current = !!(maxed || activeMatch || sel.a || menu || closing);
+  const keptScroll = useRef(0);
 
   const later = useCallback((fn: () => void, ms: number) => {
     const t = setTimeout(() => {
@@ -360,12 +374,41 @@ function RepoTileImpl({
 
   useEffect(() => {
     const el = articleRef.current;
+    if (!el) return;
+    const reveal = () => flushSync(() => setNear(true));
+    el.addEventListener(REVEAL_EVENT, reveal);
+    // Rooted at the board's scroller: a margin on the viewport would still be clipped by it.
+    const io = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(
+      (entries) => {
+        if (entries[entries.length - 1].isIntersecting) return setNear(true);
+        if (holdRows.current || el.contains(document.activeElement)) return;
+        keptScroll.current = bodyRef.current?.scrollTop ?? 0;
+        setNear(false);
+      },
+      { root: el.closest(".main"), rootMargin: NEAR_MARGIN },
+    );
+    io?.observe(el);
+    return () => {
+      el.removeEventListener(REVEAL_EVENT, reveal);
+      io?.disconnect();
+    };
+  }, []);
+
+  // Rows rebuilt after the tile comes back near pick up the scroll position they were dropped at.
+  useLayoutEffect(() => {
+    if (near && keptScroll.current && bodyRef.current) bodyRef.current.scrollTop = keptScroll.current;
+    keptScroll.current = 0;
+  }, [near]);
+
+  useEffect(() => {
+    const el = articleRef.current;
     if (!el || typeof IntersectionObserver === "undefined") return;
     let settle: ReturnType<typeof setTimeout> | undefined;
     const io = new IntersectionObserver((entries) => {
       // Several entries for this one target can arrive together, oldest first; only the last is current.
       const v = entries[entries.length - 1].isIntersecting;
       visibleRef.current = v;
+      if (v) refreshClock();
       onVisible?.(repo.path, v);
       if (settle) clearTimeout(settle);
       if (v && offscreenRef.current) {
@@ -382,7 +425,7 @@ function RepoTileImpl({
       if (settle) clearTimeout(settle);
       onVisible?.(repo.path, false);
     };
-  }, [repo.path, onVisible, onSettled]);
+  }, [repo.path, onVisible, onSettled, refreshClock]);
 
   const firstLoad = !log?.data && !log?.error;
   useEffect(() => {
@@ -583,7 +626,6 @@ function RepoTileImpl({
   const lx = (lane: number) => PAD + lane * LANE_W;
   const graphW = PAD * 2 + (graph.laneCount - 1) * LANE_W + 4;
   const cols = compact ? `${graphW}px minmax(0,1fr) 62px` : `${graphW}px minmax(0,1fr) 92px 72px 62px`;
-  const nowMs = now ?? Date.now();
 
   const endLabel = (sha: string) => (sha === WORKTREE ? "작업 디렉터리" : shortSha(sha));
   const rangeLabel = (aSha: string, bSha: string | null) => {
@@ -756,10 +798,14 @@ function RepoTileImpl({
   const renderSegment = (s: number, e: number) => {
     const h = (e - s + 1) * ROW;
     const ly = (row: number) => (row - s) * ROW + ROW / 2;
-    const paths: ReactNode[] = [];
-    graph.edges.forEach((ed, k) => {
+    const inSegment = graph.edges.flatMap((ed, k) => {
       const inFromDetail = crosses(ed) && ed.toRow === s;
-      if (!inFromDetail && (ed.fromRow < s || ed.fromRow > e)) return;
+      return !inFromDetail && (ed.fromRow < s || ed.fromRow > e) ? [] : [{ ed, k, inFromDetail }];
+    });
+    // Dashed edges stay apart: joined, their dash pattern would no longer restart at each row.
+    const runs = straightRuns(inSegment, (t) => t.ed, ({ ed, k, inFromDetail }) =>
+      inFromDetail || crosses(ed) || ed.dashed ? null : `${ed.color}|${ed.name ?? ""}|${hot?.has(k) ? 1 : 0}`);
+    const paths = runs.map(({ first: { ed, k, inFromDetail }, toRow }) => {
       const x1 = lx(ed.fromLane);
       const x2 = lx(ed.toLane);
       let d: string;
@@ -767,14 +813,14 @@ function RepoTileImpl({
       else if (crosses(ed)) d = `M${x1} ${ly(ed.fromRow)}V${h}`;
       else {
         const y1 = ly(ed.fromRow);
-        const y2 = ed.toRow <= e ? ly(ed.toRow) : h;
+        const y2 = toRow <= e ? ly(toRow) : h;
         const bend = Math.min(y2, y1 + ROW);
         d = x1 === x2 ? `M${x1} ${y1}V${y2}` : `M${x1} ${y1}C${x1} ${(y1 + bend) / 2} ${x2} ${(y1 + bend) / 2} ${x2} ${bend}V${y2}`;
       }
-      paths.push(
+      return (
         <path key={k} d={d} className={ed.name ? "lane-path" : undefined} style={{ stroke: ed.dashed ? VIRTUAL_COLOR : laneColor(ed.color) }} strokeWidth={hot?.has(k) ? 4 : 2} fill="none" strokeDasharray={ed.dashed ? "3 3" : undefined}>
           {ed.name && <title>{ed.name}</title>}
-        </path>,
+        </path>
       );
     });
     // Rows stay flat siblings across segments so opening a detail never remounts (and unfocuses) a row;
@@ -1012,16 +1058,16 @@ function RepoTileImpl({
         <span>커밋</span>
       </div>
 
-      <div ref={bodyRef} className="tile-body" onScroll={onScroll} style={maxed ? undefined : { height: bodyHeight(detailOpen, bodyRows) }}>
+      <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: bodyHeight(detailOpen, bodyRows) }}>
         {pendingCount > 0 && (
           <div className="new-pill-wrap">
             <button className="new-pill" onClick={jumpToNew}>↑ 새 커밋 {pendingCount}</button>
           </div>
         )}
         {!data && log?.error && <p className="error pad">{log.error}</p>}
-        {firstLoad && skeleton && <Skeleton cols={cols} />}
+        {((firstLoad && skeleton) || (items.length > 0 && !near)) && <Skeleton cols={cols} />}
         {data && items.length === 0 && <p className="hint pad">{pathFilter ? "이 경로를 바꾼 커밋이 없습니다." : "아직 커밋이 없습니다."}</p>}
-        {items.length > 0 && (
+        {items.length > 0 && near && (
           <>
             {/* The listbox owns the rows by id: in the DOM they share a parent with the detail, whose file buttons a listbox may not contain. */}
             <div role="listbox" aria-label={`${repo.name} 커밋`} aria-owns={items.map((c) => rowId(c.sha)).join(" ")} />

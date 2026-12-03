@@ -92,7 +92,14 @@ fn git_cmd(repo: &Path) -> Command {
     cmd
 }
 
+#[cfg(test)]
+thread_local! {
+    static SPAWNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
+    #[cfg(test)]
+    SPAWNED.with(|n| n.set(n.get() + 1));
     let out = git_cmd(repo)
         .args(args)
         .output()
@@ -183,10 +190,10 @@ fn check_path_filter(filter: &str) -> Result<(), String> {
 pub fn log(path: &str, limit: u32, filter: Option<&str>) -> Result<RepoLog, String> {
     let repo = repo_path(path)?;
     if let Some(f) = filter { check_path_filter(f)?; }
-    let head = git(&repo, &["rev-parse", "--verify", "-q", "HEAD"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let branch = git(&repo, &["symbolic-ref", "--short", "-q", "HEAD"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let uncommitted = count_status(&repo).unwrap_or(0);
-    let fingerprint = refs_fingerprint(&repo);
+    // One status call answers HEAD, branch, ahead/behind and the uncommitted count: 3 git processes per log instead of 8.
+    let st = read_status(&repo, true).unwrap_or_else(|_| fallback_status(&repo));
+    let (head, branch, uncommitted) = (st.head.clone(), st.branch.clone(), st.uncommitted);
+    let fingerprint = refs_fingerprint(&repo, &st);
 
     let limit = format!("-n{}", limit.clamp(1, 5000));
     // Not --all: that would pull refs/stash internals into the graph.
@@ -220,18 +227,57 @@ pub fn log(path: &str, limit: u32, filter: Option<&str>) -> Result<RepoLog, Stri
             })
             .collect(),
     };
-    let (ahead, behind) = match upstream_counts(&repo) {
+    let (ahead, behind) = match st.ahead_behind {
         Some((a, b)) => (Some(a), Some(b)),
         None => (None, None),
     };
     Ok(RepoLog { head, branch, uncommitted, fingerprint, ahead, behind, commits })
 }
 
-/// Commits HEAD has that its upstream lacks, and the reverse. None when the branch tracks nothing.
-fn upstream_counts(repo: &Path) -> Option<(u32, u32)> {
-    let out = git(repo, &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]).ok()?;
-    let mut it = out.split_whitespace().map(|n| n.parse::<u32>().ok());
-    Some((it.next()??, it.next()??))
+#[derive(Debug, Default, PartialEq)]
+struct Status {
+    head: Option<String>,
+    branch: Option<String>,
+    /// Commits HEAD has that its upstream lacks, and the reverse. None when the branch tracks nothing.
+    ahead_behind: Option<(u32, u32)>,
+    uncommitted: u32,
+}
+
+fn parse_status(out: &str) -> Status {
+    let mut st = Status::default();
+    for line in out.lines().filter(|l| !l.is_empty()) {
+        let Some(header) = line.strip_prefix("# ") else {
+            st.uncommitted += 1;
+            continue;
+        };
+        if let Some(oid) = header.strip_prefix("branch.oid ") {
+            st.head = (oid != "(initial)").then(|| oid.to_string());
+        } else if let Some(name) = header.strip_prefix("branch.head ") {
+            st.branch = (name != "(detached)").then(|| name.to_string());
+        } else if let Some(ab) = header.strip_prefix("branch.ab ") {
+            let mut it = ab.split_whitespace();
+            let ahead = it.next().and_then(|a| a.strip_prefix('+')?.parse().ok());
+            let behind = it.next().and_then(|b| b.strip_prefix('-')?.parse().ok());
+            st.ahead_behind = ahead.zip(behind);
+        }
+    }
+    st
+}
+
+fn read_status(repo: &Path, ahead_behind: bool) -> Result<Status, String> {
+    let ab = if ahead_behind { "--ahead-behind" } else { "--no-ahead-behind" };
+    git(repo, &["status", "--porcelain=v2", "--branch", ab]).map(|out| parse_status(&out))
+}
+
+// When status itself fails (a broken index, say) the graph can still be read.
+fn fallback_status(repo: &Path) -> Status {
+    let read = |args: &[&str]| git(repo, args).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    Status {
+        head: read(&["rev-parse", "--verify", "-q", "HEAD"]),
+        branch: read(&["symbolic-ref", "--short", "-q", "HEAD"]),
+        ahead_behind: None,
+        uncommitted: 0,
+    }
 }
 
 /// The user's git identity outside any repo, for the `@me` search qualifier.
@@ -251,16 +297,12 @@ pub fn identity() -> Identity {
     Identity { name: read("user.name"), email: read("user.email") }
 }
 
-fn count_status(repo: &Path) -> Result<u32, String> {
-    git(repo, &["status", "--porcelain"]).map(|s| s.lines().count() as u32)
-}
-
 /// A short hash of where HEAD and every branch, remote branch and tag point. Equal hashes mean the graph is unchanged.
-fn refs_fingerprint(repo: &Path) -> String {
+fn refs_fingerprint(repo: &Path, st: &Status) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    git(repo, &["rev-parse", "--verify", "-q", "HEAD"]).unwrap_or_default().hash(&mut h);
-    git(repo, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default().hash(&mut h);
+    st.head.hash(&mut h);
+    st.branch.hash(&mut h);
     git(repo, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes", "refs/tags"])
         .unwrap_or_default()
         .hash(&mut h);
@@ -269,13 +311,15 @@ fn refs_fingerprint(repo: &Path) -> String {
 
 /// The uncommitted file count alone: the cheap path for index-only changes.
 pub fn status_count(path: &str) -> Result<u32, String> {
-    count_status(&repo_path(path)?)
+    read_status(&repo_path(path)?, false).map(|st| st.uncommitted)
 }
 
 /// What the safety-net poll compares instead of re-reading the whole log.
 pub fn fingerprint(path: &str) -> Result<RepoFingerprint, String> {
     let repo = repo_path(path)?;
-    Ok(RepoFingerprint { refs: refs_fingerprint(&repo), uncommitted: count_status(&repo)? })
+    // No ahead/behind walk: the poll only needs to know whether anything moved.
+    let st = read_status(&repo, false)?;
+    Ok(RepoFingerprint { refs: refs_fingerprint(&repo, &st), uncommitted: st.uncommitted })
 }
 
 pub fn diff(path: &str, sha: &str, compare_to: Option<&str>) -> Result<Vec<FileChange>, String> {
@@ -713,6 +757,114 @@ mod tests {
         assert!(open_in(repo.to_str().unwrap(), "calculator").is_err());
         assert!(open_in("/definitely/not/a/repo", "finder").is_err());
         fs::remove_dir_all(repo.parent().unwrap()).ok();
+    }
+
+    fn spawned() -> usize {
+        SPAWNED.with(|n| n.get())
+    }
+
+    #[test]
+    fn a_log_read_and_a_poll_spawn_few_git_processes() {
+        let repo = fixture();
+        let path = repo.to_str().unwrap();
+        let before = spawned();
+        log(path, 50, None).unwrap();
+        assert_eq!(spawned() - before, 3, "status, for-each-ref, log");
+        let before = spawned();
+        fingerprint(path).unwrap();
+        assert_eq!(spawned() - before, 2, "status, for-each-ref");
+        fs::remove_dir_all(repo.parent().unwrap()).ok();
+    }
+
+    /// 62 clones of a 200-commit repo with 2000 tracked files, read the way the board's first sync does (4 at a time).
+    /// `cargo test --release bench_62_repos -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_62_repos() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("rgb-bench-{}", unique()));
+        let tpl = root.join("tpl");
+        fs::create_dir_all(&tpl).unwrap();
+        sh(&tpl, &["init", "-q", "-b", "main"]);
+        let mut stream = String::new();
+        let (mut main_tip, mut feat_tip) = (0, 0);
+        for i in 0..200usize {
+            let mark = i + 1;
+            // A branch forks off main every 20 commits, gets 5 commits and is merged back.
+            let (branch, parent, merge) = match i % 20 {
+                5 => (format!("feat/{}", i / 20), main_tip, None),
+                6..=9 => (format!("feat/{}", i / 20), feat_tip, None),
+                15 => ("main".to_string(), main_tip, Some(feat_tip)),
+                _ => ("main".to_string(), main_tip, None),
+            };
+            if branch == "main" { main_tip = mark } else { feat_tip = mark }
+            stream += &format!("commit refs/heads/{branch}\nmark :{mark}\ncommitter T <t@e> {} +0000\ndata 10\ncommit {i:03}\n", 1_700_000_000 + i * 60);
+            if parent > 0 { stream += &format!("from :{parent}\n"); }
+            if let Some(m) = merge { stream += &format!("merge :{m}\n"); }
+            if i == 0 {
+                for f in 0..2000 { stream += &format!("M 644 inline src/d{}/f{f}.txt\ndata 7\nline {}\n\n", f % 40, f % 10); }
+            }
+            stream += &format!("M 644 inline log.txt\ndata {}\n{i}\n\n", format!("{i}").len() + 1);
+        }
+        let mut child = Command::new("git").arg("-C").arg(&tpl).args(["fast-import", "--quiet"]).stdin(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(stream.as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success());
+        sh(&tpl, &["reset", "-q", "--hard", "main"]);
+        sh(&tpl, &["update-ref", "refs/remotes/origin/main", "main~3"]);
+        sh(&tpl, &["remote", "add", "origin", "https://example.invalid/x.git"]);
+        sh(&tpl, &["config", "branch.main.remote", "origin"]);
+        sh(&tpl, &["config", "branch.main.merge", "refs/heads/main"]);
+        fs::write(tpl.join("dirty.txt"), "x\n").unwrap();
+        let paths: Vec<String> = (0..62)
+            .map(|i| {
+                let dst = root.join(format!("repo-{i}"));
+                assert!(Command::new("cp").arg("-R").arg(&tpl).arg(&dst).status().unwrap().success());
+                // A copied index has stale stat data; refresh it once so status is the steady-state cost.
+                sh(&dst, &["update-index", "-q", "--refresh"]);
+                dst.to_string_lossy().into_owned()
+            })
+            .collect();
+        let first = log(&paths[0], 200, None).unwrap();
+        assert_eq!(first.commits.len(), 200);
+        assert_eq!((first.ahead, first.uncommitted), (Some(3), 1));
+
+        // Three rounds: the machine may be busy, so the best round is the one to compare.
+        for _ in 0..3 {
+            let start = Instant::now();
+            let before = spawned();
+            for p in &paths { log(p, 200, None).unwrap(); }
+            let seq = start.elapsed();
+            let procs = spawned() - before;
+            let queue = std::sync::Mutex::new(paths.clone());
+            let start = Instant::now();
+            std::thread::scope(|s| {
+                for _ in 0..4 {
+                    s.spawn(|| loop {
+                        let Some(p) = queue.lock().unwrap().pop() else { break };
+                        log(&p, 200, None).unwrap();
+                    });
+                }
+            });
+            let pooled = start.elapsed();
+            let start = Instant::now();
+            let before = spawned();
+            for p in &paths { fingerprint(p).unwrap(); }
+            let poll = start.elapsed();
+            let poll_procs = spawned() - before;
+            println!("BENCH log x62: {procs} git processes, sequential {seq:?}, pool of 4 {pooled:?}; fingerprint x62: {poll_procs} processes, {poll:?}");
+        }
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn parses_porcelain_v2_status() {
+        let st = parse_status("# branch.oid abc123\n# branch.head feat/x\n# branch.upstream origin/feat/x\n# branch.ab +2 -3\n1 .M N... 100644 100644 100644 a b src/a.ts\n? new.txt\n");
+        assert_eq!(st, Status { head: Some("abc123".into()), branch: Some("feat/x".into()), ahead_behind: Some((2, 3)), uncommitted: 2 });
+        let unborn = parse_status("# branch.oid (initial)\n# branch.head main\n");
+        assert_eq!(unborn, Status { head: None, branch: Some("main".into()), ahead_behind: None, uncommitted: 0 });
+        let detached = parse_status("# branch.oid abc123\n# branch.head (detached)\n");
+        assert_eq!((detached.head.as_deref(), detached.branch), (Some("abc123"), None));
+        assert_eq!(parse_status("# branch.oid a\n# branch.head m\n# branch.ab +? -?\n").ahead_behind, None, "ahead/behind not computed");
     }
 
     #[test]

@@ -2,7 +2,7 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { flushSync } from "react-dom";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useBoard, useStored } from "./hooks/useBoard";
-import { RepoTile, type DiffRequest, type DropMark, type TileSearch } from "./components/RepoTile";
+import { RepoTile, REVEAL_EVENT, type DiffRequest, type DropMark, type TileSearch } from "./components/RepoTile";
 import { DiffDrawer } from "./components/DiffDrawer";
 import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
@@ -53,7 +53,16 @@ const SEARCH_HELP = "커밋 제목·해시·레포 이름. author:이름  branch
 
 const reduced = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-const tileEl = (path: string) => [...document.querySelectorAll<HTMLElement>("[data-path]")].find((n) => n.dataset.path === path);
+// Tiles far from view hold no rows; revealing builds them so a row can be focused or scrolled to right away.
+const reveal = (tile: HTMLElement) => {
+  tile.dispatchEvent(new Event(REVEAL_EVENT));
+  return tile;
+};
+
+const tileEl = (path: string) => {
+  const tile = [...document.querySelectorAll<HTMLElement>("[data-path]")].find((n) => n.dataset.path === path);
+  return tile && reveal(tile);
+};
 
 interface Toast {
   id: number;
@@ -303,7 +312,7 @@ export default function App() {
     if (!tiles.length) return;
     const cur = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-path]");
     const i = cur ? tiles.indexOf(cur) : -1;
-    const next = tiles[i < 0 ? (dir === 1 ? 0 : tiles.length - 1) : Math.max(0, Math.min(tiles.length - 1, i + dir))];
+    const next = reveal(tiles[i < 0 ? (dir === 1 ? 0 : tiles.length - 1) : Math.max(0, Math.min(tiles.length - 1, i + dir))]);
     const row = next.querySelector<HTMLElement>("[role=option][tabindex='0']");
     (row ?? next).focus({ preventScroll: true });
     next.scrollIntoView?.({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
@@ -637,7 +646,6 @@ export default function App() {
                   showRemote={showRemote}
                   freshCount={board.freshCount(r.path)}
                   periodic={unwatched.has(r.path)}
-                  now={now}
                   search={m?.s ?? null}
                   activeMatch={activeTarget?.path === r.path ? activeTarget.sha : null}
                   dimmed={searching && !m?.m.shas.length && !m?.m.nameHit}

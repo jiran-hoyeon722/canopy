@@ -287,3 +287,34 @@ export function faintRows(items: GraphInput[], head: string | null): Set<string>
   }
   return out;
 }
+
+export interface EdgeRun<T> {
+  first: T;
+  // Last row the run reaches; equals the first edge's toRow when nothing joined it.
+  toRow: number;
+}
+
+// Edges span one row each, so a lane passing 100 rows is 100 edges. Straight edges that continue one another in the
+// same lane with the same `style` join into one run, drawn as one path; a null style never joins.
+export function straightRuns<T>(list: T[], edge: (t: T) => GraphEdge, style: (t: T) => string | null): EdgeRun<T>[] {
+  const out: EdgeRun<T>[] = [];
+  const open = new Map<string, EdgeRun<T>>();
+  for (const t of list) {
+    const e = edge(t);
+    const s = e.fromLane === e.toLane ? style(t) : null;
+    if (s === null) {
+      out.push({ first: t, toRow: e.toRow });
+      continue;
+    }
+    const id = `${e.fromLane}|${s}`;
+    const run = open.get(id);
+    if (run && run.toRow === e.fromRow) {
+      run.toRow = e.toRow;
+      continue;
+    }
+    const next = { first: t, toRow: e.toRow };
+    open.set(id, next);
+    out.push(next);
+  }
+  return out;
+}

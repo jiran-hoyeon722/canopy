@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ancestorEdges, faintRows, findTrunk, hashColor, LANE_COLORS, layoutGraph, layoutRepo, nameCommits, reachable } from "./graph";
+import { ancestorEdges, faintRows, findTrunk, hashColor, LANE_COLORS, layoutGraph, layoutRepo, nameCommits, reachable, straightRuns } from "./graph";
 
 const c = (sha: string, ...parents: string[]) => ({ sha, parents });
 
@@ -170,5 +170,34 @@ describe("ancestry", () => {
     expect([...faintRows(items, "m")].sort()).toEqual(["o"]);
     expect(faintRows(items, null).size).toBe(0);
     expect(faintRows(items, "not-loaded").size).toBe(0);
+  });
+});
+
+describe("straightRuns", () => {
+  const edge = (fromRow: number, fromLane: number, toLane = fromLane, color = 0) =>
+    ({ fromRow, fromLane, toRow: fromRow + 1, toLane, color, dashed: false, target: "x", parent: false });
+
+  it("joins a lane passing many rows into one run and keeps curves apart", () => {
+    const edges = [edge(0, 0), edge(0, 1), edge(1, 0), edge(1, 1, 0), edge(2, 0), edge(3, 0)];
+    const runs = straightRuns(edges, (e) => e, (e) => String(e.color));
+    expect(runs.map((r) => [r.first.fromRow, r.first.fromLane, r.toRow])).toEqual([[0, 0, 4], [0, 1, 1], [1, 1, 2]]);
+  });
+
+  it("starts a new run where the style changes or a row is skipped", () => {
+    const edges = [edge(0, 0), edge(1, 0, 0, 3), edge(2, 0, 0, 3), edge(4, 0, 0, 3)];
+    const runs = straightRuns(edges, (e) => e, (e) => String(e.color));
+    expect(runs.map((r) => [r.first.fromRow, r.toRow])).toEqual([[0, 1], [1, 3], [4, 5]]);
+  });
+
+  it("never joins an edge whose style is null", () => {
+    const runs = straightRuns([edge(0, 0), edge(1, 0)], (e) => e, () => null);
+    expect(runs).toHaveLength(2);
+  });
+
+  it("draws a real layout with far fewer runs than edges", () => {
+    const items = Array.from({ length: 50 }, (_, i) => c(`s${i}`, ...(i < 49 ? [`s${i + 1}`] : [])));
+    const g = layoutGraph(items);
+    expect(g.edges).toHaveLength(49);
+    expect(straightRuns(g.edges, (e) => e, (e) => String(e.color))).toHaveLength(1);
   });
 });

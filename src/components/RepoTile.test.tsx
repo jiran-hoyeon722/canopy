@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { RepoTile } from "./RepoTile";
+import { RepoTile, REVEAL_EVENT } from "./RepoTile";
 import type { FileChange, RepoLog } from "../lib/git";
 import type { LogState } from "../hooks/useBoard";
 import { commit, repoLog } from "../lib/fixtures";
@@ -462,6 +462,77 @@ describe("RepoTile review fixes", () => {
     act(() => fire([{ isIntersecting: true }, { isIntersecting: false }]));
     expect(onVisible).toHaveBeenLastCalledWith("/w/sample", false);
     vi.unstubAllGlobals();
+  });
+});
+
+describe("RepoTile far from view", () => {
+  const props = {
+    repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+    onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
+  };
+  // The first observer a tile makes watches for it nearing the viewport; the second tracks plain visibility.
+  const stubIO = () => {
+    const observers: { cb: (e: { isIntersecting: boolean }[]) => void; opts?: IntersectionObserverInit }[] = [];
+    vi.stubGlobal("IntersectionObserver", vi.fn(function (this: unknown, cb: (e: { isIntersecting: boolean }[]) => void, opts?: IntersectionObserverInit) {
+      observers.push({ cb, opts });
+      return { observe: vi.fn(), disconnect: vi.fn() };
+    }));
+    return observers;
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("builds no rows until the tile nears the board's viewport", () => {
+    const observers = stubIO();
+    const view = render(<RepoTile {...props} log={state(base)} />);
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    expect(view.container.querySelector(".tile-name")?.textContent).toBe("sample");
+    const near = observers.find((o) => o.opts?.rootMargin)!;
+    act(() => near.cb([{ isIntersecting: true }]));
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  });
+
+  it("builds its rows at once on the reveal event, and when maxed", () => {
+    stubIO();
+    const view = render(<RepoTile {...props} log={state(base)} />);
+    view.container.querySelector("article")!.dispatchEvent(new Event(REVEAL_EVENT));
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    cleanup();
+    render(<RepoTile {...props} maxed log={state(base)} />);
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  });
+
+  it("drops its rows again when it leaves the near margin, showing a busy placeholder", () => {
+    const observers = stubIO();
+    const view = render(<RepoTile {...props} log={state(base)} />);
+    const body = view.container.querySelector(".tile-body")!;
+    expect(body.getAttribute("aria-busy")).toBe("true");
+    expect(view.container.querySelector(".skeleton")).toBeTruthy();
+    const near = observers.find((o) => o.opts?.rootMargin)!;
+    act(() => near.cb([{ isIntersecting: true }]));
+    expect(body.getAttribute("aria-busy")).toBeNull();
+    expect(view.container.querySelector(".skeleton")).toBeNull();
+    act(() => near.cb([{ isIntersecting: false }]));
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    expect(view.container.querySelector(".skeleton")).toBeTruthy();
+  });
+
+  it("keeps its rows while a commit is selected", () => {
+    const observers = stubIO();
+    render(<RepoTile {...props} log={state(base)} />);
+    const near = observers.find((o) => o.opts?.rootMargin)!;
+    act(() => near.cb([{ isIntersecting: true }]));
+    fireEvent.click(screen.getAllByRole("option")[0]);
+    act(() => near.cb([{ isIntersecting: false }]));
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  });
+
+  it("builds rows for the active search match, not for every tile with hits", () => {
+    stubIO();
+    const hits = { shas: new Set(["bbbbbbb1"]), terms: [] };
+    const view = render(<RepoTile {...props} log={state(base)} search={hits} />);
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    view.rerender(<RepoTile {...props} log={state(base)} search={hits} activeMatch="bbbbbbb1" />);
+    expect(screen.getAllByRole("option")).toHaveLength(3);
   });
 });
 
