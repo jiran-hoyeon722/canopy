@@ -43,7 +43,7 @@ const NEAR_MARGIN = "800px 0px";
 export const REVEAL_EVENT = "rgb-reveal";
 
 // The body keeps one height in both densities; the compact one fits more rows into it.
-const bodyHeight = (detailOpen: boolean, rows = VISIBLE_ROWS) => rows * BASE_ROW + (detailOpen ? DETAIL_H : 0) + 8;
+const bodyHeight = (detailOpen: boolean, rows: number, baseRow: number) => rows * baseRow + (detailOpen ? DETAIL_H : 0) + 8;
 
 // Shared by every tile: a fetch-all that updates many repos animates at most three of them.
 const rowSlots = createStagger(3, 80, 1_000);
@@ -79,8 +79,10 @@ interface Props {
   activeMatch?: string | null;
   dimmed?: boolean;
   seen?: boolean;
-  // Row height in px: 26 comfortable, 20 compact.
+  // Row height in px: 26 comfortable, 20 compact, times fontScale.
   rowH?: number;
+  // The 글자 크기 setting over its 14px default; the comfortable row height and the body grow with it.
+  fontScale?: number;
   onPathFilter?: (path: string, filter: string | null) => void;
   onToggleMax: (path: string) => void;
   onMarkSeen: (path: string) => void;
@@ -146,7 +148,7 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
 }
 
 function RepoTileImpl({
-  repo, label, onLabel, log, compact, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, dimmed, seen, rowH = BASE_ROW,
+  repo, label, onLabel, log, compact, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, dimmed, seen, rowH = BASE_ROW, fontScale = 1,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
   size = "normal", colSpan = 1, rowSpan = 2, bodyRows = VISIBLE_ROWS, drop, onDragStart, onMove, onResize,
 }: Props) {
@@ -172,6 +174,7 @@ function RepoTileImpl({
   const [shownFresh, setShownFresh] = useOptimistic(freshCount);
   const [filterDraft, setFilterDraft] = useState<string | null>(null);
   const ROW = rowH;
+  const baseRow = Math.round(BASE_ROW * fontScale);
   const pathFilter = log?.filter;
   const noteId = useId();
   const rowId = (sha: string) => `${noteId}-row-${sha}`;
@@ -461,7 +464,7 @@ function RepoTileImpl({
     const raf = requestAnimationFrame(() => {
       const top = i * ROW;
       // The body is still growing toward its open height (CSS transition); measure against where it ends up.
-      const viewH = maxed ? body.clientHeight : Math.max(body.clientHeight, bodyHeight(true, bodyRows));
+      const viewH = maxed ? body.clientHeight : Math.max(body.clientHeight, bodyHeight(true, bodyRows, baseRow));
       const target = revealScrollTop(body.scrollTop, viewH, top, top + ROW + DETAIL_H);
       if (target === body.scrollTop) return;
       if (typeof body.scrollTo === "function") body.scrollTo({ top: target, behavior: reducedMotion() ? "auto" : "smooth" });
@@ -897,7 +900,7 @@ function RepoTileImpl({
         viewTransitionName: transitionName(repo.path), ["--row-h" as string]: `${ROW}px`,
         ...(maxed ? {} : { gridColumn: `span ${colSpan}`, gridRow: `span ${rowSpan}` }),
       }}
-      className={`tile size-${size}${drop ? ` drop-${drop}` : ""}${ROW < BASE_ROW ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${dimmed ? " dimmed" : ""}${seen ? " seen" : ""}`}
+      className={`tile size-${size}${drop ? ` drop-${drop}` : ""}${ROW < baseRow ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${dimmed ? " dimmed" : ""}${seen ? " seen" : ""}`}
       onPointerDown={acknowledge} onKeyDownCapture={acknowledge}>
       <header className="tile-head">
         <div className="tile-line">
@@ -1058,7 +1061,7 @@ function RepoTileImpl({
         <span>커밋</span>
       </div>
 
-      <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: bodyHeight(detailOpen, bodyRows) }}>
+      <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: bodyHeight(detailOpen, bodyRows, baseRow) }}>
         {pendingCount > 0 && (
           <div className="new-pill-wrap">
             <button className="new-pill" onClick={jumpToNew}>↑ 새 커밋 {pendingCount}</button>

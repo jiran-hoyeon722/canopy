@@ -633,6 +633,23 @@ describe("RepoTile P2 interactions", () => {
     expect(tile.style.getPropertyValue("--row-h")).toBe("20px");
     expect(tile.className).toContain("dense");
   });
+
+  it("scales the body with the font and keeps density, not font size, deciding dense", () => {
+    const props = {
+      repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
+    };
+    const view = render(<RepoTile {...props} rowH={33} fontScale={18 / 14} bodyRows={12} log={state(base)} />);
+    const tile = view.container.querySelector("article")!;
+    expect(tile.style.getPropertyValue("--row-h")).toBe("33px");
+    expect(tile.className).not.toContain("dense");
+    expect(body(view.container).style.height).toBe(`${12 * 33 + 8}px`);
+    view.rerender(<RepoTile {...props} rowH={26} fontScale={18 / 14} bodyRows={12} log={state(base)} />);
+    expect(tile.className).toContain("dense");
+    view.rerender(<RepoTile {...props} rowH={20} fontScale={11 / 14} bodyRows={12} log={state(base)} />);
+    expect(tile.className).not.toContain("dense");
+    expect(body(view.container).style.height).toBe(`${12 * 20 + 8}px`);
+  });
 });
 
 describe("RepoTile P2 review fixes", () => {
