@@ -1,0 +1,211 @@
+import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import "@xterm/xterm/css/xterm.css";
+import { Icon } from "./Icon";
+import {
+  clampHeight, closeTerminal, isTerminalToggle, openTerminal, resizeTerminal, writeTerminal, TERMINAL_ATTR, TERM_MIN_H, XTERM_THEME,
+  type TermState, type TermTab,
+} from "../lib/terminal";
+
+const FIT_DEBOUNCE_MS = 60;
+const HEIGHT_STEP = 24;
+
+const monoFont = () =>
+  (typeof getComputedStyle === "function" && getComputedStyle(document.documentElement).getPropertyValue("--mono").trim()) ||
+  "SF Mono, ui-monospace, Menlo, monospace";
+
+interface ViewProps {
+  tab: TermTab;
+  visible: boolean;
+  onDismiss: (key: number) => void;
+}
+
+function TerminalView({ tab, visible, onDismiss }: ViewProps) {
+  const host = useRef<HTMLDivElement>(null);
+  const live = useRef<{ term: Terminal; fit: () => void } | null>(null);
+  const dismiss = useRef(onDismiss);
+  dismiss.current = onDismiss;
+
+  useEffect(() => {
+    const el = host.current!;
+    const term = new Terminal({
+      fontFamily: monoFont(),
+      fontSize: 13,
+      theme: XTERM_THEME,
+      cursorBlink: true,
+      scrollback: 5000,
+      macOptionIsMeta: true,
+    });
+    const fitAddon = new FitAddon();
+    term.loadAddon(fitAddon);
+    term.loadAddon(new WebLinksAddon((_e, uri) => { openUrl(uri).catch(() => {}); }));
+    term.open(el);
+    // A hidden panel measures 0×0; fitting then would shrink the shell to its minimum.
+    const fit = () => {
+      if (!el.offsetWidth || !el.offsetHeight) return;
+      try {
+        fitAddon.fit();
+      } catch {
+        // Renderer not ready yet; the next resize fits.
+      }
+    };
+    fit();
+    live.current = { term, fit };
+
+    let id: string | null = null;
+    let disposed = false;
+    let exited = false;
+
+    term.attachCustomKeyEventHandler((e) => {
+      // Let the toggle reach the app; xterm would otherwise send it to the shell as NUL.
+      if (isTerminalToggle(e)) return false;
+      if (e.type !== "keydown" || !e.metaKey) return true;
+      const key = e.key.toLowerCase();
+      if (key === "c") {
+        if (term.hasSelection()) navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
+        return false;
+      }
+      // The browser's paste event still fires and xterm pastes from it (bracketed paste included).
+      if (key === "v") return false;
+      return true;
+    });
+    term.onData((d) => {
+      if (exited) dismiss.current(tab.key);
+      else if (id) writeTerminal(id, d).catch(() => {});
+    });
+    term.onResize(({ cols, rows }) => {
+      if (id) resizeTerminal(id, cols, rows).catch(() => {});
+    });
+
+    openTerminal(tab.cwd, term.cols, term.rows, (ev) => {
+      if (disposed) return;
+      if (ev.kind === "data") term.write(ev.data);
+      else {
+        exited = true;
+        const code = ev.code ? ` (코드 ${ev.code})` : "";
+        term.write(`\r\n\x1b[2m[셸이 종료되었습니다${code} · 아무 키나 누르면 탭을 닫습니다]\x1b[0m\r\n`);
+      }
+    }).then(
+      (sid) => {
+        // StrictMode or a fast close can unmount before the session id arrives.
+        if (disposed) closeTerminal(sid).catch(() => {});
+        else id = sid;
+      },
+      (err) => {
+        if (!disposed) term.write(`\x1b[31m터미널을 열지 못했습니다: ${String(err)}\x1b[0m\r\n`);
+      },
+    );
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ro = typeof ResizeObserver === "function"
+      ? new ResizeObserver(() => {
+        clearTimeout(timer);
+        timer = setTimeout(fit, FIT_DEBOUNCE_MS);
+      })
+      : null;
+    ro?.observe(el);
+
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      ro?.disconnect();
+      if (id) closeTerminal(id).catch(() => {});
+      live.current = null;
+      term.dispose();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!visible || !live.current) return;
+    live.current.fit();
+    live.current.term.focus();
+  }, [visible]);
+
+  return <div ref={host} className="term-host" {...{ [TERMINAL_ATTR]: "" }} />;
+}
+
+interface PanelProps {
+  state: TermState;
+  height: number;
+  onHeight: (h: number) => void;
+  onSelect: (key: number) => void;
+  onClose: (key: number) => void;
+  onNew: () => void;
+  onHide: () => void;
+}
+
+export function TerminalPanel({ state, height, onHeight, onSelect, onClose, onNew, onHide }: PanelProps) {
+  const { tabs, active, shown } = state;
+  const tablist = useRef<HTMLDivElement>(null);
+
+  const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const handle = e.currentTarget;
+    handle.setPointerCapture?.(e.pointerId);
+    const startY = e.clientY;
+    const startH = height;
+    const move = (ev: PointerEvent) => onHeight(clampHeight(startH + startY - ev.clientY, window.innerHeight));
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+      document.body.classList.remove("term-resizing");
+    };
+    document.body.classList.add("term-resizing");
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  };
+
+  const resizeKey = (e: ReactKeyboardEvent) => {
+    const dir = e.key === "ArrowUp" ? 1 : e.key === "ArrowDown" ? -1 : 0;
+    if (!dir) return;
+    e.preventDefault();
+    onHeight(clampHeight(height + dir * HEIGHT_STEP, window.innerHeight));
+  };
+
+  const tabKey = (e: ReactKeyboardEvent, i: number) => {
+    const dir = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (!dir || !tabs.length) return;
+    e.preventDefault();
+    const next = tabs[(i + dir + tabs.length) % tabs.length];
+    onSelect(next.key);
+    tablist.current?.querySelector<HTMLElement>(`[data-tab="${next.key}"]`)?.focus();
+  };
+
+  return (
+    <section className="term-panel" aria-label="터미널" hidden={!shown} style={{ height }}>
+      <div className="term-resize" role="separator" aria-orientation="horizontal" aria-label="터미널 높이 조절" tabIndex={0}
+        aria-valuenow={height} aria-valuemin={TERM_MIN_H} title="끌어서 높이 조절 · ↑ ↓"
+        onPointerDown={startResize} onKeyDown={resizeKey} />
+      <div className="term-bar">
+        <div ref={tablist} role="tablist" aria-label="터미널 탭" className="term-tabs">
+          {tabs.map((t, i) => (
+            <div key={t.key} className={`term-tab${t.key === active ? " on" : ""}`}>
+              <button role="tab" id={`term-tab-${t.key}`} data-tab={t.key} aria-selected={t.key === active} aria-controls={`term-panel-${t.key}`}
+                tabIndex={t.key === active ? 0 : -1} className="term-tab-label trunc" title={t.cwd ?? "홈 폴더"}
+                onClick={() => onSelect(t.key)} onKeyDown={(e) => tabKey(e, i)}>
+                {t.title}
+              </button>
+              <button className="icon-btn sm" aria-label={`${t.title} 터미널 닫기`} title="닫기 (셸 종료)" onClick={() => onClose(t.key)}>
+                <Icon name="close" size={12} />
+              </button>
+            </div>
+          ))}
+        </div>
+        <button className="icon-btn" aria-label="새 터미널" title="새 터미널" onClick={onNew}><Icon name="plus" size={14} /></button>
+        <span className="grow" />
+        <button className="icon-btn" aria-label="터미널 패널 숨기기" title="숨기기 (⌃`) · 셸은 계속 실행됩니다" onClick={onHide}><Icon name="down" size={14} /></button>
+      </div>
+      {tabs.map((t) => (
+        <div key={t.key} role="tabpanel" id={`term-panel-${t.key}`} aria-labelledby={`term-tab-${t.key}`} className="term-body" hidden={t.key !== active}>
+          <TerminalView tab={t} visible={shown && t.key === active} onDismiss={onClose} />
+        </div>
+      ))}
+    </section>
+  );
+}

@@ -815,3 +815,16 @@ describe("RepoTile layout controls", () => {
     expect((view.container.querySelector("article") as HTMLElement).style.gridColumn).toBe("");
   });
 });
+
+describe("RepoTile terminal", () => {
+  it("opens an in-app terminal from the header and the commit menu", () => {
+    const onTerminal = vi.fn();
+    render(<RepoTile repo={{ path: "/w/sample", name: "sample" }} compact={false} maxed={false} showRemote freshCount={0} fetching={false}
+      onToggleMax={vi.fn()} onMarkSeen={vi.fn()} onRefresh={vi.fn()} onFetch={vi.fn()} onOpenDiff={vi.fn()} onTerminal={onTerminal} log={state(base)} />);
+    fireEvent.click(screen.getByRole("button", { name: "이 레포에서 터미널 열기" }));
+    fireEvent.contextMenu(screen.getAllByRole("option")[0]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "이 레포에서 터미널 열기" }));
+    expect(onTerminal.mock.calls).toEqual([["/w/sample"], ["/w/sample"]]);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+});

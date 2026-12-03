@@ -1,8 +1,11 @@
 mod git;
+mod terminal;
 mod watch;
 
 use git::{FileChange, Identity, RepoFingerprint, RepoInfo, RepoLog};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+use terminal::{Spawn, TermEvent, Terminals};
 use watch::RepoWatcher;
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
@@ -55,6 +58,34 @@ async fn watch_repos(paths: Vec<String>, app: AppHandle) -> Result<Option<Vec<St
     blocking(move || Ok(app.state::<RepoWatcher>().set(&paths))).await
 }
 
+// Sessions are keyed to the window that opened them, so one window cannot drive another's shell.
+#[tauri::command]
+async fn terminal_open(cwd: Option<String>, cols: u16, rows: u16, on_event: Channel<TermEvent>, window: tauri::Window, app: AppHandle) -> Result<String, String> {
+    let owner = window.label().to_string();
+    blocking(move || {
+        app.state::<Terminals>().open(Spawn::login_shell(), cwd.as_deref(), cols, rows, &owner, move |e| {
+            on_event.send(e).ok();
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+fn terminal_write(id: String, data: String, window: tauri::Window, app: AppHandle) -> Result<(), String> {
+    app.state::<Terminals>().write(&id, window.label(), &data)
+}
+
+#[tauri::command]
+fn terminal_resize(id: String, cols: u16, rows: u16, window: tauri::Window, app: AppHandle) -> Result<(), String> {
+    app.state::<Terminals>().resize(&id, window.label(), cols, rows)
+}
+
+#[tauri::command]
+async fn terminal_close(id: String, window: tauri::Window, app: AppHandle) -> Result<(), String> {
+    let owner = window.label().to_string();
+    blocking(move || app.state::<Terminals>().close(&id, &owner)).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -74,9 +105,23 @@ pub fn run() {
                 }
             })?;
             app.manage(watcher);
+            app.manage(Terminals::new());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![scan_repos, repo_log, commit_diff, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .on_window_event(|window, event| {
+            if let WindowEvent::Destroyed = event {
+                window.state::<Terminals>().close_owned_by(window.label());
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            scan_repos, repo_log, commit_diff, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in,
+            terminal_open, terminal_write, terminal_resize, terminal_close
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                app.state::<Terminals>().close_all();
+            }
+        });
 }

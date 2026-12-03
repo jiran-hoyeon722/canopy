@@ -314,6 +314,23 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 .palette-item .kbd { margin-left: auto; }
 .palette-empty { padding: 16px; font-size: 13px; color: var(--dim); }
 
+.app.term-open .main { margin-bottom: var(--term-h); }
+.term-panel { position: fixed; z-index: 15; left: 220px; right: 0; bottom: 0; display: flex; flex-direction: column; background: var(--bg); border-top: 1px solid var(--line-3); box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.35); }
+.term-panel[hidden] { display: none; }
+.term-resize { position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: ns-resize; touch-action: none; z-index: 1; }
+.term-resize:hover, .term-resize:focus-visible, body.term-resizing .term-resize { background: linear-gradient(to bottom, transparent 3px, var(--accent-line) 3px 5px, transparent 5px); outline: none; }
+body.term-resizing, body.term-resizing * { cursor: ns-resize !important; user-select: none; }
+.term-bar { flex: none; display: flex; align-items: center; gap: 4px; height: 34px; padding: 0 8px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.term-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow-x: auto; }
+.term-tab { flex: none; display: flex; align-items: center; gap: 2px; height: 26px; max-width: 220px; padding: 0 2px 0 0; border-radius: 6px; color: var(--muted); }
+.term-tab:hover { background: #1a1e25; }
+.term-tab.on { background: var(--accent-bg); color: var(--text); }
+.term-tab-label { min-width: 0; height: 26px; padding: 0 6px 0 10px; border: 0; border-radius: 6px; background: transparent; color: inherit; font-size: 12px; }
+.term-tab-label:focus-visible { outline-offset: -2px; }
+.term-body { flex: 1; min-height: 0; padding: 6px 0 0 10px; }
+.term-body[hidden] { display: none; }
+.term-host { width: 100%; height: 100%; }
+
 ::view-transition-group(*) { animation-duration: 300ms; animation-timing-function: cubic-bezier(0.2, 0, 0, 1); }
 
 /* Last so it wins over the animated rules above. */
