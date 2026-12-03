@@ -225,6 +225,8 @@ describe("RepoTile live updates", () => {
   });
 
   it("under reduced motion keeps the new-row bar until a keyboard acknowledge", () => {
+    // The row-flash stagger is module-wide; start a fresh burst so earlier tests' flashes can't use up its slots.
+    vi.useFakeTimers({ now: Date.now() + 60_000 });
     const original = window.matchMedia;
     window.matchMedia = ((q: string) => ({ matches: q.includes("reduce"), media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
     try {
