@@ -805,6 +805,8 @@ describe("RepoTile layout controls", () => {
     const tile = view.container.querySelector("article") as HTMLElement;
     expect(tile.style.gridColumn).toBe("span var(--col-span)");
     expect(tile.style.getPropertyValue("--col-span")).toBe("36");
+    expect(tile.style.gridRow).toBe("span var(--row-span)");
+    expect(tile.style.getPropertyValue("--row-span")).toBe("2");
     expect(tile.className).toContain("size-wide");
     expect(tile.className).toContain("drop-left");
   });
@@ -837,5 +839,18 @@ describe("RepoTile layout controls", () => {
     expect(tile.className).toContain("sized");
     expect(tile.style.getPropertyValue("--body-h")).toBe("320px");
     expect(body(view.container).style.height).toBe("var(--body-h)");
+    expect(width.tabIndex).toBe(-1);
+    expect(height.tabIndex).toBe(-1);
+  });
+
+  it("shows a manual size on the size button and clears it on the first click", () => {
+    const onResizeFree = vi.fn();
+    const onResize = vi.fn();
+    renderTile({ size: "normal", customW: true, onResize, onResizeFree, onResizeStart: vi.fn() });
+    const btn = screen.getByRole("button", { name: /직접 조절한 크기 되돌리기/ });
+    expect(btn.textContent).toBe("직접");
+    fireEvent.click(btn);
+    expect(onResizeFree).toHaveBeenCalledWith("/w/sample", { w: null, h: null });
+    expect(onResize).not.toHaveBeenCalled();
   });
 });

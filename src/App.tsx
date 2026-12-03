@@ -688,6 +688,7 @@ export default function App() {
                   rowSpan={span.row}
                   bodyH={span.bodyH}
                   gridCols={cols}
+                  customW={span.customW}
                   customH={span.customH}
                   drop={dropMark(r.path)}
                   onDragStart={startDrag}

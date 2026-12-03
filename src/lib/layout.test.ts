@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   bodyPx, clampBody, dropSide, MAX_BODY, mergeOrder, MIN_BODY, MIN_SPAN, moveBy, moveTo, nextSize, normalizeCustom, normalizePaths, normalizeSizes,
-  resolveTile, sameOrder, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom,
+  resolveTile, rowSpanFor, sameOrder, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom,
 } from "./layout";
 
 describe("moveTo", () => {
@@ -100,17 +100,18 @@ describe("sameOrder", () => {
 
 describe("free resize", () => {
   it("defaults to the preset in grid tracks and preset body height", () => {
-    expect(resolveTile("normal", 2)).toEqual({ col: SUB_COLS, row: 2, bodyH: bodyPx(12), customH: false });
+    expect(resolveTile("normal", 2)).toEqual({ col: SUB_COLS, row: 2, bodyH: bodyPx(12), customW: false, customH: false });
     expect(resolveTile("wide", 3).col).toBe(3 * SUB_COLS);
     expect(resolveTile("large", 3)).toMatchObject({ col: 2 * SUB_COLS, row: 4 });
   });
 
   it("lets a manual size override the preset and clamps width to the column count", () => {
-    expect(resolveTile("large", 3, { w: 18 })).toMatchObject({ col: 18, row: 4, customH: false });
+    expect(resolveTile("large", 3, { w: 18 })).toMatchObject({ col: 18, row: 4, customW: true, customH: false });
     expect(resolveTile("normal", 1, { w: 30 }).col).toBe(SUB_COLS);
     const t = resolveTile("normal", 2, { h: bodyPx(24) });
     expect(t).toMatchObject({ bodyH: bodyPx(24), row: 4, customH: true });
     expect(resolveTile("small", 2, { h: MIN_BODY }).row).toBe(1);
+    expect(t.row).toBe(rowSpanFor(t.bodyH));
   });
 
   it("snaps a dragged width to the nearest track", () => {

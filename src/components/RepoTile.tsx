@@ -13,7 +13,7 @@ import { createStagger } from "../lib/schedule";
 import { minuteClock, useClockWhile } from "../lib/clock";
 import { anchoredScrollTop, clampMenu, revealScrollTop, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
-import { bodyPx, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, SUB_COLS, sizeLabel, type CustomPatch, type TileSize } from "../lib/layout";
+import { bodyPx, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, ROW_PX, SUB_COLS, sizeLabel, type CustomPatch, type TileSize } from "../lib/layout";
 import type { ResizeAxis } from "../hooks/useTileResize";
 import { highlightRanges } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
@@ -21,7 +21,7 @@ import { transitionName } from "../lib/transition";
 import type { LogState } from "../hooks/useBoard";
 import { Icon } from "./Icon";
 
-const BASE_ROW = 26;
+const BASE_ROW = ROW_PX;
 const DETAIL_H = 220;
 const VISIBLE_ROWS = 12;
 const LANE_W = 14;
@@ -42,7 +42,6 @@ const NEAR_MARGIN = "800px 0px";
 
 // Dispatched on a tile element to build its rows at once, before the board scrolls to or focuses one of them.
 export const REVEAL_EVENT = "rgb-reveal";
-
 
 // Shared by every tile: a fetch-all that updates many repos animates at most three of them.
 const rowSlots = createStagger(3, 80, 1_000);
@@ -96,6 +95,7 @@ interface Props {
   // The body's height in px with the detail closed; it is the same in both densities, the compact one fits more rows.
   bodyH?: number;
   gridCols?: number;
+  customW?: boolean;
   customH?: boolean;
   // Where a dragged tile would land relative to this one, or "source" on the tile being dragged.
   drop?: DropMark | null;
@@ -153,7 +153,7 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
 function RepoTileImpl({
   repo, label, onLabel, log, compact, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, dimmed, seen, rowH = BASE_ROW,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
-  size = "normal", colSpan = SUB_COLS, rowSpan = 2, bodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, customH, drop, onDragStart, onMove, onResize,
+  size = "normal", colSpan = SUB_COLS, rowSpan = 2, bodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, customW, customH, drop, onDragStart, onMove, onResize,
   onResizeStart, onResizeFree,
 }: Props) {
   const [sel, setSel] = useState<Selection>({ a: null, b: null });
@@ -902,7 +902,8 @@ function RepoTileImpl({
       style={{
         viewTransitionName: transitionName(repo.path), ["--row-h" as string]: `${ROW}px`,
         ...(maxed ? {} : {
-          ["--col-span" as string]: colSpan, ["--body-h" as string]: `${bodyH}px`, gridColumn: "span var(--col-span)", gridRow: `span ${rowSpan}`,
+          ["--col-span" as string]: colSpan, ["--body-h" as string]: `${bodyH}px`, ["--row-span" as string]: rowSpan,
+          gridColumn: "span var(--col-span)", gridRow: "span var(--row-span)",
           ...(customH ? { containIntrinsicSize: `auto ${bodyH + 100}px` } : {}),
         }),
       }}
@@ -962,10 +963,17 @@ function RepoTileImpl({
             <Icon name="refresh" className={log?.loading ? "spin" : ""} />
           </button>
           {!maxed && onResize && (
-            <button className="size-btn" aria-label={`타일 크기 바꾸기 (현재 ${sizeLabel(size)})`} title="타일 크기 바꾸기 (작게 → 보통 → 크게 → 넓게)"
-              onClick={() => onResize(repo.path, nextSize(size))}>
-              {sizeLabel(size)}
-            </button>
+            customW || customH ? (
+              <button className="size-btn" aria-label={`직접 조절한 크기 되돌리기 (현재 직접, 기본 ${sizeLabel(size)})`} title={`직접 조절한 크기를 ${sizeLabel(size)}(으)로 되돌리기`}
+                onClick={() => onResizeFree ? onResizeFree(repo.path, { w: null, h: null }) : onResize(repo.path, size)}>
+                직접
+              </button>
+            ) : (
+              <button className="size-btn" aria-label={`타일 크기 바꾸기 (현재 ${sizeLabel(size)})`} title="타일 크기 바꾸기 (작게 → 보통 → 크게 → 넓게)"
+                onClick={() => onResize(repo.path, nextSize(size))}>
+                {sizeLabel(size)}
+              </button>
+            )
           )}
           <button className="icon-btn" aria-label={maxed ? "바둑판으로 복원" : "크게 보기"} onClick={() => onToggleMax(repo.path)}>
             <Icon name={maxed ? "shrink" : "expand"} />
@@ -1089,7 +1097,7 @@ function RepoTileImpl({
 
       {!maxed && onResizeStart && onResizeFree && (
         <>
-          <div className="resize-x" role="separator" aria-orientation="vertical" tabIndex={0}
+          <div className="resize-x" role="separator" aria-orientation="vertical" tabIndex={-1}
             aria-label={`${repo.name} 너비`} aria-valuemin={MIN_SPAN} aria-valuemax={gridCols * SUB_COLS} aria-valuenow={colSpan}
             aria-valuetext={`${+(colSpan / SUB_COLS).toFixed(2)}열`}
             title="끌어서 너비 조절 · ← → 키 · 더블클릭하면 기본 너비"
@@ -1102,7 +1110,7 @@ function RepoTileImpl({
               e.stopPropagation();
               onResizeFree(repo.path, { w: Math.min(gridCols * SUB_COLS, Math.max(MIN_SPAN, colSpan + dir)) });
             }} />
-          <div className="resize-y" role="separator" aria-orientation="horizontal" tabIndex={0}
+          <div className="resize-y" role="separator" aria-orientation="horizontal" tabIndex={-1}
             aria-label={`${repo.name} 높이`} aria-valuemin={MIN_BODY} aria-valuemax={MAX_BODY} aria-valuenow={bodyH}
             aria-valuetext={`${bodyH}px`}
             title="끌어서 높이 조절 · ↑ ↓ 키 · 더블클릭하면 기본 높이"

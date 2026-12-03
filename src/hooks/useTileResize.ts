@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
-import { clampBody, snapSpan, type CustomPatch } from "../lib/layout";
+import { clampBody, rowSpanFor, snapSpan, type CustomPatch } from "../lib/layout";
 
 export type ResizeAxis = "x" | "y" | "xy";
 
-// While dragging, only the tile's --col-span / --body-h variables change (at most once a frame); React hears about
-// the new size once, on release.
+// While dragging, only the tile's --col-span / --body-h / --row-span variables change (at most once a frame); React
+// hears about the new size once, on release. The drag state is a data attribute, since React owns className.
 export function useTileResize(onCommit: (path: string, patch: CustomPatch) => void) {
   const commitRef = useRef(onCommit);
   commitRef.current = onCommit;
@@ -31,15 +31,16 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
     const w0 = tile.getBoundingClientRect().width;
     const gap = parseFloat(getComputedStyle(grid).columnGap) || 0;
     const gridW = grid.clientWidth;
-    const before = { span: tile.style.getPropertyValue("--col-span"), body: tile.style.getPropertyValue("--body-h") };
-    const hadSized = tile.classList.contains("sized");
+    const before = {
+      span: tile.style.getPropertyValue("--col-span"), body: tile.style.getPropertyValue("--body-h"), row: tile.style.getPropertyValue("--row-span"),
+    };
     let span = at.span;
     let bodyH = at.bodyH;
+    let row = before.row;
     let lastX = x0;
     let lastY = y0;
     let raf = 0;
-    tile.classList.add("resizing");
-    if (axis !== "x") tile.classList.add("sized");
+    tile.dataset.resizing = axis;
     document.body.classList.add(`tile-resizing-${axis}`);
 
     const apply = () => {
@@ -51,6 +52,8 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
       if (axis !== "x") {
         const next = clampBody(at.bodyH + lastY - y0);
         if (next !== bodyH) tile.style.setProperty("--body-h", `${(bodyH = next)}px`);
+        const nextRow = String(rowSpanFor(bodyH));
+        if (nextRow !== row) tile.style.setProperty("--row-span", (row = nextRow));
       }
     };
     const onMove = (ev: PointerEvent) => {
@@ -66,20 +69,20 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
       window.removeEventListener("keydown", onKey, true);
       cancelAnimationFrame(raf);
       if (commit && (lastX !== x0 || lastY !== y0)) apply();
-      tile.classList.remove("resizing");
+      delete tile.dataset.resizing;
       document.body.classList.remove(`tile-resizing-${axis}`);
       stopRef.current = null;
       const patch: CustomPatch = {};
       if (axis !== "y" && span !== at.span) patch.w = span;
       if (axis !== "x" && bodyH !== at.bodyH) patch.h = bodyH;
       const changed = commit && (patch.w !== undefined || patch.h !== undefined);
-      if (!hadSized && !(changed && patch.h !== undefined)) tile.classList.remove("sized");
       if (changed) {
         commitRef.current(path, patch);
         return;
       }
       tile.style.setProperty("--col-span", before.span);
       tile.style.setProperty("--body-h", before.body);
+      tile.style.setProperty("--row-span", before.row);
     };
     const onUp = () => finish(true);
     const onCancel = () => finish(false);

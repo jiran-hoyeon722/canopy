@@ -144,8 +144,10 @@ button:disabled { cursor: not-allowed; }
 .drag-handle { width: 20px; margin-left: -6px; cursor: grab; touch-action: none; }
 body.tile-dragging, body.tile-dragging * { cursor: grabbing !important; user-select: none; }
 .tile { position: relative; }
-.tile.sized { align-self: start; }
-.tile.resizing, .tile.resizing .tile-body { transition: none; }
+.tile.sized, .tile[data-resizing="y"], .tile[data-resizing="xy"] { align-self: start; }
+.tile[data-resizing], .tile[data-resizing] .tile-body { transition: none; }
+/* Keeps the body's overlay scrollbar clear of the width handle. */
+.tile:has(> .resize-x) > .tile-body { margin-right: 6px; }
 .resize-x, .resize-y, .resize-xy { position: absolute; z-index: 2; touch-action: none; }
 .resize-x { top: 0; right: 0; bottom: 12px; width: 6px; cursor: ew-resize; }
 .resize-y { left: 0; right: 12px; bottom: 0; height: 6px; cursor: ns-resize; }

@@ -83,7 +83,7 @@ export function dropSide(rect: { left: number; top: number; width: number; heigh
 // while whole-column presets still line up. Widths are stored in those tracks, heights as the body's pixel height.
 export const SUB_COLS = 12;
 export const MIN_SPAN = 3;
-const ROW_PX = 26;
+export const ROW_PX = 26;
 export const bodyPx = (rows: number) => rows * ROW_PX + 8;
 export const MIN_BODY = bodyPx(4);
 export const MAX_BODY = bodyPx(80);
@@ -95,6 +95,9 @@ export interface TileCustom {
   h?: number;
 }
 export type CustomPatch = { w?: number | null; h?: number | null };
+
+// A manual height picks the row span nearest a preset with that many rows.
+export const rowSpanFor = (bodyH: number) => Math.max(1, Math.round((bodyH - 8) / ROW_PX / 6));
 
 export const clampSpan = (w: number, cols: number) => Math.min(cols * SUB_COLS, Math.max(MIN_SPAN, Math.round(w)));
 export const clampBody = (h: number) => Math.min(MAX_BODY, Math.max(MIN_BODY, Math.round(h)));
@@ -128,14 +131,15 @@ export function withCustom(prev: Record<string, TileCustom>, path: string, patch
   return next;
 }
 
-// col is in grid tracks (SUB_COLS per column). A manual height picks the row span nearest a preset with that many rows.
+// col is in grid tracks (SUB_COLS per column).
 export function resolveTile(size: TileSize, cols: number, custom?: TileCustom) {
   const base = tileSpan(size, cols);
   const bodyH = custom?.h ?? bodyPx(base.bodyRows);
   return {
     col: custom?.w !== undefined ? clampSpan(custom.w, cols) : base.col * SUB_COLS,
-    row: custom?.h !== undefined ? Math.max(1, Math.round((bodyH - 8) / ROW_PX / 6)) : base.row,
+    row: custom?.h !== undefined ? rowSpanFor(bodyH) : base.row,
     bodyH,
+    customW: custom?.w !== undefined,
     customH: custom?.h !== undefined,
   };
 }
