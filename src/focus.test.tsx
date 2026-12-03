@@ -111,6 +111,29 @@ describe("focus and keyboard", () => {
     expect(document.querySelector(".toolbar-status")!.textContent).toBe("레포 1개 fetch 실패");
   });
 
+  it("does not announce failures from a background fetch round", async () => {
+    fetchFails = new Set(["/w/beta"]);
+    localStorage.setItem("rgb.fetchInterval", "300000");
+    await boot();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await waitFor(() => expect(document.querySelector(".toolbar-status")!.textContent).toMatch(/원격 확인 · 1개 실패$/));
+    expect(document.querySelector(".toolbar [role=status]")!.textContent).toBe("");
+  });
+
+  it("tells unwatched repos with the same folder name apart by path", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "scan_repos") return [{ path: "/a/api", name: "api" }, { path: "/b/api", name: "api" }, { path: "/w/alpha", name: "alpha" }];
+      if (cmd === "repo_log") return structuredClone(log);
+      if (cmd === "watch_repos") return ["/a/api", "/b/api", "/w/alpha"];
+      if (cmd === "git_identity") return { name: null, email: null };
+      if (cmd === "repo_fingerprint") return { refs: log.fingerprint, uncommitted: 0 };
+      return null;
+    });
+    await boot();
+    const live = document.querySelector<HTMLElement>(".live")!;
+    await waitFor(() => expect(live.dataset.tip).toMatch(/감시하지 못한 레포 \(2분마다 확인\): \/a\/api, \/b\/api, alpha$/));
+  });
+
   it("lists unwatched repos in a keyboard-reachable tip, not a hover-only title", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       if (cmd === "scan_repos") return [{ path: "/w/alpha", name: "alpha" }];

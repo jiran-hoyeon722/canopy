@@ -79,6 +79,15 @@ const reveal = (tile: HTMLElement) => {
   return tile;
 };
 
+// The repo's title as the tiles show it; two repos with the same title fall back to their paths so they can be told apart.
+const unwatchedNames = (list: string[], repos: { path: string; name: string }[], labels: RepoLabels) => {
+  const titles = list.map((p) => {
+    const r = repos.find((x) => x.path === p);
+    return r ? repoTitle(r.name, labels[p]) : p.split("/").pop() ?? p;
+  });
+  return titles.map((t, i) => (titles.indexOf(t) !== titles.lastIndexOf(t) ? list[i] : t));
+};
+
 const inTermPanel = (el: Element) => !!el.closest(".term-panel");
 
 const tileEl = (path: string) => {
@@ -523,10 +532,11 @@ export default function App() {
   const freshTotal = board.repos.reduce((n, r) => n + board.freshCount(r.path), 0);
 
   const fetchFailed = Object.keys(board.fetchErrors).length;
-  // A fetch-all that partly failed must not read as a success, on screen or to a screen reader.
-  useEffect(() => {
-    if (board.fetchedAt && fetchFailed) announce(`레포 ${fetchFailed}개 fetch 실패`);
-  }, [board.fetchedAt]);
+  // Only the fetch the user asked for is announced; background rounds keep the count on the toolbar line.
+  const fetchAll = async () => {
+    const failed = await board.fetchAll();
+    if (failed) announce(`레포 ${failed}개 fetch 실패`);
+  };
 
   const statusText = board.scanProgress
     ? `레포 읽는 중 ${board.scanProgress.done}/${board.scanProgress.total}`
@@ -552,7 +562,7 @@ export default function App() {
   const liveTitle = [
     `로컬 커밋·브랜치 변경: 즉시 반영 · 원격 push: ${board.fetchInterval ? `${fetchLabel}마다 확인` : "자동 확인 꺼짐"}`,
     `마지막 동기화 ${board.syncedAt ? formatAgo(board.syncedAt, now) : "아직 없음"}${board.fetchedAt ? ` · 원격 확인 ${formatAgo(board.fetchedAt, now)}` : ""}`,
-    ...(board.unwatched.length ? [`감시하지 못한 레포 (2분마다 확인): ${board.unwatched.map((p) => p.split("/").pop()).join(", ")}`] : []),
+    ...(board.unwatched.length ? [`감시하지 못한 레포 (2분마다 확인): ${unwatchedNames(board.unwatched, board.repos, labels).join(", ")}`] : []),
   ].join("\n");
 
   const pickFilter = (id: Filter) => {
@@ -616,7 +626,7 @@ export default function App() {
     }
     list.push(
       { id: "sync", group: "동작", label: "동기화", hint: "⌘R", keywords: ["새로고침", "refresh", "sync"], run: () => board.sync() },
-      { id: "fetch", group: "동작", label: "모든 레포 fetch", keywords: ["원격", "fetch", "pull"], run: () => board.fetchAll() },
+      { id: "fetch", group: "동작", label: "모든 레포 fetch", keywords: ["원격", "fetch", "pull"], run: () => { void fetchAll(); } },
       { id: "term:open", group: "동작", label: "터미널 열기", keywords: ["terminal", "shell", "셸", "새 탭"], run: () => openTerminalAt(terms.lastCwd) },
       { id: "term:toggle", group: "동작", label: "터미널 패널 토글", hint: "⌃`", keywords: ["terminal", "shell", "숨기기", "보이기"], run: toggleTerminal },
       { id: "search", group: "동작", label: "커밋·레포 검색", hint: "/", keywords: ["찾기", "search"], run: focusSearch },
@@ -752,7 +762,7 @@ export default function App() {
               aria-label={board.unwatched.length ? `실시간 · 감시하지 못한 레포 ${board.unwatched.length}개` : "실시간"}>
               <span className={`live-dot${board.unwatched.length ? " warn" : ""}`} />실시간
             </span>
-            <button className="btn" onClick={board.fetchAll} disabled={fetchingAny} data-tip="모든 레포에서 git fetch로 원격 변경 확인">
+            <button className="btn" onClick={() => void fetchAll()} disabled={fetchingAny} data-tip="모든 레포에서 git fetch로 원격 변경 확인">
               <Icon name="fetch" size={14} className={fetchingAny ? "pulse" : ""} />Fetch
             </button>
             <button className="btn" onClick={openPalette} data-tip="명령 팔레트: 레포 이동·필터·보기 전환 등 모든 명령 (⌘K)" aria-label="명령 팔레트 (⌘K)">

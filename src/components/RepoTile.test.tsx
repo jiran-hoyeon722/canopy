@@ -920,9 +920,13 @@ describe("RepoTile layout controls", () => {
     expect(tile.className).toContain("sized");
     expect(tile.style.getPropertyValue("--body-h")).toBe("320px");
     expect(body(view.container).style.height).toBe("var(--body-h)");
-    // The arrow keys the tips advertise need the handles in the Tab order.
-    expect(width.tabIndex).toBe(0);
-    expect(height.tabIndex).toBe(0);
+    expect(width.tabIndex).toBe(-1);
+    expect(height.tabIndex).toBe(-1);
+    // Out of the Tab order, so the tips must not promise arrow keys; the palette commands are the keyboard path.
+    expect(width.dataset.tip).not.toMatch(/[←→]/);
+    expect(height.dataset.tip).not.toMatch(/[↑↓]/);
+    expect(width.dataset.tip).toContain("타일 넓히기");
+    expect(height.dataset.tip).toContain("타일 높이기");
   });
 
   it("stops keyboard narrowing at the pixel floor the board passes down", () => {

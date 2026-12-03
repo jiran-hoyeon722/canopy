@@ -174,6 +174,46 @@ describe("TooltipLayer", () => {
     expect(el.style.top).toBe("172px");
   });
 
+  it("stops measuring once the anchor holds still and starts again when the page changes", async () => {
+    const { fetch } = setup();
+    let top = 100;
+    const measure = vi.fn(() => ({ left: 200, top, width: 40, height: 20, right: 240, bottom: top + 20, x: 200, y: top, toJSON() {} }) as DOMRect);
+    fetch.getBoundingClientRect = measure;
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => fetch.focus());
+    act(() => vi.advanceTimersByTime(2_000));
+    const settled = measure.mock.calls.length;
+    act(() => vi.advanceTimersByTime(2_000));
+    expect(measure.mock.calls.length).toBe(settled);
+    top = 146;
+    await act(async () => { document.body.append(document.createElement("div")); });
+    act(() => vi.advanceTimersByTime(50));
+    expect(document.querySelector<HTMLElement>("[role=tooltip]")!.style.top).toBe("172px");
+  });
+
+  it("lets Esc through on the maximized tile's restore button so one press restores the board", () => {
+    render(
+      <>
+        <button data-max-toggle data-tip="바둑판으로 돌아가기 (Esc)">m</button>
+        <TooltipLayer />
+      </>,
+    );
+    const toggle = screen.getByRole("button", { name: "m" });
+    const board = vi.fn();
+    window.addEventListener("keydown", board, true);
+    try {
+      fireEvent.keyDown(document.body, { key: "Tab" });
+      act(() => toggle.focus());
+      expect(tip()?.textContent).toBe("바둑판으로 돌아가기 (Esc)");
+      board.mockClear();
+      fireEvent.keyDown(toggle, { key: "Escape" });
+      expect(tip()).toBeNull();
+      expect(board).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("keydown", board, true);
+    }
+  });
+
   it("hides a focused tip whose anchor scrolled out of its scrolling dialog", () => {
     render(
       <>

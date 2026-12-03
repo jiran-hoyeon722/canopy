@@ -12,6 +12,9 @@ const describe = (el: HTMLElement, id: string, on: boolean) => {
   else el.removeAttribute("aria-describedby");
 };
 
+// About half a second of frames: long enough for a CSS transition started by the same change to finish.
+const SETTLE_FRAMES = 30;
+
 const rectKey = (r: DOMRect) => `${r.left},${r.top},${r.width},${r.height}`;
 
 const scrollClips = (el: HTMLElement) => {
@@ -100,8 +103,8 @@ export function TooltipLayer() {
     const onKey = (e: KeyboardEvent) => {
       pointerFocus = false;
       if (e.key === "Escape" && current) {
-        // Inside a dialog the same Esc closes the dialog and the tip with it; elsewhere it only dismisses the tip.
-        if (current.closest("[role=dialog]")) return hide();
+        // On a dialog or the maximized tile's restore button the same Esc does what the tip says; elsewhere it only dismisses the tip.
+        if (current.closest("[role=dialog], [data-max-toggle]")) return hide();
         e.preventDefault();
         e.stopImmediatePropagation();
         return hide();
@@ -156,19 +159,40 @@ export function TooltipLayer() {
     setPlace(placeTip(a, t, view));
   }, [shown, tick]);
 
-  // Layout can move the anchor without any scroll or resize (a reorder, a toolbar line appearing), so follow it per frame.
+  // Layout can move the anchor without any scroll or resize (a reorder, a toolbar line appearing). Measure per frame only
+  // while the page is changing: a DOM mutation or a finished transition starts it, and it stops once the anchor holds still.
   useEffect(() => {
     if (!shown || typeof requestAnimationFrame === "undefined") return;
     let last = rectKey(shown.el.getBoundingClientRect());
-    let raf = requestAnimationFrame(function check() {
+    let raf = 0;
+    let still = 0;
+    const check = () => {
+      raf = 0;
       const key = rectKey(shown.el.getBoundingClientRect());
       if (key !== last) {
         last = key;
+        still = 0;
         setTick((t) => t + 1);
-      }
-      raf = requestAnimationFrame(check);
+      } else still++;
+      if (still < SETTLE_FRAMES) raf = requestAnimationFrame(check);
+    };
+    const kick = () => {
+      still = 0;
+      if (!raf) raf = requestAnimationFrame(check);
+    };
+    const moves = new MutationObserver((records) => {
+      if (records.some((r) => !tipRef.current?.contains(r.target))) kick();
     });
-    return () => cancelAnimationFrame(raf);
+    moves.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    document.addEventListener("transitionend", kick, true);
+    document.addEventListener("animationend", kick, true);
+    kick();
+    return () => {
+      cancelAnimationFrame(raf);
+      moves.disconnect();
+      document.removeEventListener("transitionend", kick, true);
+      document.removeEventListener("animationend", kick, true);
+    };
   }, [shown]);
 
   // Always mounted, so an aria-describedby pointing here never names a missing element.

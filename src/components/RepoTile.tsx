@@ -1168,10 +1168,10 @@ function RepoTileImpl({
 
       {!maxed && onResizeStart && onResizeFree && (
         <>
-          <div className="resize-x" role="separator" aria-orientation="vertical" tabIndex={0}
+          <div className="resize-x" role="separator" aria-orientation="vertical" tabIndex={-1}
             aria-label={`${repo.name} 너비`} aria-valuemin={Math.min(minColSpan, colSpan)} aria-valuemax={gridCols * SUB_COLS} aria-valuenow={colSpan}
             aria-valuetext={`${+(colSpan / SUB_COLS).toFixed(2)}열`}
-            data-tip="끌어서 너비 조절 · ← → 키 · 더블클릭하면 기본 너비"
+            data-tip="끌어서 너비 조절 · 더블클릭하면 기본 너비 · 키보드: 명령 팔레트의 타일 넓히기/좁히기"
             onPointerDown={(e) => onResizeStart(repo.path, "x", e, { cols: gridCols, span: colSpan, bodyH })}
             onDoubleClick={() => onResizeFree(repo.path, { w: null })}
             onKeyDown={(e) => {
@@ -1181,10 +1181,10 @@ function RepoTileImpl({
               e.stopPropagation();
               onResizeFree(repo.path, { w: Math.min(gridCols * SUB_COLS, Math.max(minColSpan, colSpan + dir)) });
             }} />
-          <div className="resize-y" role="separator" aria-orientation="horizontal" tabIndex={0}
+          <div className="resize-y" role="separator" aria-orientation="horizontal" tabIndex={-1}
             aria-label={`${repo.name} 높이`} aria-valuemin={MIN_BODY} aria-valuemax={MAX_BODY} aria-valuenow={bodyH}
             aria-valuetext={`${bodyH}px`}
-            data-tip="끌어서 높이 조절 · ↑ ↓ 키 · 더블클릭하면 기본 높이"
+            data-tip="끌어서 높이 조절 · 더블클릭하면 기본 높이 · 키보드: 명령 팔레트의 타일 높이기/낮추기"
             onPointerDown={(e) => onResizeStart(repo.path, "y", e, { cols: gridCols, span: colSpan, bodyH })}
             onDoubleClick={() => onResizeFree(repo.path, { h: null })}
             onKeyDown={(e) => {
