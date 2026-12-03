@@ -90,8 +90,6 @@ button:disabled { cursor: not-allowed; }
 .seg:disabled { color: #5b626e; }
 .btn { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-3); background: #181b21; font-size: 13px; display: inline-flex; align-items: center; gap: 6px; }
 .btn:hover:not(:disabled) { background: #1f232b; }
-.theme-wrap { position: relative; }
-.theme-pop { position: absolute; z-index: 21; top: calc(100% + 6px); right: 0; width: 340px; padding: 6px; border-radius: 10px; background: #1b1f27; border: 1px solid #2f3541; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5); }
 .theme-list { display: flex; flex-direction: column; gap: 2px; }
 .theme-opt { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; color: #e1e4ea; }
 .theme-opt:hover { background: #262c38; }
@@ -120,6 +118,14 @@ button:disabled { cursor: not-allowed; }
 .push-bottom { margin-top: auto; }
 .help { position: fixed; z-index: 31; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(520px, 92vw); max-height: 86vh; overflow: auto; padding: 16px 20px 20px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-3); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5); animation: pop-in var(--dur-med) var(--ease-out); }
 .help-title { margin: 0; font-size: 15px; }
+.settings { position: fixed; z-index: 31; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(560px, 92vw); max-height: 86vh; overflow: auto; padding: 16px 20px 20px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-3); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5); animation: pop-in var(--dur-med) var(--ease-out); }
+.set-section { margin-top: 16px; }
+.set-title { margin: 0 0 4px; font-size: 11px; font-weight: 600; color: var(--dim); letter-spacing: 0.04em; }
+.set-row { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); }
+.set-row-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.set-label { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 13px; color: var(--text); }
+.set-value { font-size: 13px; color: var(--text-2); }
+.set-check { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; flex: none; }
 .help-list { margin: 12px 0; display: flex; flex-direction: column; gap: 6px; }
 .help-row { display: grid; grid-template-columns: 130px 1fr; align-items: center; gap: 12px; font-size: 13px; }
 .help-row dt { justify-self: start; }
@@ -318,7 +324,7 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 
 /* Last so it wins over the animated rules above. */
 @media (prefers-reduced-motion: reduce) {
-  .spin, .pulse, .sk-bar, .branch-chip.flash, .pill-flash, .new-pill, .detail-wrap, .drawer, .scrim, .help, .toast, .pill-pop, .palette { animation: none; }
+  .spin, .pulse, .sk-bar, .branch-chip.flash, .pill-flash, .new-pill, .detail-wrap, .drawer, .scrim, .help, .settings, .toast, .pill-pop, .palette { animation: none; }
   .tile-body, .tile { transition: none; }
   .commit-row.row-new, .commit-row.row-hi { animation: none; box-shadow: inset 2px 0 0 var(--accent); }
   .branch-chip.chip-out { display: none; }
