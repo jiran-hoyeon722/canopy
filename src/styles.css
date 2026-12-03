@@ -218,8 +218,8 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 .badge { flex: none; height: 22px; padding: 0 8px; border-radius: 999px; border: 0; background: var(--accent-bg); color: #a9c1ff; font-size: calc(12px * var(--fs)); font-weight: 600; }
 .badge:hover { background: #2a3a60; }
 .tile-body { flex: 1 1 auto; position: relative; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; padding-bottom: 8px; transition: height var(--dur-med) var(--ease-out); }
-.new-pill-wrap { position: sticky; top: 0; height: 0; z-index: 3; display: flex; justify-content: center; }
-.new-pill { margin-top: 6px; height: 24px; padding: 0 10px; border-radius: 999px; border: 0; background: var(--accent); color: #0d1530; font-size: calc(12px * var(--fs)); font-weight: 600; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4); animation: chip-in var(--dur-fast) var(--ease-out); }
+.new-pill-wrap { position: relative; height: 0; z-index: 3; display: grid; column-gap: 8px; padding: 0 10px 0 0; }
+.new-pill { grid-column: 2; justify-self: end; position: relative; bottom: 25px; white-space: nowrap; height: 22px; padding: 0 10px; border-radius: 999px; border: 0; background: var(--accent); color: #0d1530; font-size: calc(12px * var(--fs)); font-weight: 600; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4); animation: chip-in var(--dur-fast) var(--ease-out); }
 .skeleton { padding-top: 0; }
 .sk-row { pointer-events: none; }
 .sk-dot { justify-self: start; margin-left: 8px; width: 8px; height: 8px; border-radius: 50%; background: #2a2f39; }

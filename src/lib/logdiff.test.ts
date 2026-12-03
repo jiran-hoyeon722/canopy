@@ -47,6 +47,23 @@ describe("diffLogs", () => {
     expect(diffLogs(prev, forward).rewritten).toBe(false);
   });
 
+  it("flags a rewrite of a pushed commit even though origin/<branch> keeps the old tip in the log", () => {
+    const amended = repoLog([commit("b2", ["a"], 3, [main]), commit("b", ["a"], 2, [originMain]), commit("a", [], 1)], { head: "b2" });
+    expect(diffLogs(prev, amended).rewritten).toBe(true);
+    const ahead = repoLog([commit("c", ["b"], 3, [main]), commit("b", ["a"], 2, [originMain]), commit("a", [], 1)], { head: "c" });
+    expect(diffLogs(prev, ahead).rewritten).toBe(false);
+  });
+
+  it("does not flag a rewrite when a path filter hides the new HEAD", () => {
+    // `git log -- <path>`: an ordinary commit y that touches other files is not in the log, so it cannot be walked.
+    const filtered = repoLog([commit("x", ["a"], 2, [main, originMain]), commit("a", [], 1)], { head: "x" });
+    const next = repoLog([commit("x", ["a"], 2, [originMain]), commit("a", [], 1)], { head: "y" });
+    expect(diffLogs(filtered, next).rewritten).toBe(false);
+    // Still a rewrite when the old HEAD left the filtered log as well.
+    const gone = repoLog([commit("a", [], 1, [originMain])], { head: "y" });
+    expect(diffLogs(filtered, gone).rewritten).toBe(true);
+  });
+
   it("flags a rewrite when a fetch force-moves a remote branch while HEAD stays put", () => {
     const base = repoLog([commit("x", ["a"], 3, [originMain]), commit("b", ["a"], 2, [main]), commit("a", [], 1)], { head: "b" });
     const forced = repoLog([commit("y", ["a"], 4, [originMain]), commit("b", ["a"], 2, [main]), commit("a", [], 1)], { head: "b" });

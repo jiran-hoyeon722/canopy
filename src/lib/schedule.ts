@@ -69,7 +69,8 @@ export function createStagger(max: number, gap: number, burstMs: number) {
   let burstStart = -Infinity;
   let used = 0;
   return (now = Date.now()): number | null => {
-    if (now - burstStart > burstMs) {
+    // A clock set back is a new burst too, or no slot would come free until it caught up.
+    if (now - burstStart > burstMs || now < burstStart) {
       burstStart = now;
       used = 0;
     }

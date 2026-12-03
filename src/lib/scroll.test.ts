@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { anchoredScrollTop, clampMenu, revealScrollTop, rowRuns, rowTop, rowWindow } from "./scroll";
+import { anchorSlack, anchoredScrollTop, clampMenu, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack } from "./scroll";
 
 const layout = (shas: string[], openSha: string | null = null) => ({ shas, openSha, row: 26, detail: 220 });
 
@@ -72,5 +72,38 @@ describe("rowRuns", () => {
   it("merges pinned rows into the window and keeps far ones as single runs", () => {
     expect(rowRuns(200, [10, 30], [0, 31, 20, 150])).toEqual([[0, 0], [10, 31], [150, 150]]);
     expect(rowRuns(200, [10, 30], [9, -1, 500])).toEqual([[9, 30]]);
+  });
+});
+
+describe("anchorSlack / trimSlack", () => {
+  it("adds just enough room for an anchored scrollTop the body could not reach", () => {
+    expect(anchorSlack(78, 540, 540, 0)).toBe(78);
+    expect(anchorSlack(78, 600, 540, 0)).toBe(18);
+    // Content shorter than the body: the empty space below counts against the room too.
+    expect(anchorSlack(78, 488, 540, 0)).toBe(130);
+    expect(anchorSlack(26, 600, 540, 10)).toBe(10);
+  });
+
+  it("lets go of the slack as it scrolls out of view, never more than is off screen", () => {
+    expect(trimSlack(78, 540, 540, 78)).toBe(78);
+    expect(trimSlack(30, 540, 540, 78)).toBe(30);
+    expect(trimSlack(0, 540, 540, 78)).toBe(0);
+  });
+});
+
+describe("rowAnchoredScrollTop", () => {
+  it("keeps the open row in place when commits land both above and below the top row", () => {
+    // A rewrite: two new commits sort above the old top, one between it and the open row.
+    const prev = layout(["c", "b", "a"], "b");
+    const next = layout(["y", "x", "c", "w", "b", "a"], "b");
+    expect(rowAnchoredScrollTop(prev, next, 0, 540, "b")).toBe(rowTop(next, 4) - rowTop(prev, 1));
+    expect(anchoredScrollTop(prev, next, 0)).toBe(2 * 26);
+  });
+
+  it("gives way to the top-row anchor when the open row is off screen or gone", () => {
+    const prev = layout(["c", "b", "a"], "a");
+    const next = layout(["d", "c", "b", "a"], "a");
+    expect(rowAnchoredScrollTop(prev, next, 0, 40, "a")).toBeNull();
+    expect(rowAnchoredScrollTop(prev, layout(["d", "c", "b"]), 0, 540, "a")).toBeNull();
   });
 });

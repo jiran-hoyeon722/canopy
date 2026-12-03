@@ -1147,3 +1147,91 @@ describe("RepoTile row window", () => {
     expect(screen.queryByRole("option", { name: /새 5번/ })).toBeNull();
   });
 });
+
+describe("RepoTile live updates with an open detail", () => {
+  const withNew = repoLog([commit("ddddddd1", ["ccccccc1"], 400, [main], "추가된 커밋"), ...base.commits.map((c) => ({ ...c, refs: [] }))]);
+
+  // The flash stagger is shared by every tile in the module: give each test its own burst, an hour apart from any other,
+  // so neither these tests nor the ones around them depend on which ran first.
+  let hour = 0;
+  let now: { mockRestore: () => void } | undefined;
+  beforeEach(() => {
+    now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + ++hour * 3_600_000);
+  });
+  afterEach(() => now?.mockRestore());
+
+  // jsdom has no layout: give the body a fixed viewport whose content is only as tall as its bottom padding allows,
+  // and clamp scrollTop the way a browser does, so a short tile with no scroll room can be modelled.
+  const shortBody = (el: HTMLDivElement, content: number, view = content) => {
+    let top = 0;
+    const height = () => content + (parseFloat(el.style.paddingBottom) || 0);
+    const max = () => Math.max(0, height() - view);
+    const rows = el.querySelector(".rows") as HTMLElement;
+    Object.defineProperty(rows, "offsetHeight", { configurable: true, get: () => content - 8 });
+    Object.defineProperty(el, "clientHeight", { configurable: true, get: () => view });
+    Object.defineProperty(el, "scrollHeight", { configurable: true, get: height });
+    Object.defineProperty(el, "scrollTop", { configurable: true, get: () => Math.min(top, max()), set: (v: number) => (top = Math.max(0, Math.min(v, max()))) });
+  };
+
+  it("keeps an open detail anchored in a tile that cannot scroll by adding room below", () => {
+    const { view, rerender } = setup();
+    const el = body(view.container);
+    shortBody(el, 300);
+    fireEvent.click(row("두 번째 커밋"));
+    rerender(state(withNew));
+    expect(el.scrollTop).toBe(26);
+    expect(el.style.paddingBottom).toBe("34px");
+    expect(screen.getByRole("button", { name: "↑ 새 커밋 1" })).toBeTruthy();
+  });
+
+  it("drops the pill and the extra room when the detail closes and the new rows are back on screen", () => {
+    const { view, rerender } = setup();
+    const el = body(view.container);
+    shortBody(el, 300);
+    row("두 번째 커밋").focus();
+    fireEvent.keyDown(row("두 번째 커밋"), { key: "Enter" });
+    rerender(state(withNew));
+    expect(screen.getByRole("button", { name: "↑ 새 커밋 1" })).toBeTruthy();
+    fireEvent.keyDown(row("두 번째 커밋"), { key: "Escape" });
+    expect(el.style.paddingBottom).toBe("");
+    expect(el.scrollTop).toBe(0);
+    expect(screen.queryByRole("button", { name: /↑ 새 커밋/ })).toBeNull();
+  });
+
+  it("shows no pill when an update lands while a detail is open but the new rows stay in view", () => {
+    const { view, rerender } = setup();
+    const el = body(view.container);
+    let top = 0;
+    // A webview that ignores the anchored scrollTop: the new row is inserted on screen.
+    Object.defineProperty(el, "scrollTop", { configurable: true, get: () => top, set: () => (top = 0) });
+    fireEvent.click(row("두 번째 커밋"));
+    rerender(state(withNew));
+    expect(el.scrollTop).toBe(0);
+    expect(screen.queryByRole("button", { name: /↑ 새 커밋/ })).toBeNull();
+    expect(row("추가된 커밋").className).toContain("row-new");
+  });
+
+  it("renders the pill outside the scrolling rows so it never covers one", () => {
+    const { view, rerender } = setup();
+    body(view.container).scrollTop = 52;
+    rerender(state(withNew));
+    const pill = screen.getByRole("button", { name: "↑ 새 커밋 1" });
+    expect(body(view.container).contains(pill)).toBe(false);
+  });
+
+  it("counts only the new rows that landed above the viewport; the others flash in place", () => {
+    const { view, rerender } = setup();
+    const el = body(view.container);
+    el.scrollTop = 52;
+    const mixed = repoLog([
+      commit("ddddddd1", ["ccccccc1"], 400, [main], "추가된 커밋"),
+      ...base.commits.map((c) => ({ ...c, refs: [] })),
+      commit("eeeeeee1", [], 50, [], "아래에 들어온 커밋"),
+    ]);
+    rerender(state(mixed));
+    expect(el.scrollTop).toBe(78);
+    expect(screen.getByRole("button", { name: "↑ 새 커밋 1" })).toBeTruthy();
+    expect(row("아래에 들어온 커밋").className).toContain("row-new");
+    expect(row("추가된 커밋").className).not.toContain("row-new");
+  });
+});

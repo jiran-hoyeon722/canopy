@@ -72,6 +72,13 @@ describe("createStagger", () => {
     expect([claim(0), claim(10), claim(20), claim(30)]).toEqual([0, 80, 160, null]);
     expect(claim(2_000)).toBe(0);
   });
+
+  it("starts a new burst when the clock goes back", () => {
+    const claim = createStagger(3, 80, 1_000);
+    [5_000, 5_000, 5_000].forEach((t) => claim(t));
+    expect(claim(5_010)).toBeNull();
+    expect(claim(1_000)).toBe(0);
+  });
 });
 
 describe("firstRoundStart", () => {
