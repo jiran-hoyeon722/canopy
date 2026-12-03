@@ -9,6 +9,8 @@ export const openTerminal = (cwd: string | null, cols: number, rows: number, onE
 };
 export const writeTerminal = (id: string, data: string) => invoke<void>("terminal_write", { id, data });
 export const resizeTerminal = (id: string, cols: number, rows: number) => invoke<void>("terminal_resize", { id, cols, rows });
+// Tells the backend the webview has drawn `count` more output messages, so it may send that many again.
+export const ackTerminal = (id: string, count: number) => invoke<void>("terminal_ack", { id, count });
 export const closeTerminal = (id: string) => invoke<void>("terminal_close", { id });
 
 export interface TermTab {

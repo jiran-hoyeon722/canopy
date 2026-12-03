@@ -21,7 +21,7 @@ import { findTrunk, nameCommits } from "./lib/graph";
 import { isTypingTarget } from "./lib/nav";
 import { normalizeLabels, repoSearchText, repoTitle, withLabel, type RepoLabel, type RepoLabels } from "./lib/alias";
 import { DEFAULT_THEME, laneVars, normalizeLaneTheme, themeColors, type LaneTheme } from "./lib/theme";
-import { addTab, EMPTY_TERMS, folderTitle, inTerminal, isTerminalToggle, normalizeHeight, removeTab, TERM_DEFAULT_H, togglePanel, type TermState } from "./lib/terminal";
+import { addTab, clampHeight, EMPTY_TERMS, folderTitle, inTerminal, isTerminalToggle, normalizeHeight, removeTab, TERM_DEFAULT_H, togglePanel, type TermState } from "./lib/terminal";
 import { isEmptyQuery, matchRepo, matchTargets, parseQuery, stepIndex, type ParsedQuery, type RepoMatch } from "./lib/search";
 import "./styles.css";
 
@@ -101,6 +101,14 @@ export default function App() {
   const [labels, setLabels] = useStored<RepoLabels>("rgb.labels", {}, normalizeLabels);
   const [terms, setTerms] = useState<TermState>(EMPTY_TERMS);
   const [termHeight, setTermHeight] = useStored<number>("rgb.termHeight", TERM_DEFAULT_H, normalizeHeight);
+  const [viewportH, setViewportH] = useState(() => window.innerHeight);
+  useEffect(() => {
+    const onResize = () => setViewportH(window.innerHeight);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  // A height saved in a taller window must not push the panel's tab bar and drag handle off screen.
+  const termH = clampHeight(termHeight, viewportH);
   const [laneTheme, setLaneTheme] = useStored<LaneTheme>("rgb.laneTheme", DEFAULT_THEME, normalizeLaneTheme);
   // Layout effect so a saved theme is in place before the first paint.
   useLayoutEffect(() => {
@@ -528,7 +536,7 @@ export default function App() {
   };
 
   return (
-    <div className={`app${terms.shown ? " term-open" : ""}`} style={{ ["--term-h" as string]: `${termHeight}px` }}>
+    <div className={`app${terms.shown ? " term-open" : ""}`} style={{ ["--term-h" as string]: `${termH}px` }}>
       <aside className="sidebar">
         <div className="brand">
           <img src="/canopy-mark.svg" width="26" height="26" alt="" />
@@ -707,7 +715,7 @@ export default function App() {
 
       {terms.tabs.length > 0 && (
         <Suspense fallback={null}>
-          <TerminalPanel state={terms} height={termHeight} onHeight={setTermHeight}
+          <TerminalPanel state={terms} height={termH} onHeight={setTermHeight}
             onSelect={(key) => setTerms((s) => ({ ...s, active: key }))}
             onClose={(key) => setTerms((s) => removeTab(s, key))}
             onNew={() => openTerminalAt(terms.lastCwd)}

@@ -81,6 +81,11 @@ fn terminal_resize(id: String, cols: u16, rows: u16, window: tauri::Window, app:
 }
 
 #[tauri::command]
+fn terminal_ack(id: String, count: usize, window: tauri::Window, app: AppHandle) -> Result<(), String> {
+    app.state::<Terminals>().ack(&id, window.label(), count)
+}
+
+#[tauri::command]
 async fn terminal_close(id: String, window: tauri::Window, app: AppHandle) -> Result<(), String> {
     let owner = window.label().to_string();
     blocking(move || app.state::<Terminals>().close(&id, &owner)).await
@@ -115,7 +120,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             scan_repos, repo_log, commit_diff, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in,
-            terminal_open, terminal_write, terminal_resize, terminal_close
+            terminal_open, terminal_write, terminal_resize, terminal_ack, terminal_close
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

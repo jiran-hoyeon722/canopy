@@ -68,4 +68,18 @@ describe("in-app terminal and global shortcuts", () => {
     expect(labels.some((l) => l?.includes("터미널 열기"))).toBe(true);
     expect(labels.some((l) => l?.includes("터미널 패널 토글"))).toBe(true);
   });
+
+  it("a saved height taller than the window is clamped so the tab bar stays on screen", async () => {
+    localStorage.setItem("rgb.termHeight", "700");
+    Object.defineProperty(window, "innerHeight", { value: 900, configurable: true });
+    render(<App />);
+    await act(async () => {});
+    toggle();
+    const panel = await screen.findByRole("region", { name: "터미널" });
+    expect(panel.style.height).toBe("700px");
+    Object.defineProperty(window, "innerHeight", { value: 600, configurable: true });
+    act(() => { window.dispatchEvent(new Event("resize")); });
+    expect(panel.style.height).toBe("440px");
+    expect(document.querySelector<HTMLElement>(".app")!.style.getPropertyValue("--term-h")).toBe("440px");
+  });
 });

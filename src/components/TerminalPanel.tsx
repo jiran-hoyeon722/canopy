@@ -6,7 +6,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import "@xterm/xterm/css/xterm.css";
 import { Icon } from "./Icon";
 import {
-  clampHeight, closeTerminal, isTerminalToggle, openTerminal, resizeTerminal, writeTerminal, TERMINAL_ATTR, TERM_MIN_H, XTERM_THEME,
+  ackTerminal, clampHeight, closeTerminal, isTerminalToggle, openTerminal, resizeTerminal, writeTerminal, TERMINAL_ATTR, TERM_MIN_H, XTERM_THEME,
   type TermState, type TermTab,
 } from "../lib/terminal";
 
@@ -58,6 +58,22 @@ function TerminalView({ tab, visible, onDismiss }: ViewProps) {
     let id: string | null = null;
     let disposed = false;
     let exited = false;
+    let unacked = 0;
+    let ackQueued = false;
+    const flushAcks = () => {
+      ackQueued = false;
+      if (!id || disposed || !unacked) return;
+      ackTerminal(id, unacked).catch(() => {});
+      unacked = 0;
+    };
+    // Acked only once xterm has parsed the chunk, so a flood of output waits for the renderer instead of piling up.
+    const drawn = () => {
+      unacked++;
+      if (!ackQueued) {
+        ackQueued = true;
+        queueMicrotask(flushAcks);
+      }
+    };
 
     term.attachCustomKeyEventHandler((e) => {
       // Let the toggle reach the app; xterm would otherwise send it to the shell as NUL.
@@ -80,9 +96,10 @@ function TerminalView({ tab, visible, onDismiss }: ViewProps) {
       if (id) resizeTerminal(id, cols, rows).catch(() => {});
     });
 
-    openTerminal(tab.cwd, term.cols, term.rows, (ev) => {
+    const opened = { cols: term.cols, rows: term.rows };
+    openTerminal(tab.cwd, opened.cols, opened.rows, (ev) => {
       if (disposed) return;
-      if (ev.kind === "data") term.write(ev.data);
+      if (ev.kind === "data") term.write(ev.data, drawn);
       else {
         exited = true;
         const code = ev.code ? ` (코드 ${ev.code})` : "";
@@ -91,8 +108,14 @@ function TerminalView({ tab, visible, onDismiss }: ViewProps) {
     }).then(
       (sid) => {
         // StrictMode or a fast close can unmount before the session id arrives.
-        if (disposed) closeTerminal(sid).catch(() => {});
-        else id = sid;
+        if (disposed) {
+          closeTerminal(sid).catch(() => {});
+          return;
+        }
+        id = sid;
+        flushAcks();
+        // A fit that ran while the session was opening never reached the pty.
+        if (term.cols !== opened.cols || term.rows !== opened.rows) resizeTerminal(sid, term.cols, term.rows).catch(() => {});
       },
       (err) => {
         if (!disposed) term.write(`\x1b[31m터미널을 열지 못했습니다: ${String(err)}\x1b[0m\r\n`);
@@ -169,6 +192,11 @@ export function TerminalPanel({ state, height, onHeight, onSelect, onClose, onNe
   };
 
   const tabKey = (e: ReactKeyboardEvent, i: number) => {
+    if (e.key === "Delete") {
+      e.preventDefault();
+      onClose(tabs[i].key);
+      return;
+    }
     const dir = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
     if (!dir || !tabs.length) return;
     e.preventDefault();
@@ -185,15 +213,16 @@ export function TerminalPanel({ state, height, onHeight, onSelect, onClose, onNe
       <div className="term-bar">
         <div ref={tablist} role="tablist" aria-label="터미널 탭" className="term-tabs">
           {tabs.map((t, i) => (
-            <div key={t.key} className={`term-tab${t.key === active ? " on" : ""}`}>
+            // A tablist may only own tabs: the X is mouse-only and keyboard users close the focused tab with Delete.
+            <div key={t.key} role="presentation" className={`term-tab${t.key === active ? " on" : ""}`}>
               <button role="tab" id={`term-tab-${t.key}`} data-tab={t.key} aria-selected={t.key === active} aria-controls={`term-panel-${t.key}`}
-                tabIndex={t.key === active ? 0 : -1} className="term-tab-label trunc" title={t.cwd ?? "홈 폴더"}
+                aria-keyshortcuts="Delete" tabIndex={t.key === active ? 0 : -1} className="term-tab-label trunc" title={`${t.cwd ?? "홈 폴더"} · Delete로 닫기`}
                 onClick={() => onSelect(t.key)} onKeyDown={(e) => tabKey(e, i)}>
                 {t.title}
               </button>
-              <button className="icon-btn sm" aria-label={`${t.title} 터미널 닫기`} title="닫기 (셸 종료)" onClick={() => onClose(t.key)}>
+              <span className="icon-btn sm term-tab-close" aria-hidden="true" title="닫기 (셸 종료)" data-close={t.key} onClick={() => onClose(t.key)}>
                 <Icon name="close" size={12} />
-              </button>
+              </span>
             </div>
           ))}
         </div>

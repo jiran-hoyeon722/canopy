@@ -82,10 +82,44 @@ describe("TerminalPanel", () => {
   it("closing a tab kills its session only", async () => {
     render(<Harness initial={twoTabs()} />);
     await act(async () => {});
-    fireEvent.click(screen.getByRole("button", { name: "web 터미널 닫기" }));
+    fireEvent.click(document.querySelector(`[data-close="${screen.getAllByRole("tab")[0].dataset.tab}"]`)!);
     expect(calls("terminal_close")).toEqual([{ id: "t1" }]);
     expect(FakeTerm.all[0].disposed).toBe(true);
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["api"]);
+  });
+
+  it("the tablist owns only tabs, and Delete on a tab closes it", async () => {
+    render(<Harness initial={twoTabs()} />);
+    await act(async () => {});
+    const list = screen.getByRole("tablist");
+    const exposed = [...list.querySelectorAll("button, [role]")].filter((el) => !el.closest("[aria-hidden='true']") && el.getAttribute("role") !== "presentation");
+    expect(exposed.map((el) => el.getAttribute("role"))).toEqual(["tab", "tab"]);
+    const api = screen.getAllByRole("tab")[1];
+    expect(api.getAttribute("aria-keyshortcuts")).toBe("Delete");
+    fireEvent.keyDown(api, { key: "Delete" });
+    expect(calls("terminal_close")).toEqual([{ id: "t2" }]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["web"]);
+  });
+
+  it("acks drawn output so the backend may keep sending", async () => {
+    render(<Harness initial={addTab(EMPTY_TERMS, "/w/web", "web")} />);
+    emit(0, { kind: "data", data: "early" });
+    await act(async () => {});
+    expect(calls("terminal_ack")).toEqual([{ id: "t1", count: 1 }]);
+    emit(0, { kind: "data", data: "a" });
+    emit(0, { kind: "data", data: "b" });
+    await act(async () => {});
+    expect(calls("terminal_ack")).toEqual([{ id: "t1", count: 1 }, { id: "t1", count: 2 }]);
+  });
+
+  it("a resize while the session is still opening reaches the pty once it is open", async () => {
+    let resolve: (id: string) => void = () => {};
+    ipc.invoke.mockImplementation((cmd: string) => (cmd === "terminal_open" ? new Promise((r) => (resolve = r)) : Promise.resolve()));
+    render(<Harness initial={addTab(EMPTY_TERMS, "/w/web", "web")} />);
+    act(() => FakeTerm.all[0].resize(132, 40));
+    expect(calls("terminal_resize")).toEqual([]);
+    await act(async () => resolve("t9"));
+    expect(calls("terminal_resize")).toEqual([{ id: "t9", cols: 132, rows: 40 }]);
   });
 
   it("hiding the panel keeps the sessions alive", async () => {
@@ -121,7 +155,7 @@ describe("TerminalPanel", () => {
     let resolve: (id: string) => void = () => {};
     ipc.invoke.mockImplementation((cmd: string) => (cmd === "terminal_open" ? new Promise((r) => (resolve = r)) : Promise.resolve()));
     render(<Harness initial={addTab(EMPTY_TERMS, "/w/web", "web")} />);
-    fireEvent.click(screen.getByRole("button", { name: "web 터미널 닫기" }));
+    fireEvent.keyDown(screen.getByRole("tab"), { key: "Delete" });
     await act(async () => resolve("late"));
     expect(calls("terminal_close")).toEqual([{ id: "late" }]);
   });

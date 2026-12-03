@@ -27,14 +27,22 @@ export class FakeTerm {
     this.data.push(cb);
     return { dispose() {} };
   }
-  onResize() {
+  private resized: ((s: { cols: number; rows: number }) => void)[] = [];
+  onResize(cb: (s: { cols: number; rows: number }) => void) {
+    this.resized.push(cb);
     return { dispose() {} };
+  }
+  resize(cols: number, rows: number) {
+    this.cols = cols;
+    this.rows = rows;
+    this.resized.forEach((cb) => cb({ cols, rows }));
   }
   type(d: string) {
     this.data.forEach((cb) => cb(d));
   }
-  write(d: string) {
+  write(d: string, cb?: () => void) {
     this.written.push(d);
+    cb?.();
   }
   focus() {
     this.textarea?.focus();
