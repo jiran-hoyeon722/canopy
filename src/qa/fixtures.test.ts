@@ -1,0 +1,116 @@
+import { describe, expect, it } from "vitest";
+import { layoutGraph } from "../lib/graph";
+import { EDGE_NAMES, fromSnapshot, generateRepos, isBigIndex } from "./fixtures";
+import { buildLog, checkout, fetchUpdate, moveBranch, newCommit, rewriteHistory } from "./model";
+
+const NOW = Date.UTC(2026, 11, 1);
+const gen = (count = 62) => generateRepos({ count, now: NOW });
+const named = (name: string) => gen().find((r) => r.info.name === name)!;
+
+describe("generateRepos", () => {
+  it("is deterministic and defaults to 62 repos with unique paths", () => {
+    const a = gen();
+    const b = gen();
+    expect(a).toHaveLength(62);
+    expect(new Set(a.map((r) => r.info.path)).size).toBe(62);
+    expect(a.map((r) => JSON.stringify(buildLogSafe(r)))).toEqual(b.map((r) => JSON.stringify(buildLogSafe(r))));
+    expect(generateRepos({ count: 5, now: NOW }).map((r) => r.info.path)).toEqual(a.slice(0, 5).map((r) => r.info.path));
+  });
+
+  it("covers the edge cases: empty, detached HEAD, a repo that errors", () => {
+    const empty = buildLog(named(EDGE_NAMES.empty));
+    expect(empty.commits).toEqual([]);
+    expect(empty.head).toBeNull();
+    const detached = buildLog(named(EDGE_NAMES.detached));
+    expect(detached.branch).toBeNull();
+    expect(detached.commits.some((c) => c.sha === detached.head)).toBe(true);
+    expect(() => buildLog(named(EDGE_NAMES.broken))).toThrow();
+  });
+
+  it("makes a few big repos with 200 commits and at least 6 lanes", () => {
+    const big = gen().filter((_, i) => isBigIndex(i));
+    expect(big.length).toBeGreaterThanOrEqual(3);
+    for (const repo of big) {
+      const log = buildLog(repo);
+      expect(log.commits).toHaveLength(200);
+      expect(layoutGraph(log.commits).laneCount).toBeGreaterThanOrEqual(6);
+    }
+  });
+
+  it("has merges, tags, remote refs, dirty trees, Korean and long subjects, long branch names", () => {
+    const logs = gen().filter((r) => !r.error).map((r) => buildLog(r));
+    const commits = logs.flatMap((l) => l.commits);
+    const refs = commits.flatMap((c) => c.refs);
+    expect(commits.some((c) => c.parents.length > 1)).toBe(true);
+    expect(refs.some((r) => r.kind === "tag")).toBe(true);
+    expect(refs.some((r) => r.kind === "remote")).toBe(true);
+    expect(logs.some((l) => l.uncommitted > 0)).toBe(true);
+    expect(logs.some((l) => (l.ahead ?? 0) > 0) && logs.some((l) => (l.behind ?? 0) > 0)).toBe(true);
+    expect(commits.some((c) => /[가-힣]/.test(c.subject))).toBe(true);
+    expect(commits.some((c) => c.subject.length > 80)).toBe(true);
+    expect(refs.some((r) => r.name.length > 40)).toBe(true);
+  });
+
+  it("orders every log newest first with parents after their children", () => {
+    for (const repo of gen().filter((r) => !r.error)) {
+      const { commits } = buildLog(repo, 5000);
+      const row = new Map(commits.map((c, i) => [c.sha, i]));
+      for (const c of commits) for (const p of c.parents) expect(row.get(p)!).toBeGreaterThan(row.get(c.sha)!);
+    }
+  });
+});
+
+describe("QA mutations", () => {
+  const plain = () => gen().find((r) => !r.error && r.branch && r.refs.filter((x) => x.kind === "local").length > 1)!;
+
+  it("newCommit moves HEAD's branch and changes the fingerprint", () => {
+    const repo = plain();
+    const before = buildLog(repo);
+    const sha = newCommit(repo, NOW + 1000);
+    const after = buildLog(repo);
+    expect(after.commits[0].sha).toBe(sha);
+    expect(after.commits[0].parents).toEqual([before.head]);
+    expect(after.commits[0].refs).toContainEqual({ name: repo.branch, kind: "local", isHead: true });
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+  });
+
+  it("checkout, moveBranch, rewriteHistory and fetchUpdate each change the graph", () => {
+    const repo = plain();
+    let fp = buildLog(repo).fingerprint;
+    const changed = () => {
+      const next = buildLog(repo).fingerprint;
+      const moved = next !== fp;
+      fp = next;
+      return moved;
+    };
+    checkout(repo);
+    expect(changed()).toBe(true);
+    moveBranch(repo);
+    expect(changed()).toBe(true);
+    const old = repo.head;
+    rewriteHistory(repo, 2);
+    expect(changed()).toBe(true);
+    expect(repo.head).not.toBe(old);
+    fetchUpdate(repo, NOW + 1000, 2);
+    expect(changed()).toBe(true);
+  });
+});
+
+describe("fromSnapshot", () => {
+  it("round-trips a snapshot log", () => {
+    const src = gen()[10];
+    const log = buildLog(src);
+    const [repo] = fromSnapshot({ version: 1, root: "/r", createdAt: "", repos: [{ path: "/r/x", name: "x", log }, { path: "/r/y", name: "y", log: null, error: "boom" }] });
+    const again = buildLog(repo);
+    expect(again.commits).toEqual(log.commits);
+    expect([again.head, again.branch, again.uncommitted]).toEqual([log.head, log.branch, log.uncommitted]);
+  });
+});
+
+function buildLogSafe(r: Parameters<typeof buildLog>[0]) {
+  try {
+    return buildLog(r);
+  } catch (e) {
+    return String(e);
+  }
+}

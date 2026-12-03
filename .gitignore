@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# QA mode fixtures (snapshots of local repos)
+.qa/

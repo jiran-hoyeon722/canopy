@@ -91,3 +91,38 @@ pnpm exec tsc --noEmit
 pnpm test
 cd src-tauri && cargo test
 ```
+
+## QA 모드 (개발용)
+
+Rust 백엔드 없이 일반 브라우저에서 UI를 띄워 보는 모드입니다. Tauri IPC를 `@tauri-apps/api/mocks`로 가짜 응답으로 바꾸며, 이 코드(`src/qa/`)는 `pnpm build` 결과물에 들어가지 않습니다.
+
+```sh
+pnpm dev:mock          # http://localhost:1430
+```
+
+| URL 파라미터 | 뜻 |
+|------|------|
+| `?fixture=synthetic` | 합성 레포 (기본 62개: 큰 레포·병합·태그·원격 브랜치·작업 중 변경, 빈 레포·분리된 HEAD·오류 레포 포함) |
+| `?fixture=real` | `.qa/fixtures.json` 스냅샷. 파일이 있으면 파라미터 없이도 이쪽을 씁니다 |
+| `?repos=N` | 레포 개수 |
+| `?empty=1` | 스캔 폴더 없이 시작 (빈 화면 확인용) |
+
+실제 레포 스냅샷은 읽기 전용 git 명령(status, log)만으로 만들며 `.qa/`는 git에 올라가지 않습니다.
+
+```sh
+pnpm qa:snapshot ~/Workspaces [--limit 200] [--depth 2]
+```
+
+브라우저 콘솔의 `window.__qa`로 실시간 이벤트를 흉내 냅니다. 레포는 `__qa.repos()`의 index(이름순) 또는 경로·이름으로 지정합니다.
+
+| 함수 | 동작 |
+|------|------|
+| `newCommit(repo, subject?)` | HEAD에 커밋을 하나 추가 |
+| `moveBranch(repo, branch?, sha?)` | 로컬 브랜치를 다른 커밋으로 옮김 |
+| `checkout(repo, branch?)` | 브랜치 전환 (생략하면 다음 로컬 브랜치) |
+| `rewriteHistory(repo, count?)` | 최근 커밋을 새 해시로 다시 씀 (amend/rebase) |
+| `fetchUpdate(repo, count?)` | 원격 브랜치에 커밋이 들어온 것처럼 만듦 |
+| `fetchError(repo, message?)` | 이후 fetch가 실패함. `null`을 넘기면 해제 |
+| `unwatched(repos \| "all")` | 감시 실패 레포를 지정하고 새로고침. `[]`로 해제 |
+
+목(mock)이 없는 명령을 앱이 부르면 콘솔에 `[qa]` 오류가 찍힙니다.

@@ -1,0 +1,135 @@
+import type { Channel } from "@tauri-apps/api/core";
+import type { TermEvent } from "../lib/terminal";
+import { buildLog, diffFor, fingerprint, QA_IDENTITY, type MockRepo } from "./model";
+
+export interface World {
+  kind: "synthetic" | "real";
+  root: string;
+  repos: MockRepo[];
+  unwatched: string[];
+}
+
+type Args = Record<string, unknown>;
+type Handler = (args: Args) => unknown;
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const jitter = (min: number, max: number) => wait(min + Math.random() * (max - min));
+
+export const sortedRepos = (world: World) => [...world.repos].sort((a, b) => a.info.name.toLowerCase().localeCompare(b.info.name.toLowerCase()));
+
+function repoAt(world: World, path: unknown) {
+  const repo = world.repos.find((r) => r.info.path === path);
+  if (!repo) throw `git 레포가 아닙니다: ${String(path)}`;
+  return repo;
+}
+
+interface Session {
+  channel: Channel<TermEvent>;
+  cwd: string | null;
+  line: string;
+}
+
+function fakeShell() {
+  const sessions = new Map<string, Session>();
+  let seq = 0;
+  const send = (s: Session, data: string) => s.channel.onmessage({ kind: "data", data });
+  const prompt = (s: Session) => `\x1b[32mqa\x1b[0m ${s.cwd ? s.cwd.split("/").pop() : "~"} % `;
+  const run = (s: Session, id: string) => {
+    const cmd = s.line.trim();
+    s.line = "";
+    if (cmd === "exit") {
+      send(s, "\r\n");
+      s.channel.onmessage({ kind: "exit", code: 0 });
+      sessions.delete(id);
+      return;
+    }
+    const out = !cmd ? "" : cmd === "pwd" ? (s.cwd ?? "/Users/qa") : cmd === "clear" ? "\x1b[2J\x1b[H" : `qa-shell: ${cmd}`;
+    send(s, `\r\n${out}${out && !out.startsWith("\x1b") ? "\r\n" : ""}${prompt(s)}`);
+  };
+  const get = (id: unknown) => {
+    const s = sessions.get(String(id));
+    if (!s) throw `터미널을 찾지 못했습니다: ${String(id)}`;
+    return s;
+  };
+  return {
+    terminal_open: ({ cwd, onEvent }: Args) => {
+      const id = `qa-term-${++seq}`;
+      const s: Session = { channel: onEvent as Channel<TermEvent>, cwd: (cwd as string | null) ?? null, line: "" };
+      sessions.set(id, s);
+      setTimeout(() => send(s, `QA 모드 가짜 셸입니다. 입력한 줄을 그대로 돌려줍니다 (pwd, clear, exit).\r\n${prompt(s)}`), 30);
+      return id;
+    },
+    terminal_write: ({ id, data }: Args) => {
+      const s = get(id);
+      const text = String(data);
+      if (text.startsWith("\x1b")) return;
+      for (const ch of text) {
+        if (ch === "\r" || ch === "\n") run(s, String(id));
+        else if (ch === "\x7f") {
+          if (s.line) {
+            s.line = s.line.slice(0, -1);
+            send(s, "\b \b");
+          }
+        } else if (ch === "\x03") {
+          s.line = "";
+          send(s, `^C\r\n${prompt(s)}`);
+        } else if (ch >= " ") {
+          s.line += ch;
+          send(s, ch);
+        }
+      }
+    },
+    terminal_resize: ({ id }: Args) => void get(id),
+    terminal_ack: () => undefined,
+    terminal_close: ({ id }: Args) => void sessions.delete(String(id)),
+  };
+}
+
+export function createHandlers(world: World): Record<string, Handler> {
+  return {
+    scan_repos: async ({ root }) => {
+      await jitter(50, 200);
+      if (root !== world.root) throw `폴더가 없습니다: ${String(root)}`;
+      return sortedRepos(world).map((r) => r.info);
+    },
+    repo_log: async ({ path, limit, filter }) => {
+      await jitter(20, 150);
+      return buildLog(repoAt(world, path), (limit as number | null) ?? 200, filter as string | null);
+    },
+    commit_diff: async ({ path, sha, compareTo }) => {
+      await jitter(30, 120);
+      return diffFor(repoAt(world, path), String(sha), compareTo as string | null);
+    },
+    fetch_repo: async ({ path }) => {
+      const repo = repoAt(world, path);
+      await jitter(300, 900);
+      if (repo.error) throw repo.error;
+      if (repo.fetchError) throw repo.fetchError;
+      return false;
+    },
+    repo_status: ({ path }) => fingerprint(repoAt(world, path)).uncommitted,
+    repo_fingerprint: ({ path }) => fingerprint(repoAt(world, path)),
+    git_identity: () => QA_IDENTITY,
+    watch_repos: ({ paths }) => (paths as string[]).filter((p) => world.unwatched.includes(p)),
+    open_in: ({ path, target }) => console.info(`[qa] open_in ${String(target)}: ${String(path)}`),
+    ...fakeShell(),
+    "plugin:dialog|open": () => world.root,
+    "plugin:app|version": () => "0.0.0-qa",
+    "plugin:opener|open_url": ({ url }) => console.info(`[qa] open_url: ${String(url)}`),
+    // Rejecting sends the app down its CSS zoom fallback, which is what a browser can show.
+    "plugin:webview|set_webview_zoom": () => Promise.reject("QA 모드: 웹뷰 줌 대신 CSS zoom을 씁니다"),
+  };
+}
+
+export function dispatch(handlers: Record<string, Handler>, cmd: string, args: unknown) {
+  const handler = handlers[cmd];
+  if (!handler) {
+    console.error(`[qa] 목(mock)이 없는 invoke 명령: ${cmd}`, args);
+    return Promise.reject(`QA 모드: 처리하지 않는 명령입니다: ${cmd}`);
+  }
+  try {
+    return Promise.resolve(handler((args ?? {}) as Args));
+  } catch (e) {
+    return Promise.reject(e);
+  }
+}
