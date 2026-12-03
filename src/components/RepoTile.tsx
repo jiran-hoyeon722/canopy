@@ -11,7 +11,7 @@ import { pillMoved, splitPills, toPills, type Pill } from "../lib/pills";
 import { rangeDiff } from "../lib/range";
 import { createStagger } from "../lib/schedule";
 import { anchoredScrollTop, clampMenu, revealScrollTop, type RowLayout } from "../lib/scroll";
-import { EMOJI_PRESETS, lastGrapheme, type RepoLabel } from "../lib/alias";
+import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { highlightRanges } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
 import { transitionName } from "../lib/transition";
@@ -839,10 +839,12 @@ function RepoTileImpl({
       onPointerDown={acknowledge} onKeyDownCapture={acknowledge}>
       <header className="tile-head">
         <div className="tile-line">
-          <h2 className="tile-name trunc grow" onDoubleClick={openLabel} title={onLabel ? "더블클릭해 별칭·이모지 편집" : undefined}>
-            {label?.emoji && <span className="tile-emoji">{label.emoji}</span>}
-            {label?.alias ?? repo.name}
-            {label?.alias && <span className="tile-real">{repo.name}</span>}
+          <h2 className="tile-name grow" onDoubleClick={openLabel}
+            onMouseDown={(e) => { if (onLabel && e.detail > 1) e.preventDefault(); }}
+            title={onLabel ? `${label?.alias ? `${label.alias} (${repo.name})` : repo.name} · 더블클릭해 별칭·이모지 편집` : undefined}>
+            {label?.emoji && <span className="tile-emoji" aria-hidden="true">{label.emoji}</span>}
+            <span className="trunc">{label?.alias ?? repo.name}</span>
+            {label?.alias && <span className="tile-real"><span className="sr"> (실제 이름: </span>{repo.name}<span className="sr">)</span></span>}
           </h2>
           {log?.slow && <span className="slow-dot" title="갱신 중" aria-label="갱신 중" />}
           {log?.error && data && (
@@ -910,7 +912,7 @@ function RepoTileImpl({
           <div className="label-fields">
             <label className="sr" htmlFor={`${noteId}-emoji`}>이모지</label>
             <input id={`${noteId}-emoji`} className="path-input label-emoji" value={labelDraft.emoji} placeholder="🙂" title="이모지 (⌃⌘Space로 입력기 열기)"
-              onChange={(e) => setLabelDraft({ ...labelDraft, emoji: lastGrapheme(e.target.value) })} />
+              onChange={(e) => setLabelDraft({ ...labelDraft, emoji: nextEmoji(labelDraft.emoji, e.target.value) })} />
             <label className="sr" htmlFor={`${noteId}-alias`}>별칭</label>
             <input id={`${noteId}-alias`} className="path-input" value={labelDraft.alias} placeholder={`별칭 (실제 이름: ${repo.name})`} maxLength={60} autoFocus
               onChange={(e) => setLabelDraft({ ...labelDraft, alias: e.target.value })} />

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lastGrapheme, normalizeLabels, repoSearchText, repoTitle, withLabel } from "./alias";
+import { lastGrapheme, nextEmoji, normalizeLabels, repoSearchText, repoTitle, withLabel } from "./alias";
 
 describe("normalizeLabels", () => {
   it("keeps valid entries, trims them and drops empty or broken ones", () => {
@@ -33,6 +33,16 @@ describe("lastGrapheme", () => {
     expect(lastGrapheme("👨‍👩‍👧")).toBe("👨‍👩‍👧");
     expect(lastGrapheme("🛠️")).toBe("🛠️");
     expect(lastGrapheme("  ")).toBe("");
+  });
+});
+
+describe("nextEmoji", () => {
+  it("keeps the newly inserted emoji wherever the caret was", () => {
+    expect(nextEmoji("🚀", "🚀🔥")).toBe("🔥");
+    expect(nextEmoji("🚀", "🔥🚀")).toBe("🔥");
+    expect(nextEmoji("", "🛠️")).toBe("🛠️");
+    expect(nextEmoji("🚀", "🚀")).toBe("🚀");
+    expect(nextEmoji("🚀", "")).toBe("");
   });
 });
 

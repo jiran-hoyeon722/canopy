@@ -651,8 +651,10 @@ describe("RepoTile alias and emoji", () => {
   it("shows the emoji and alias with the real name still visible", () => {
     render(<RepoTile {...props()} label={{ alias: "메인 웹", emoji: "🚀" }} />);
     const heading = screen.getByRole("heading", { level: 2 });
-    expect(heading.textContent).toBe("🚀메인 웹sample");
-    expect(heading.querySelector(".tile-real")?.textContent).toBe("sample");
+    expect(heading.textContent).toBe("🚀메인 웹 (실제 이름: sample)");
+    expect(heading.querySelector(".tile-emoji")?.getAttribute("aria-hidden")).toBe("true");
+    expect(heading.querySelector(".tile-real")?.textContent).toBe(" (실제 이름: sample)");
+    expect(heading.title).toContain("메인 웹 (sample)");
   });
 
   it("saves an alias and a preset emoji from the editor", () => {
@@ -675,12 +677,17 @@ describe("RepoTile alias and emoji", () => {
     const emoji = screen.getByLabelText("이모지") as HTMLInputElement;
     fireEvent.change(emoji, { target: { value: "🚀🐳" } });
     expect(emoji.value).toBe("🐳");
+    fireEvent.change(emoji, { target: { value: "🔥🐳" } });
+    expect(emoji.value).toBe("🔥");
   });
 
   it("opens on a double-click of the name, cancels with Escape and clears with 지우기", () => {
     const p = props();
     const { rerender } = render(<RepoTile {...p} label={{ alias: "웹" }} />);
-    fireEvent.doubleClick(screen.getByRole("heading", { level: 2 }));
+    const heading = screen.getByRole("heading", { level: 2 });
+    expect(fireEvent.mouseDown(heading, { detail: 1 })).toBe(true);
+    expect(fireEvent.mouseDown(heading, { detail: 2 })).toBe(false);
+    fireEvent.doubleClick(heading);
     const alias = screen.getByLabelText("별칭") as HTMLInputElement;
     expect(alias.value).toBe("웹");
     fireEvent.keyDown(alias, { key: "Escape" });

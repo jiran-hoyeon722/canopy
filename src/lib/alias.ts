@@ -18,6 +18,12 @@ const graphemes = (s: string): string[] => (Seg ? [...new Seg().segment(s)].map(
 // The emoji field keeps one character: whatever the macOS picker just inserted replaces the previous one.
 export const lastGrapheme = (s: string) => graphemes(s.trim()).pop() ?? "";
 
+// The picker inserts at the caret, so the new emoji may land before the old one: keep the one that is not the previous value.
+export function nextEmoji(prev: string, value: string) {
+  const gs = graphemes(value.trim());
+  return gs.filter((g) => g !== prev).pop() ?? gs.pop() ?? "";
+}
+
 function cleanLabel(v: unknown): RepoLabel | null {
   if (!v || typeof v !== "object") return null;
   const { alias, emoji } = v as Record<string, unknown>;
