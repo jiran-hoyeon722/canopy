@@ -246,7 +246,7 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes fade-out { to { opacity: 0; } }
 .drawer { animation: drawer-in var(--dur-slow) var(--ease-out); position: fixed; top: 0; right: 0; bottom: 0; z-index: 31; width: min(960px, 94vw); background: var(--panel); border-left: 1px solid var(--line-3); box-shadow: -24px 0 48px rgba(0, 0, 0, 0.45); display: flex; flex-direction: column; }
-.drawer.full { width: 100vw; border-left: 0; box-shadow: none; }
+.drawer.full { left: 0; width: auto; border-left: 0; box-shadow: none; }
 .drawer.closing { animation: drawer-out 200ms var(--ease-in) forwards; }
 @keyframes drawer-in { from { transform: translateX(100%); } }
 @keyframes drawer-out { to { transform: translateX(100%); } }
@@ -262,7 +262,7 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 .ln .mk { color: var(--dim); text-align: center; user-select: none; }
 .ln .code { white-space: pre; padding-right: 16px; }
 .diff.wrap .ln { grid-template-columns: 48px 48px 18px minmax(0, 1fr); }
-.diff.wrap .ln .code { white-space: pre-wrap; overflow-wrap: anywhere; padding-left: var(--hang, 0); text-indent: calc(-1 * var(--hang, 0)); }
+.diff.wrap .ln .code { white-space: pre-wrap; overflow-wrap: anywhere; padding-left: min(var(--hang, 0px), 50%); text-indent: calc(-1 * min(var(--hang, 0px), 50%)); }
 .ln.add { background: rgba(63, 185, 120, 0.14); }
 .ln.add .mk, .ln.add .code { color: var(--add); }
 .ln.del { background: rgba(248, 96, 88, 0.14); }
