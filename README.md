@@ -1,23 +1,44 @@
-# Repo Board
+<p align="center">
+  <img src="src-tauri/icons/128x128@2x.png" width="128" height="128" alt="Canopy 로고" />
+</p>
 
-로컬에 있는 여러 git 저장소의 커밋 그래프를 한 화면에 타일로 모아 보는 데스크톱 앱입니다 (Tauri 2 + React 19).
+<h1 align="center">Canopy</h1>
 
-- 저장소에 커밋·체크아웃·push가 일어나면 `.git` 변경을 감지해 바로 다시 그립니다.
-- 원격 변경은 툴바의 자동 fetch 주기(끄기 / 1분 / 5분 / 15분, 기본 5분)로 가져옵니다.
+<p align="center">로컬에 있는 여러 git 저장소의 커밋 그래프를 한 화면에서 실시간으로 내려다보는 macOS 앱</p>
+
+<p align="center">
+  <a href="https://github.com/jiran-hoyeon722/canopy/releases/latest"><b>⬇ 최신 버전 내려받기 (.dmg)</b></a>
+</p>
+
+레포 하나를 나무 한 그루로 보면, Canopy는 숲 전체를 위에서 내려다보는 시점입니다.
+
+## 주요 기능
+
+| 기능 | 설명 |
+|------|------|
+| 실시간 반영 | 커밋·체크아웃·브랜치 변경·push를 `.git` 감시로 바로 다시 그립니다 |
+| 자동 fetch | 원격 변경을 툴바에서 고른 주기(끄기 / 1분 / 5분 / 15분, 기본 5분)로 가져옵니다. `Fetch` 버튼으로 즉시 가져올 수도 있습니다 |
+| 사용자 배치 | 타일을 끌어다 놓아 순서를 바꾸고, 레포마다 크기(작게·보통·크게·넓게)를 정합니다 |
+| 별칭·이모지 | 레포마다 별칭과 이모지를 붙여 구분합니다. 검색과 ⌘K 팔레트에서도 찾힙니다 |
+| 색상 테마 | 그래프 색 조합을 추천 프리셋에서 고르거나 직접 바꿉니다 |
+| diff 보기 | 파일 diff를 전체 화면으로 열거나, 긴 줄을 줄바꿈해 가로 스크롤 없이 봅니다 |
+| 키보드 | `↑↓`/`jk`로 커밋 이동, `⌘K` 명령 팔레트, `?` 전체 단축키 |
 
 ## 설치
 
-### 1. 빌드된 앱 받기
+### 1. 빌드된 앱 받기 (권장)
 
-[GitHub Releases](https://github.com/jiran-hoyeon722/repo-graph-board/releases)에 올라온 `.dmg`를 받아 `Repo Board.app`을 응용 프로그램 폴더로 옮깁니다.
-
-서명되지 않은 빌드라서 처음 실행할 때 macOS가 막으면 아래 명령으로 격리 속성을 지운 뒤 다시 엽니다.
+1. [Releases 페이지](https://github.com/jiran-hoyeon722/canopy/releases/latest)에서 `Canopy_<버전>_universal.dmg`를 받습니다. Apple Silicon과 Intel Mac 모두에서 실행됩니다.
+2. `.dmg`를 열고 `Canopy.app`을 응용 프로그램 폴더로 끌어다 놓습니다.
+3. 애플 개발자 서명이 없는 빌드라서, 처음 열 때 macOS가 "손상되었습니다" 또는 "확인되지 않은 개발자"라며 막을 수 있습니다. 터미널에서 아래 명령을 한 번 실행한 뒤 다시 엽니다.
 
 ```sh
-xattr -dr com.apple.quarantine "/Applications/Repo Board.app"
+xattr -dr com.apple.quarantine /Applications/Canopy.app
 ```
 
-릴리스가 아직 없으면 아래처럼 직접 빌드합니다.
+4. 앱이 열리면 왼쪽 사이드바의 **폴더 추가**로 git 레포가 들어 있는 폴더를 고릅니다. 그 안의 레포를 모두 찾아 타일로 보여 줍니다.
+
+앱은 시스템의 `git` 명령으로 로그를 읽고 fetch합니다. 원격 인증(SSH 키, credential helper)은 터미널에서 `git fetch`가 되는 설정을 그대로 씁니다. `git`이 없다면 `xcode-select --install`로 설치합니다.
 
 ### 2. 소스에서 빌드하기
 
@@ -31,13 +52,11 @@ xattr -dr com.apple.quarantine "/Applications/Repo Board.app"
 | pnpm | `pnpm -v` | `corepack enable` 또는 `npm i -g pnpm` |
 | git | `git --version` | Xcode CLT에 포함 |
 
-앱은 시스템의 `git` 명령으로 로그를 읽고 fetch합니다. 원격 인증(SSH 키, credential helper)은 터미널에서 `git fetch`가 되는 설정을 그대로 씁니다.
-
 #### 의존성 설치
 
 ```sh
-git clone https://github.com/jiran-hoyeon722/repo-graph-board.git
-cd repo-graph-board
+git clone https://github.com/jiran-hoyeon722/canopy.git
+cd canopy
 pnpm install
 ```
 
@@ -50,17 +69,19 @@ pnpm tauri dev
 #### 설치 파일 만들기
 
 ```sh
+# 이 Mac의 CPU용
 pnpm tauri build
-```
 
-결과물은 아래 경로에 생깁니다.
+# Apple Silicon + Intel 공용 (rustup target add x86_64-apple-darwin 필요)
+pnpm tauri build --target universal-apple-darwin
+```
 
 | 결과물 | 경로 |
 |--------|------|
-| 앱 번들 | `src-tauri/target/release/bundle/macos/Repo Board.app` |
-| 디스크 이미지 | `src-tauri/target/release/bundle/dmg/Repo Board_0.1.0_<arch>.dmg` |
+| 앱 번들 | `src-tauri/target/release/bundle/macos/Canopy.app` |
+| 디스크 이미지 | `src-tauri/target/release/bundle/dmg/Canopy_<버전>_<arch>.dmg` |
 
-`.dmg`를 열어 앱을 응용 프로그램 폴더로 끌어다 놓으면 설치가 끝납니다.
+Universal 빌드는 `src-tauri/target/universal-apple-darwin/release/bundle/` 아래에 생깁니다.
 
 ## 테스트
 
@@ -69,7 +90,3 @@ pnpm exec tsc --noEmit
 pnpm test
 cd src-tauri && cargo test
 ```
-
-## 단축키
-
-앱 안에서 `?`를 누르면 전체 단축키 목록이 열립니다.
