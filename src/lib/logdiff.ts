@@ -34,10 +34,13 @@ function judgeable(prev: RepoLog, next: RepoLog, sha: string) {
   return old.time >= floor;
 }
 
+type Parents = Map<string, string[]>;
+
 // Presence in the log is not enough: the log spans every branch, remote and tag, so an amended pushed commit stays in it
 // through origin/<branch>. Only the parent walk from the new tip tells a fast-forward from a rewrite.
-function reaches(next: RepoLog, from: string, target: string) {
-  const parents = new Map(next.commits.map((c) => [c.sha, c.parents]));
+// A tip missing from the log (a path filter drops commits that don't touch the path) cannot be walked: null, not judged.
+function reaches(parents: Parents, from: string, target: string): boolean | null {
+  if (!parents.has(from)) return null;
   const seen = new Set<string>();
   const stack = [from];
   while (stack.length) {
@@ -52,23 +55,27 @@ function reaches(next: RepoLog, from: string, target: string) {
 
 // A ref that still exists but no longer reaches the commit it pointed at was forced: force-push, rebase, amend, reset.
 // A deleted branch is not a rewrite, so the plan's "old top sha is gone" test is applied per ref rather than to the log top.
-function refRewritten(prev: RepoLog, next: RepoLog) {
+function refRewritten(prev: RepoLog, next: RepoLog, parents: Parents) {
   const before = refTargets(prev, refId);
   return [...refTargets(next, refId)].some(([id, sha]) => {
     const old = before.get(id);
-    return old !== undefined && old !== sha && !reaches(next, sha, old) && judgeable(prev, next, old);
+    return old !== undefined && old !== sha && reaches(parents, sha, old) === false && judgeable(prev, next, old);
   });
 }
 
 export function diffLogs(prev: RepoLog, next: RepoLog): LogChange {
   const before = new Set(prev.commits.map((c) => c.sha));
+  const parents: Parents = new Map(next.commits.map((c) => [c.sha, c.parents]));
   const added = next.commits.filter((c) => !before.has(c.sha)).map((c) => c.sha);
   const branchFrom = prev.branch !== next.branch ? prev.branch ?? DETACHED : null;
   // A checkout leaves the old HEAD behind on purpose (and `checkout main && branch -D feat` drops it): not a rewrite.
   // Only HEAD moving within the same branch to a commit that replaced the old one counts (amend, rebase, reset).
-  const headRewritten =
-    !branchFrom && !!prev.head && prev.head !== next.head && !(next.head && reaches(next, next.head, prev.head)) && judgeable(prev, next, prev.head);
-  const rewritten = headRewritten || refRewritten(prev, next);
+  const headLeft = (old: string) => {
+    const r = next.head ? reaches(parents, next.head, old) : null;
+    return r === null ? !parents.has(old) : !r;
+  };
+  const headRewritten = !branchFrom && !!prev.head && prev.head !== next.head && headLeft(prev.head) && judgeable(prev, next, prev.head);
+  const rewritten = headRewritten || refRewritten(prev, next, parents);
   const prevRefs = refTargets(prev);
   const movedRefs = [...refTargets(next)].filter(([name, sha]) => prevRefs.get(name) !== sha).map(([name]) => name);
   return { added, rewritten, branchFrom, movedRefs };

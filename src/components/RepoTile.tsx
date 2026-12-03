@@ -11,7 +11,7 @@ import { pillMoved, splitPills, toPills, type Pill } from "../lib/pills";
 import { rangeDiff } from "../lib/range";
 import { createStagger } from "../lib/schedule";
 import { minuteClock, useClockWhile } from "../lib/clock";
-import { anchorSlack, anchoredScrollTop, clampMenu, revealScrollTop, rowAnchoredScrollTop, trimSlack, type RowLayout } from "../lib/scroll";
+import { anchorSlack, anchoredScrollTop, clampMenu, revealScrollTop, rowAnchoredScrollTop, rowTop, trimSlack, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { ALL_COLUMNS, bodyPx, headWraps, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SUB_COLS, sizeLabel, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
 import type { ResizeAxis } from "../hooks/useTileResize";
@@ -391,8 +391,12 @@ function RepoTileImpl({
       setSlack(anchorSlack(want, contentH(body), body.clientHeight, slackRef.current));
       body.scrollTop = want;
     }
-    // Rows that landed inside the viewport need no "↑ 새 커밋" pill: there is nothing above to jump to.
-    const hidden = !calm && body.scrollTop >= ROW;
+    // Only rows that landed above the viewport get the "↑ 새 커밋" pill; the rest are on screen (or below) and just flash.
+    const top = body.scrollTop;
+    const above = (sha: string) => {
+      const j = next.shas.indexOf(sha);
+      return j >= 0 && rowTop(next, j) < top;
+    };
 
     const ch = diffLogs(prevData, data);
     if (!hasChange(ch)) return;
@@ -403,10 +407,12 @@ function RepoTileImpl({
       setOffscreenMark(true);
     }
     if (ch.added.length) {
-      if (hidden) setPendingNew((p) => [...p, ...ch.added.filter((s) => !p.includes(s))]);
-      else if (visible) {
+      const hidden = calm || top < ROW ? [] : ch.added.filter(above);
+      const shown = ch.added.filter((s) => !hidden.includes(s));
+      if (hidden.length) setPendingNew((p) => [...p, ...hidden.filter((s) => !p.includes(s))]);
+      if (shown.length && visible) {
         const delay = rowSlots();
-        if (delay !== null) flash(ch.added, delay);
+        if (delay !== null) flash(shown, delay);
       }
     }
     if (ch.branchFrom) {
@@ -1169,9 +1175,9 @@ function RepoTileImpl({
         {fit.sha && <span>커밋</span>}
       </div>
 
-      {/* Over the column header rather than the rows, so it never hides a commit. */}
+      {/* Over the end of the 설명 header cell: it hides no commit and no other column label. */}
       {pendingCount > 0 && (
-        <div className="new-pill-wrap">
+        <div className="new-pill-wrap" style={{ gridTemplateColumns: cols }}>
           <button className="new-pill" data-tip="맨 위의 새 커밋으로 이동" onClick={jumpToNew}>↑ 새 커밋 {pendingCount}</button>
         </div>
       )}

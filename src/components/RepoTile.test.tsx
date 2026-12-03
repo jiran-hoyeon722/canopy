@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { RepoTile, REVEAL_EVENT } from "./RepoTile";
 import type { FileChange, RepoLog } from "../lib/git";
@@ -1036,9 +1036,17 @@ describe("RepoTile narrow layout", () => {
   });
 });
 
-// Last in the file: a flash takes one of the module-wide stagger slots, which earlier tests count on.
 describe("RepoTile live updates with an open detail", () => {
   const withNew = repoLog([commit("ddddddd1", ["ccccccc1"], 400, [main], "추가된 커밋"), ...base.commits.map((c) => ({ ...c, refs: [] }))]);
+
+  // The flash stagger is shared by every tile in the module: give each test its own burst, an hour apart from any other,
+  // so neither these tests nor the ones around them depend on which ran first.
+  let hour = 0;
+  let now: { mockRestore: () => void } | undefined;
+  beforeEach(() => {
+    now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + ++hour * 3_600_000);
+  });
+  afterEach(() => now?.mockRestore());
 
   // jsdom has no layout: give the body a fixed viewport whose content is only as tall as its bottom padding allows,
   // and clamp scrollTop the way a browser does, so a short tile with no scroll room can be modelled.
@@ -1082,9 +1090,6 @@ describe("RepoTile live updates with an open detail", () => {
     const { view, rerender } = setup();
     const el = body(view.container);
     let top = 0;
-    // A fresh flash burst: earlier tests in this file used up the stagger slots within the same second.
-    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
-    onTestFinished(() => now.mockRestore());
     // A webview that ignores the anchored scrollTop: the new row is inserted on screen.
     Object.defineProperty(el, "scrollTop", { configurable: true, get: () => top, set: () => (top = 0) });
     fireEvent.click(row("두 번째 커밋"));
@@ -1100,5 +1105,21 @@ describe("RepoTile live updates with an open detail", () => {
     rerender(state(withNew));
     const pill = screen.getByRole("button", { name: "↑ 새 커밋 1" });
     expect(body(view.container).contains(pill)).toBe(false);
+  });
+
+  it("counts only the new rows that landed above the viewport; the others flash in place", () => {
+    const { view, rerender } = setup();
+    const el = body(view.container);
+    el.scrollTop = 52;
+    const mixed = repoLog([
+      commit("ddddddd1", ["ccccccc1"], 400, [main], "추가된 커밋"),
+      ...base.commits.map((c) => ({ ...c, refs: [] })),
+      commit("eeeeeee1", [], 50, [], "아래에 들어온 커밋"),
+    ]);
+    rerender(state(mixed));
+    expect(el.scrollTop).toBe(78);
+    expect(screen.getByRole("button", { name: "↑ 새 커밋 1" })).toBeTruthy();
+    expect(row("아래에 들어온 커밋").className).toContain("row-new");
+    expect(row("추가된 커밋").className).not.toContain("row-new");
   });
 });
