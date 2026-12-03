@@ -109,6 +109,7 @@ interface Props {
   onResize?: (path: string, size: TileSize) => void;
   onResizeStart?: (path: string, axis: ResizeAxis, e: ReactPointerEvent, at: { cols: number; span: number; bodyH: number }) => void;
   onResizeFree?: (path: string, patch: CustomPatch) => void;
+  onTerminal?: (path: string) => void;
 }
 
 export type DropMark = "source" | "left" | "right" | "top" | "bottom";
@@ -159,7 +160,7 @@ function RepoTileImpl({
   repo, label, onLabel, log, compact, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, dimmed, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
   size = "normal", colSpan = SUB_COLS, rowSpan = 2, bodyH: givenBodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, customW, customH, drop, onDragStart, onMove, onResize,
-  onResizeStart, onResizeFree,
+  onResizeStart, onResizeFree, onTerminal,
 }: Props) {
   const [sel, setSel] = useState<Selection>({ a: null, b: null });
   const [files, setFiles] = useState<{ key: string; data?: FileChange[]; error?: string } | null>(null);
@@ -973,6 +974,11 @@ function RepoTileImpl({
               <Icon name="edit" />
             </button>
           )}
+          {onTerminal && (
+            <button className="icon-btn" aria-label="이 레포에서 터미널 열기" title="이 레포에서 터미널 열기" onClick={() => onTerminal(repo.path)}>
+              <Icon name="terminal" />
+            </button>
+          )}
           <button className="icon-btn" aria-label="새로고침" onClick={() => onRefresh(repo.path)} disabled={log?.loading}>
             <Icon name="refresh" className={log?.loading ? "spin" : ""} />
           </button>
@@ -1180,6 +1186,11 @@ function RepoTileImpl({
             {!wtCmpDisabled && (
               <button role="menuitem" tabIndex={-1} className="menu-item" onClick={() => { select({ a: menu.sha, b: WORKTREE }); closeMenu(); }}>
                 작업 트리와 비교
+              </button>
+            )}
+            {onTerminal && (
+              <button role="menuitem" tabIndex={-1} className="menu-item" onClick={() => { closeMenu(false); onTerminal(repo.path); }}>
+                이 레포에서 터미널 열기
               </button>
             )}
           </div>

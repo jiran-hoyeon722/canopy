@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useBoard, useStored } from "./hooks/useBoard";
@@ -28,8 +28,12 @@ import { findTrunk, nameCommits } from "./lib/graph";
 import { isTypingTarget } from "./lib/nav";
 import { normalizeLabels, repoSearchText, repoTitle, withLabel, type RepoLabel, type RepoLabels } from "./lib/alias";
 import { DEFAULT_THEME, laneVars, normalizeLaneTheme, themeColors, type LaneTheme } from "./lib/theme";
+import { addTab, clampHeight, EMPTY_TERMS, folderTitle, inTerminal, isTerminalToggle, normalizeHeight, removeTab, TERM_DEFAULT_H, togglePanel, type TermState } from "./lib/terminal";
 import { isEmptyQuery, matchRepo, matchTargets, parseQuery, stepIndex, type ParsedQuery, type RepoMatch } from "./lib/search";
 import "./styles.css";
+
+// xterm is about half the bundle; load it only once a terminal is opened.
+const TerminalPanel = lazy(() => import("./components/TerminalPanel").then((m) => ({ default: m.TerminalPanel })));
 
 const WEEK_S = 7 * 24 * 3600;
 const STATUS_BATCH_MS = 1_000;
@@ -55,6 +59,7 @@ const SHORTCUTS: [string, string][] = [
   ["⇧ 클릭", "선택한 커밋부터 범위 비교"],
   ["Esc", "메뉴 → diff → 환경설정 → 상세 → 크게 보기 순으로 닫기"],
   ["⌘ ,", "환경설정"],
+  ["⌃`", "터미널 패널 열기 · 숨기기"],
   ["?", "이 도움말"],
 ];
 
@@ -108,6 +113,16 @@ export default function App() {
   const [zoom, setZoom] = useStored<number>("rgb.zoom", 1, normalizeZoom);
   const [fontSize, setFontSize] = useFontSize();
   const [labels, setLabels] = useStored<RepoLabels>("rgb.labels", {}, normalizeLabels);
+  const [terms, setTerms] = useState<TermState>(EMPTY_TERMS);
+  const [termHeight, setTermHeight] = useStored<number>("rgb.termHeight", TERM_DEFAULT_H, normalizeHeight);
+  const [viewportH, setViewportH] = useState(() => window.innerHeight);
+  useEffect(() => {
+    const onResize = () => setViewportH(window.innerHeight);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  // A height saved in a taller window must not push the panel's tab bar and drag handle off screen.
+  const termH = clampHeight(termHeight, viewportH);
   const [laneTheme, setLaneTheme] = useStored<LaneTheme>("rgb.laneTheme", DEFAULT_THEME, normalizeLaneTheme);
   // Layout effect so a saved theme is in place before the first paint.
   useLayoutEffect(() => {
@@ -220,6 +235,16 @@ export default function App() {
     clearTimeout(statusClear.current);
     statusClear.current = setTimeout(() => setStatus(""), STATUS_CLEAR_MS);
   }, []);
+  const labelsRef = useRef(labels);
+  labelsRef.current = labels;
+  const openTerminalAt = useCallback((path: string | null) => {
+    const r = path ? paths.current.repos.find((x) => x.path === path) : undefined;
+    setTerms((s) => addTab(s, path, r ? repoTitle(r.name, labelsRef.current[r.path]) : folderTitle(path)));
+  }, []);
+  const toggleTerminal = () => {
+    if (terms.shown && inTerminal(document.activeElement)) (document.activeElement as HTMLElement).blur();
+    setTerms(togglePanel);
+  };
   const saveOrder = useCallback((next: string[], after?: () => void) => {
     if (sameOrder(next, paths.current.ordered)) return;
     transition(() => {
@@ -363,6 +388,13 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
+      if (isTerminalToggle(e)) {
+        e.preventDefault();
+        toggleTerminal();
+        return;
+      }
+      // The shell owns every key while it has focus, ⌘K and single-key shortcuts included.
+      if (inTerminal(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
       // ⌘K works everywhere; over the diff drawer it closes the drawer first, whose own keys (j/k, Tab) would otherwise eat the palette's typing.
@@ -397,7 +429,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [diff, help, maxed, goToMatch, palette, settings, zoom]);
+  }, [diff, help, maxed, goToMatch, palette, settings, zoom, terms.shown]);
 
   const showToast = (t: Omit<Toast, "id">) => {
     clearTimeout(toastTimer.current);
@@ -465,6 +497,7 @@ export default function App() {
       list.push(
         { id: "ctx:finder", group: n, label: `Finder에서 열기`, keywords: [n, "폴더"], run: () => open(ctx, "finder") },
         { id: "ctx:terminal", group: n, label: `터미널에서 열기`, keywords: [n, "terminal", "shell"], run: () => open(ctx, "terminal") },
+        { id: "ctx:term", group: n, label: "이 레포에서 터미널 열기", keywords: [n, "terminal", "shell", "셸", "인앱"], run: () => openTerminalAt(ctx) },
         { id: "ctx:fetch", group: n, label: `이 레포 fetch`, keywords: [n, "원격"], run: () => board.fetchOne(ctx) },
         { id: "ctx:max", group: n, label: maxed === ctx ? "바둑판으로 돌아가기" : "크게 보기", keywords: [n], run: () => onToggleMax(ctx) },
       );
@@ -487,6 +520,8 @@ export default function App() {
     list.push(
       { id: "sync", group: "동작", label: "동기화", hint: "⌘R", keywords: ["새로고침", "refresh", "sync"], run: () => board.sync() },
       { id: "fetch", group: "동작", label: "모든 레포 fetch", keywords: ["원격", "fetch", "pull"], run: () => board.fetchAll() },
+      { id: "term:open", group: "동작", label: "터미널 열기", keywords: ["terminal", "shell", "셸", "새 탭"], run: () => openTerminalAt(terms.lastCwd) },
+      { id: "term:toggle", group: "동작", label: "터미널 패널 토글", hint: "⌃`", keywords: ["terminal", "shell", "숨기기", "보이기"], run: toggleTerminal },
       { id: "search", group: "동작", label: "커밋·레포 검색", hint: "/", keywords: ["찾기", "search"], run: focusSearch },
       ...(freshTotal > 0 ? [{ id: "seen", group: "동작", label: "새 커밋 모두 확인", keywords: ["읽음"], run: board.markAllSeen }] : []),
       ...chips.map(([id, label]): PaletteCommand => ({ id: `filter:${id}`, group: "필터", label: `필터: ${label}`, keywords: ["보기"], run: () => pickFilter(id) })),
@@ -536,7 +571,7 @@ export default function App() {
   };
 
   return (
-    <div className="app">
+    <div className={`app${terms.shown ? " term-open" : ""}`} style={{ ["--term-h" as string]: `${termH}px` }}>
       <aside className="sidebar">
         <div className="brand">
           <img src="/canopy-mark.svg" width="26" height="26" alt="" />
@@ -695,12 +730,23 @@ export default function App() {
                   onResize={resizeTile}
                   onResizeStart={startResize}
                   onResizeFree={resizeFree}
+                  onTerminal={openTerminalAt}
                 />
               );
             })}
           </section>
         )}
       </main>
+
+      {terms.tabs.length > 0 && (
+        <Suspense fallback={null}>
+          <TerminalPanel state={terms} height={termH} onHeight={setTermHeight}
+            onSelect={(key) => setTerms((s) => ({ ...s, active: key }))}
+            onClose={(key) => setTerms((s) => removeTab(s, key))}
+            onNew={() => openTerminalAt(terms.lastCwd)}
+            onHide={() => setTerms((s) => ({ ...s, shown: false }))} />
+        </Suspense>
+      )}
 
       {diff && <DiffDrawer req={diff} onClose={() => setDiff(null)} />}
 
