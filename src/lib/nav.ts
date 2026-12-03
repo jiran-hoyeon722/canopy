@@ -23,3 +23,13 @@ export function isTypingTarget(t: EventTarget | null) {
   if (t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) return true;
   return t instanceof HTMLInputElement && !["checkbox", "radio", "button"].includes(t.type);
 }
+
+// Steps through the tiles that changed off screen. It keeps its place by the last visited path,
+// so a visited tile that settles and leaves the list does not make the next step skip one.
+export type ChangedStep = { path: string; index: number };
+export function nextChanged(list: string[], last: ChangedStep | null): ChangedStep | null {
+  if (!list.length) return null;
+  const at = last ? list.indexOf(last.path) : -1;
+  const index = (at >= 0 ? at + 1 : last?.index ?? 0) % list.length;
+  return { path: list[index], index };
+}
