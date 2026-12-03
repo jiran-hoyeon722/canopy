@@ -109,11 +109,11 @@ export function SettingsDialog({ onClose, children }: { onClose: () => void; chi
     <>
       <button className="scrim" aria-label="환경설정 닫기" tabIndex={-1} onClick={onClose} />
       <div ref={dialogRef} className="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-        <div className="row">
+        <div className="row settings-head">
           <h2 id="settings-title" className="help-title grow">환경설정</h2>
           <button ref={closeRef} className="icon-btn" aria-label="닫기" data-tip="닫기 (Esc)" onClick={onClose}><Icon name="close" size={16} /></button>
         </div>
-        {children}
+        <div className="settings-body">{children}</div>
       </div>
     </>
   );

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { layoutGraph } from "../lib/graph";
 import { EDGE_NAMES, fromSnapshot, generateRepos, isBigIndex } from "./fixtures";
-import { buildLog, checkout, fetchUpdate, moveBranch, newCommit, rewriteHistory } from "./model";
+import { buildLog, checkout, diffFor, fetchUpdate, moveBranch, newCommit, pathMatches, rewriteHistory } from "./model";
 
 const NOW = Date.UTC(2026, 11, 1);
 const gen = (count = 62) => generateRepos({ count, now: NOW });
@@ -57,6 +57,44 @@ describe("generateRepos", () => {
       const row = new Map(commits.map((c, i) => [c.sha, i]));
       for (const c of commits) for (const p of c.parents) expect(row.get(p)!).toBeGreaterThan(row.get(c.sha)!);
     }
+  });
+});
+
+describe("QA mock data stays consistent", () => {
+  it("dates no commit after now, so a new commit lands on top of every repo", () => {
+    for (const repo of gen().filter((r) => !r.error && r.head)) {
+      const log = buildLog(repo, 5000);
+      expect(Math.max(...log.commits.map((c) => c.time))).toBeLessThan(NOW / 1000);
+      const sha = newCommit(repo, NOW);
+      expect(buildLog(repo).commits[0].sha).toBe(sha);
+    }
+  });
+
+  it("lists each changed path once", () => {
+    for (const repo of gen().filter((r) => !r.error)) {
+      for (const c of buildLog(repo, 5000).commits) {
+        const paths = diffFor(repo, c.sha).map((f) => f.path);
+        expect(new Set(paths).size).toBe(paths.length);
+      }
+    }
+  });
+
+  it("keeps exactly the commits whose changed files match the path filter", () => {
+    for (const filter of ["src/lib", "src/lib/", "assets/logo.png", "*.md"]) {
+      for (const repo of gen(12).filter((r) => !r.error && r.head)) {
+        const all = buildLog(repo, 5000).commits;
+        const want = all.filter((c) => diffFor(repo, c.sha).some((f) => pathMatches(f.path, filter) || (!!f.oldPath && pathMatches(f.oldPath, filter))));
+        expect(buildLog(repo, 5000, filter).commits.map((c) => c.sha)).toEqual(want.map((c) => c.sha));
+      }
+    }
+  });
+
+  it("matches a pathspec as a directory prefix or a glob", () => {
+    expect(pathMatches("src/lib/api.ts", "src/lib")).toBe(true);
+    expect(pathMatches("src/lib/api.ts", "./src/lib/")).toBe(true);
+    expect(pathMatches("src/library.ts", "src/lib")).toBe(false);
+    expect(pathMatches("docs/아키텍처.md", "*.md")).toBe(true);
+    expect(pathMatches("src/App.tsx", "*.md")).toBe(false);
   });
 });
 

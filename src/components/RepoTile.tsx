@@ -7,12 +7,13 @@ import { commitDiff, shortSha, WORKTREE, type Commit, type FileChange, type Repo
 import { ancestorEdges, faintRows, laneColor, layoutRepo, straightRuns, type GraphEdge } from "../lib/graph";
 import { DETACHED, diffLogs, hasChange } from "../lib/logdiff";
 import { childRow, clampRow, parentRow } from "../lib/nav";
-import { pillMoved, splitPills, toPills, type Pill } from "../lib/pills";
+import { HEAD_PILL, pillMoved, splitPills, toPills, type Pill } from "../lib/pills";
 import { rangeDiff } from "../lib/range";
 import { createStagger } from "../lib/schedule";
 import { minuteClock, useClockWhile } from "../lib/clock";
 import { anchoredScrollTop, clampMenu, revealScrollTop, rowRuns, rowWindow, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
+import { josa, particle } from "../lib/josa";
 import { ALL_COLUMNS, bodyPx, headWraps, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SUB_COLS, sizeLabel, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
 import type { ResizeAxis } from "../hooks/useTileResize";
 import { highlightRanges } from "../lib/search";
@@ -822,7 +823,7 @@ function RepoTileImpl({
     const terms = hit ? search!.terms : [];
     const shaHit = hit && terms.some((t) => c.sha.toLowerCase().startsWith(t));
     const color = laneColor(graph.rows[i].color);
-    const { shown, hidden } = splitPills(toPills(c.refs, showRemote), fit.pills);
+    const { shown, hidden } = splitPills(toPills(c.refs, showRemote, !isWt && !!data && !data.branch && c.sha === data.head), fit.pills);
     const pillStyle = (p: Pill) => (p.kind === "tag" ? undefined : { ["--c" as string]: color });
     return (
       <div
@@ -859,10 +860,10 @@ function RepoTileImpl({
         <span />
         <span className="desc">
           {shown.map((p) => (
-            <span key={p.key} title={p.remote && showRemote ? `${p.label} · ${p.remote}와 같은 커밋` : p.label}
+            <span key={p.key} title={p.key === HEAD_PILL ? "분리된 HEAD: 지금 체크아웃된 커밋" : p.remote && showRemote ? `${p.label} · ${josa(p.remote, "와/과")} 같은 커밋` : p.label}
               className={`pill pill-${p.kind}${p.isHead ? " head" : ""}${p.label.length <= SHORT_PILL ? " short" : ""}${pillMoved(p, flashRefs) ? " pill-flash" : ""}`} style={pillStyle(p)}>
               <span className="pill-label">{p.label}</span>
-              {p.remote && showRemote && <span className="pill-sync" aria-label={`${p.remote}와 같은 커밋`}>⇅</span>}
+              {p.remote && showRemote && <span className="pill-sync" aria-label={`${josa(p.remote, "와/과")} 같은 커밋`}>⇅</span>}
             </span>
           ))}
           {hidden.length > 0 && (
@@ -1078,7 +1079,7 @@ function RepoTileImpl({
             </button>
             {!maxed && onResize && (
               customW || customH ? (
-                <button className="size-btn" aria-label={`직접 조절한 크기 되돌리기 (현재 직접, 기본 ${sizeLabel(size)})`} data-tip={`직접 조절한 크기를 ${sizeLabel(size)}(으)로 되돌리기`}
+                <button className="size-btn" aria-label={`직접 조절한 크기 되돌리기 (현재 직접, 기본 ${sizeLabel(size)})`} data-tip={`직접 조절한 크기를 ${josa(sizeLabel(size), "로/으로")} 되돌리기`}
                   onClick={() => onResizeFree ? onResizeFree(repo.path, { w: null, h: null }) : onResize(repo.path, size)}>
                   직접
                 </button>
@@ -1165,7 +1166,7 @@ function RepoTileImpl({
       {pathFilter && filterDraft === null && (
         <div className="path-bar">
           <Icon name="filter" size={12} />
-          <span className="grow trunc">경로 <span className="mono">{pathFilter}</span>를 바꾼 커밋만 표시 중</span>
+          <span className="grow trunc">경로 <span className="mono">{pathFilter}</span>{particle(pathFilter, "을/를")} 바꾼 커밋만 표시 중</span>
           {onPathFilter && <button className="link-btn" data-tip="경로 필터를 풀고 모든 커밋 보기" onClick={() => onPathFilter(repo.path, null)}>필터 해제</button>}
         </div>
       )}

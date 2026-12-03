@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { placeTip, TIP_GAP, TIP_MARGIN, withDescribedBy } from "./tooltip";
+import { placeTip, TIP_GAP, TIP_MARGIN, unzoom, withDescribedBy } from "./tooltip";
 
 const view = { width: 800, height: 600 };
 const tip = { width: 100, height: 24 };
@@ -25,6 +25,14 @@ describe("placeTip", () => {
   it("keeps the tip inside the left and right edges", () => {
     expect(placeTip({ left: 0, top: 100, width: 20, height: 20 }, tip, view).left).toBe(TIP_MARGIN);
     expect(placeTip({ left: 790, top: 100, width: 10, height: 20 }, tip, view).left).toBe(800 - TIP_MARGIN - tip.width);
+  });
+});
+
+describe("unzoom", () => {
+  it("divides the screen-pixel position by the root CSS zoom so it is not scaled twice", () => {
+    expect(unzoom({ left: 860, top: 87, side: "bottom" }, 1.4)).toEqual({ left: 614, top: 62, side: "bottom" });
+    const same = { left: 10, top: 20, side: "top" as const };
+    expect(unzoom(same, 1)).toBe(same);
   });
 });
 

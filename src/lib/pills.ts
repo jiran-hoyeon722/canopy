@@ -13,15 +13,19 @@ export const MAX_PILLS = 2;
 
 const rank = (p: Pill) => (p.isHead ? 0 : p.kind === "branch" ? 1 : p.kind === "remote" ? 2 : 3);
 
+export const HEAD_PILL = "HEAD";
+
 // `main` and `origin/main` on one commit become one pill; HEAD's branch comes first.
-export function toPills(refs: GitRef[], showRemote: boolean): Pill[] {
+// A detached HEAD has no branch to carry the marker, so it gets a pill of its own.
+export function toPills(refs: GitRef[], showRemote: boolean, detachedHead = false): Pill[] {
   const locals = refs.filter((r) => r.kind === "local");
   const remotes = refs.filter((r) => r.kind === "remote");
   const used = new Set<string>();
-  const pills: Pill[] = locals.map((l) => {
+  const pills: Pill[] = detachedHead ? [{ key: HEAD_PILL, label: HEAD_PILL, kind: "branch", isHead: true }] : [];
+  locals.forEach((l) => {
     const twin = remotes.find((r) => r.name.slice(r.name.indexOf("/") + 1) === l.name);
     if (twin) used.add(twin.name);
-    return { key: l.name, label: l.name, remote: twin?.name, kind: "branch", isHead: l.isHead };
+    pills.push({ key: l.name, label: l.name, remote: twin?.name, kind: "branch", isHead: l.isHead });
   });
   if (showRemote) {
     remotes.filter((r) => !used.has(r.name)).forEach((r) => pills.push({ key: r.name, label: r.name, kind: "remote", isHead: false }));

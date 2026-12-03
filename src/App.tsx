@@ -183,7 +183,11 @@ export default function App() {
   const unmax = () => transition(() => setMaxed(null));
 
   useEffect(() => {
-    const cssZoom = () => document.documentElement.style.setProperty("zoom", zoom === 1 ? "" : String(zoom));
+    const cssZoom = () => {
+      const root = document.documentElement.style;
+      root.setProperty("zoom", zoom === 1 ? "" : String(zoom));
+      root.setProperty("--zoom", zoom === 1 ? "" : String(zoom));
+    };
     try {
       getCurrentWebview().setZoom(zoom).catch(cssZoom);
     } catch {
@@ -810,7 +814,7 @@ export default function App() {
                   <button className="seg" aria-label="화면 확대" data-tip="화면 확대 (⌘+)" onClick={() => changeZoom(stepZoom(zoom, 1))}>+</button>
                 </div>
               } />
-            <SettingsRow label="글자 크기" hint={`UI 글자와 커밋 행 높이를 함께 조절합니다 (${FONT_MIN}–${FONT_MAX}px)`}
+            <SettingsRow label="글자 크기" hint={`UI 글자와 커밋 행 높이를 함께 조절합니다 (${FONT_MIN}\u2060–\u2060${FONT_MAX}px)`}
               control={<FontSizeControl value={fontSize} onChange={setFontSize} />} />
           </SettingsSection>
           <SettingsSection title="그래프">

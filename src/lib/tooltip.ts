@@ -27,6 +27,10 @@ export function placeTip(anchor: Box, tip: { width: number; height: number }, vi
   return { left: Math.round(left), top: Math.round(top), side };
 }
 
+// Under CSS zoom on <html>, rects come back in screen pixels but left/top get scaled by the zoom again.
+export const unzoom = (p: TipPlacement, zoom: number): TipPlacement =>
+  zoom === 1 ? p : { ...p, left: Math.round(p.left / zoom), top: Math.round(p.top / zoom) };
+
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(v, Math.max(min, max)));
 
 // Adds or removes one id in a space-separated aria-describedby list, keeping whatever the element already pointed to.

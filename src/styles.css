@@ -99,7 +99,8 @@ button:disabled { cursor: not-allowed; }
 .seg { height: 28px; min-width: 36px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: calc(12px * var(--fs)); }
 .seg.on { background: #2a3040; color: var(--text); }
 .seg:disabled { color: #5b626e; }
-.font-size-control { display: flex; align-items: center; gap: 6px; }
+.font-size-control { flex: none; display: flex; align-items: center; gap: 6px; }
+.font-size-control .link-btn { white-space: nowrap; }
 .font-size-control output.seg { display: inline-flex; align-items: center; justify-content: center; color: var(--text); }
 .font-size-control .link-btn:disabled { color: #5b626e; background: transparent; }
 .btn { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-3); background: #181b21; font-size: calc(13px * var(--fs)); display: inline-flex; align-items: center; gap: 6px; }
@@ -130,9 +131,12 @@ button:disabled { cursor: not-allowed; }
 .search-count { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); max-width: calc(66px * var(--fs)); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: calc(12px * var(--fs)); font-variant-numeric: tabular-nums; color: var(--dim); pointer-events: none; }
 .search-empty { display: flex; align-items: center; gap: 8px; font-size: calc(13px * var(--fs)); color: var(--muted); }
 .push-bottom { margin-top: auto; }
-.help { position: fixed; z-index: 31; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(520px, 92vw); max-height: 86vh; overflow: auto; padding: 16px 20px 20px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-3); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5); animation: pop-in var(--dur-med) var(--ease-out); }
+/* --zoom is set only by the CSS-zoom fallback, where vw/vh resolve before the root zoom scales them. */
+.help { position: fixed; z-index: 31; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(520px, calc(92vw / var(--zoom, 1))); max-height: calc(86vh / var(--zoom, 1)); overflow: auto; padding: 16px 20px 20px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-3); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5); animation: pop-in var(--dur-med) var(--ease-out); }
 .help-title { margin: 0; font-size: calc(15px * var(--fs)); }
-.settings { position: fixed; z-index: 31; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(560px, 92vw); max-height: 86vh; overflow: auto; padding: 16px 20px 20px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-3); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5); animation: pop-in var(--dur-med) var(--ease-out); }
+.settings { position: fixed; z-index: 31; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(560px, calc(92vw / var(--zoom, 1))); max-height: calc(86vh / var(--zoom, 1)); display: flex; flex-direction: column; overflow: hidden; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-3); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5); animation: pop-in var(--dur-med) var(--ease-out); }
+.settings-head { flex: none; padding: 16px 20px 0; }
+.settings-body { min-height: 0; overflow: auto; padding: 0 20px 20px; }
 .set-section { margin-top: 16px; }
 .set-title { margin: 0 0 4px; font-size: calc(11px * var(--fs)); font-weight: 600; color: var(--dim); letter-spacing: 0.04em; }
 .set-row { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); }
@@ -336,6 +340,8 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 .drawer-body { flex: 1; min-height: 0; display: flex; }
 .drawer-files { flex: none; width: 230px; border-right: 1px solid var(--line); padding: 10px 8px; display: flex; flex-direction: column; gap: 2px; overflow: auto; }
 .diff { flex: 1; min-width: 0; overflow: auto; padding: 8px 0; }
+/* One shared column as wide as the longest line, so every row's add/del band runs the full scroll width. */
+.diff:not(.wrap) { display: grid; grid-template-columns: minmax(max-content, 1fr); align-content: start; }
 
 .ln { display: grid; grid-template-columns: 48px 48px 18px max-content; min-width: 100%; font: calc(12px * var(--fs))/calc(20px * var(--fs)) var(--mono); color: var(--text-2); }
 .ln .no { color: var(--dim); text-align: right; padding-right: 8px; user-select: none; }
@@ -351,9 +357,9 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 .ln.hunk .code { color: #8fa6d6; }
 .ln.meta .code { color: var(--dim); font-style: italic; }
 
-.palette { position: fixed; z-index: 31; left: 50%; top: 14vh; transform: translateX(-50%); width: min(560px, 92vw); max-height: 70vh; display: flex; flex-direction: column; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-3); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5); animation: palette-in var(--dur-fast) var(--ease-out); overflow: hidden; }
+.palette { position: fixed; z-index: 31; left: 50%; top: calc(14vh / var(--zoom, 1)); transform: translateX(-50%); width: min(560px, calc(92vw / var(--zoom, 1))); max-height: calc(70vh / var(--zoom, 1)); display: flex; flex-direction: column; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-3); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5); animation: palette-in var(--dur-fast) var(--ease-out); overflow: hidden; }
 @keyframes palette-in { from { opacity: 0; transform: translate(-50%, -6px); } }
-.palette-input { height: 48px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line-2); background: transparent; font-size: calc(15px * var(--fs)); outline: none; }
+.palette-input { flex: none; height: 48px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line-2); background: transparent; font-size: calc(15px * var(--fs)); outline: none; }
 .palette-list { overflow: auto; padding: 6px; }
 .palette-group { padding: 8px 10px 4px; font-size: calc(11px * var(--fs)); font-weight: 600; color: var(--dim); }
 .palette-item { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 6px; font-size: calc(13px * var(--fs)); color: var(--text-2); cursor: pointer; }
