@@ -80,8 +80,10 @@ interface Props {
   // Opt-in row muting (Settings); both off by default so every commit reads at full contrast.
   muteMerges?: boolean;
   muteNonAncestors?: boolean;
-  // Row height in px: 26 comfortable, 20 compact.
+  // Row height in px: 26 comfortable, 20 compact, times fontScale.
   rowH?: number;
+  // The 글자 크기 setting over its 14px default; the comfortable row height and the body grow with it.
+  fontScale?: number;
   onPathFilter?: (path: string, filter: string | null) => void;
   onToggleMax: (path: string) => void;
   onMarkSeen: (path: string) => void;
@@ -154,9 +156,9 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
 }
 
 function RepoTileImpl({
-  repo, label, onLabel, log, compact, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, dimmed, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW,
+  repo, label, onLabel, log, compact, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, dimmed, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
-  size = "normal", colSpan = SUB_COLS, rowSpan = 2, bodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, customW, customH, drop, onDragStart, onMove, onResize,
+  size = "normal", colSpan = SUB_COLS, rowSpan = 2, bodyH: givenBodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, customW, customH, drop, onDragStart, onMove, onResize,
   onResizeStart, onResizeFree,
 }: Props) {
   const [sel, setSel] = useState<Selection>({ a: null, b: null });
@@ -181,6 +183,11 @@ function RepoTileImpl({
   const [shownFresh, setShownFresh] = useOptimistic(freshCount);
   const [filterDraft, setFilterDraft] = useState<string | null>(null);
   const ROW = rowH;
+  const baseRow = Math.round(BASE_ROW * fontScale);
+  const detailH = Math.round(DETAIL_H * fontScale);
+  const px = (n: number) => `${Math.round(n * fontScale)}px`;
+  // A preset height is in rows, so it grows with 글자 크기; a dragged height stays the px the user chose.
+  const bodyH = customH ? givenBodyH : Math.round(((givenBodyH - 8) / BASE_ROW) * baseRow) + 8;
   const pathFilter = log?.filter;
   const noteId = useId();
   const rowId = (sha: string) => `${noteId}-row-${sha}`;
@@ -320,14 +327,14 @@ function RepoTileImpl({
     [later],
   );
 
-  // A density switch changes the row height; the next live update must anchor against the height on screen.
+  // A density or 글자 크기 switch changes the row height; the next live update must anchor against the height on screen.
   useLayoutEffect(() => {
-    if (layoutRef.current) layoutRef.current = { ...layoutRef.current, openSha: sel.a, row: ROW };
-  }, [sel.a, ROW]);
+    if (layoutRef.current) layoutRef.current = { ...layoutRef.current, openSha: sel.a, row: ROW, detail: detailH };
+  }, [sel.a, ROW, detailH]);
 
   // Runs before paint: keep the row under the user's eyes still, then decide how to announce what changed.
   useLayoutEffect(() => {
-    const next: RowLayout = { shas: items.map((c) => c.sha), openSha: sel.a, row: ROW, detail: DETAIL_H };
+    const next: RowLayout = { shas: items.map((c) => c.sha), openSha: sel.a, row: ROW, detail: detailH };
     const prev = layoutRef.current;
     layoutRef.current = next;
     const prevData = prevDataRef.current;
@@ -473,8 +480,8 @@ function RepoTileImpl({
     const raf = requestAnimationFrame(() => {
       const top = i * ROW;
       // The body is still growing toward its open height (CSS transition); measure against where it ends up.
-      const viewH = maxed ? body.clientHeight : Math.max(body.clientHeight, bodyH + DETAIL_H);
-      const target = revealScrollTop(body.scrollTop, viewH, top, top + ROW + DETAIL_H);
+      const viewH = maxed ? body.clientHeight : Math.max(body.clientHeight, bodyH + detailH);
+      const target = revealScrollTop(body.scrollTop, viewH, top, top + ROW + detailH);
       if (target === body.scrollTop) return;
       if (typeof body.scrollTo === "function") body.scrollTo({ top: target, behavior: reducedMotion() ? "auto" : "smooth" });
       else body.scrollTop = target;
@@ -637,7 +644,8 @@ function RepoTileImpl({
 
   const lx = (lane: number) => PAD + lane * LANE_W;
   const graphW = PAD * 2 + (graph.laneCount - 1) * LANE_W + 4;
-  const cols = compact ? `${graphW}px minmax(0,1fr) 62px` : `${graphW}px minmax(0,1fr) 92px 72px 62px`;
+  // The text columns grow with 글자 크기 so their text keeps fitting; the graph column keeps its lane geometry.
+  const cols = compact ? `${graphW}px minmax(0,1fr) ${px(62)}` : `${graphW}px minmax(0,1fr) ${px(92)} ${px(72)} ${px(62)}`;
 
   const endLabel = (sha: string) => (sha === WORKTREE ? "작업 디렉터리" : shortSha(sha));
   const rangeLabel = (aSha: string, bSha: string | null) => {
@@ -661,7 +669,7 @@ function RepoTileImpl({
     const dels = list.reduce((n, f) => n + (f.deletions ?? 0), 0);
     const label = rangeLabel(aSha, bSha);
     return (
-      <div className={`detail${compact ? " stacked" : ""}`} style={{ marginLeft: compact ? 24 : graphW, height: DETAIL_H - 8 }}>
+      <div className={`detail${compact ? " stacked" : ""}`} style={{ marginLeft: compact ? 24 : graphW, height: detailH - 8 }}>
         <div className="detail-meta">
           <div className="detail-title">{r ? `범위 ${endLabel(r.from)} … ${endLabel(r.to)} · 커밋 ${r.shas.size}개` : b ? `${label} 비교` : a.subject}</div>
           <dl>
@@ -913,7 +921,7 @@ function RepoTileImpl({
           ...(customH ? { containIntrinsicSize: `auto ${bodyH + 100}px` } : {}),
         }),
       }}
-      className={`tile size-${size}${customH ? " sized" : ""}${drop ? ` drop-${drop}` : ""}${ROW < BASE_ROW ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${dimmed ? " dimmed" : ""}${seen ? " seen" : ""}`}
+      className={`tile size-${size}${customH ? " sized" : ""}${drop ? ` drop-${drop}` : ""}${ROW < baseRow ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${dimmed ? " dimmed" : ""}${seen ? " seen" : ""}`}
       onPointerDown={acknowledge} onKeyDownCapture={acknowledge}>
       <header className="tile-head">
         <div className="tile-line">
@@ -1081,7 +1089,7 @@ function RepoTileImpl({
         <span>커밋</span>
       </div>
 
-      <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: detailOpen ? `calc(var(--body-h) + ${DETAIL_H}px)` : "var(--body-h)" }}>
+      <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: detailOpen ? `calc(var(--body-h) + ${detailH}px)` : "var(--body-h)" }}>
         {pendingCount > 0 && (
           <div className="new-pill-wrap">
             <button className="new-pill" onClick={jumpToNew}>↑ 새 커밋 {pendingCount}</button>

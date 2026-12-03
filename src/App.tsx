@@ -7,7 +7,7 @@ import { DiffDrawer } from "./components/DiffDrawer";
 import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
 import { ThemePanel } from "./components/ThemePanel";
-import { AboutSection, SettingsDialog, SettingsRow, SettingsSection } from "./components/Settings";
+import { AboutSection, FontSizeControl, SettingsDialog, SettingsRow, SettingsSection } from "./components/Settings";
 import { formatAgo } from "./lib/time";
 import { applyOrder, sortPaths, type SortMode } from "./lib/order";
 import {
@@ -21,7 +21,9 @@ import { freshView, normalizeFilter, type Filter } from "./lib/filter";
 import { gitIdentity, openIn, type Identity, type RepoLog } from "./lib/git";
 import type { PaletteCommand } from "./lib/palette";
 import { withViewTransition } from "./lib/transition";
-import { normalizeDensity, normalizeZoom, ROW_HEIGHT, stepZoom, zoomLabel, type Density } from "./lib/zoom";
+import { normalizeDensity, normalizeZoom, stepZoom, zoomLabel, type Density } from "./lib/zoom";
+import { FONT_MAX, FONT_MIN, fontScale, rowHeight } from "./lib/font";
+import { useFontSize } from "./hooks/useFontSize";
 import { findTrunk, nameCommits } from "./lib/graph";
 import { isTypingTarget } from "./lib/nav";
 import { normalizeLabels, repoSearchText, repoTitle, withLabel, type RepoLabel, type RepoLabels } from "./lib/alias";
@@ -104,6 +106,7 @@ export default function App() {
   const [cursor, setCursor] = useState(-1);
   const [density, setDensity] = useStored<Density>("rgb.density", "comfortable", normalizeDensity);
   const [zoom, setZoom] = useStored<number>("rgb.zoom", 1, normalizeZoom);
+  const [fontSize, setFontSize] = useFontSize();
   const [labels, setLabels] = useStored<RepoLabels>("rgb.labels", {}, normalizeLabels);
   const [laneTheme, setLaneTheme] = useStored<LaneTheme>("rgb.laneTheme", DEFAULT_THEME, normalizeLaneTheme);
   // Layout effect so a saved theme is in place before the first paint.
@@ -666,7 +669,8 @@ export default function App() {
                   seen={seenInFilter.has(r.path)}
                   muteMerges={muteMerges}
                   muteNonAncestors={muteNonAncestors}
-                  rowH={ROW_HEIGHT[density]}
+                  rowH={rowHeight(density, fontSize)}
+                  fontScale={fontScale(fontSize)}
                   onPathFilter={board.setPathFilter}
                   onToggleMax={onToggleMax}
                   onMarkSeen={board.markSeen}
@@ -713,9 +717,11 @@ export default function App() {
                   <button className="seg" aria-label="화면 확대" title="화면 확대 (⌘+)" onClick={() => changeZoom(stepZoom(zoom, 1))}>+</button>
                 </div>
               } />
+            <SettingsRow label="글자 크기" hint={`UI 글자와 커밋 행 높이를 함께 조절합니다 (${FONT_MIN}–${FONT_MAX}px)`}
+              control={<FontSizeControl value={fontSize} onChange={setFontSize} />} />
           </SettingsSection>
           <SettingsSection title="그래프">
-            <SettingsRow label="행 간격" hint={density === "compact" ? "행 높이 20px: 한 타일에 더 많은 커밋" : "행 높이 26px"}
+            <SettingsRow label="행 간격" hint={density === "compact" ? `행 높이 ${rowHeight("compact", fontSize)}px: 한 타일에 더 많은 커밋` : `행 높이 ${rowHeight("comfortable", fontSize)}px`}
               control={
                 <div role="group" aria-label="행 간격" className="seg-group">
                   {(["comfortable", "compact"] as const).map((d) => (

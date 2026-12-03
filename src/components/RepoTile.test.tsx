@@ -658,6 +658,40 @@ describe("RepoTile P2 interactions", () => {
     expect(tile.style.getPropertyValue("--row-h")).toBe("20px");
     expect(tile.className).toContain("dense");
   });
+
+  it("scales the body with the font and keeps density, not font size, deciding dense", () => {
+    const props = {
+      repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
+    };
+    const view = render(<RepoTile {...props} rowH={33} fontScale={18 / 14} bodyH={12 * 26 + 8} log={state(base)} />);
+    const tile = view.container.querySelector("article")!;
+    expect(tile.style.getPropertyValue("--row-h")).toBe("33px");
+    expect(tile.className).not.toContain("dense");
+    expect(tile.style.getPropertyValue("--body-h")).toBe(`${12 * 33 + 8}px`);
+    view.rerender(<RepoTile {...props} rowH={26} fontScale={18 / 14} bodyH={12 * 26 + 8} log={state(base)} />);
+    expect(tile.className).toContain("dense");
+    view.rerender(<RepoTile {...props} rowH={20} fontScale={11 / 14} bodyH={12 * 26 + 8} log={state(base)} />);
+    expect(tile.className).not.toContain("dense");
+    expect(tile.style.getPropertyValue("--body-h")).toBe(`${12 * 20 + 8}px`);
+  });
+
+  it("widens the text columns with the font but keeps the graph column", () => {
+    const props = {
+      repo: { path: "/w/sample", name: "sample" }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
+    };
+    const cols = (c: HTMLElement) => (c.querySelector(".head-row") as HTMLElement).style.gridTemplateColumns.split(" ");
+    const view = render(<RepoTile {...props} compact={false} rowH={26} fontScale={1} log={state(base)} />);
+    const [graph1, ...rest1] = cols(view.container);
+    expect(rest1.slice(-3)).toEqual(["92px", "72px", "62px"]);
+    view.rerender(<RepoTile {...props} compact={false} rowH={33} fontScale={18 / 14} log={state(base)} />);
+    const [graph2, ...rest2] = cols(view.container);
+    expect(graph2).toBe(graph1);
+    expect(rest2.slice(-3)).toEqual(["118px", "93px", "80px"]);
+    view.rerender(<RepoTile {...props} compact rowH={33} fontScale={18 / 14} log={state(base)} />);
+    expect(cols(view.container).slice(-2)).toEqual(["1fr)", "80px"]);
+  });
 });
 
 describe("RepoTile P2 review fixes", () => {
