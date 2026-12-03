@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { RepoTile, REVEAL_EVENT } from "./RepoTile";
 import type { FileChange, RepoLog } from "../lib/git";
@@ -1033,5 +1033,72 @@ describe("RepoTile narrow layout", () => {
     expect(row.querySelectorAll(".pill-sync")).toHaveLength(1);
     expect(row.querySelector(".pill-sync")!.closest(".pill")!.textContent).toContain("main");
     expect(row.querySelector(".pill-remote")!.classList.contains("pill")).toBe(true);
+  });
+});
+
+// Last in the file: a flash takes one of the module-wide stagger slots, which earlier tests count on.
+describe("RepoTile live updates with an open detail", () => {
+  const withNew = repoLog([commit("ddddddd1", ["ccccccc1"], 400, [main], "추가된 커밋"), ...base.commits.map((c) => ({ ...c, refs: [] }))]);
+
+  // jsdom has no layout: give the body a fixed viewport whose content is only as tall as its bottom padding allows,
+  // and clamp scrollTop the way a browser does, so a short tile with no scroll room can be modelled.
+  const shortBody = (el: HTMLDivElement, content: number, view = content) => {
+    let top = 0;
+    const height = () => content + (parseFloat(el.style.paddingBottom) || 0);
+    const max = () => Math.max(0, height() - view);
+    const rows = el.querySelector(".rows") as HTMLElement;
+    Object.defineProperty(rows, "offsetHeight", { configurable: true, get: () => content - 8 });
+    Object.defineProperty(el, "clientHeight", { configurable: true, get: () => view });
+    Object.defineProperty(el, "scrollHeight", { configurable: true, get: height });
+    Object.defineProperty(el, "scrollTop", { configurable: true, get: () => Math.min(top, max()), set: (v: number) => (top = Math.max(0, Math.min(v, max()))) });
+  };
+
+  it("keeps an open detail anchored in a tile that cannot scroll by adding room below", () => {
+    const { view, rerender } = setup();
+    const el = body(view.container);
+    shortBody(el, 300);
+    fireEvent.click(row("두 번째 커밋"));
+    rerender(state(withNew));
+    expect(el.scrollTop).toBe(26);
+    expect(el.style.paddingBottom).toBe("34px");
+    expect(screen.getByRole("button", { name: "↑ 새 커밋 1" })).toBeTruthy();
+  });
+
+  it("drops the pill and the extra room when the detail closes and the new rows are back on screen", () => {
+    const { view, rerender } = setup();
+    const el = body(view.container);
+    shortBody(el, 300);
+    row("두 번째 커밋").focus();
+    fireEvent.keyDown(row("두 번째 커밋"), { key: "Enter" });
+    rerender(state(withNew));
+    expect(screen.getByRole("button", { name: "↑ 새 커밋 1" })).toBeTruthy();
+    fireEvent.keyDown(row("두 번째 커밋"), { key: "Escape" });
+    expect(el.style.paddingBottom).toBe("");
+    expect(el.scrollTop).toBe(0);
+    expect(screen.queryByRole("button", { name: /↑ 새 커밋/ })).toBeNull();
+  });
+
+  it("shows no pill when an update lands while a detail is open but the new rows stay in view", () => {
+    const { view, rerender } = setup();
+    const el = body(view.container);
+    let top = 0;
+    // A fresh flash burst: earlier tests in this file used up the stagger slots within the same second.
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    onTestFinished(() => now.mockRestore());
+    // A webview that ignores the anchored scrollTop: the new row is inserted on screen.
+    Object.defineProperty(el, "scrollTop", { configurable: true, get: () => top, set: () => (top = 0) });
+    fireEvent.click(row("두 번째 커밋"));
+    rerender(state(withNew));
+    expect(el.scrollTop).toBe(0);
+    expect(screen.queryByRole("button", { name: /↑ 새 커밋/ })).toBeNull();
+    expect(row("추가된 커밋").className).toContain("row-new");
+  });
+
+  it("renders the pill outside the scrolling rows so it never covers one", () => {
+    const { view, rerender } = setup();
+    body(view.container).scrollTop = 52;
+    rerender(state(withNew));
+    const pill = screen.getByRole("button", { name: "↑ 새 커밋 1" });
+    expect(body(view.container).contains(pill)).toBe(false);
   });
 });

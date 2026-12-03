@@ -34,25 +34,41 @@ function judgeable(prev: RepoLog, next: RepoLog, sha: string) {
   return old.time >= floor;
 }
 
+// Presence in the log is not enough: the log spans every branch, remote and tag, so an amended pushed commit stays in it
+// through origin/<branch>. Only the parent walk from the new tip tells a fast-forward from a rewrite.
+function reaches(next: RepoLog, from: string, target: string) {
+  const parents = new Map(next.commits.map((c) => [c.sha, c.parents]));
+  const seen = new Set<string>();
+  const stack = [from];
+  while (stack.length) {
+    const sha = stack.pop()!;
+    if (sha === target) return true;
+    if (seen.has(sha)) continue;
+    seen.add(sha);
+    stack.push(...(parents.get(sha) ?? []));
+  }
+  return false;
+}
+
 // A ref that still exists but no longer reaches the commit it pointed at was forced: force-push, rebase, amend, reset.
 // A deleted branch is not a rewrite, so the plan's "old top sha is gone" test is applied per ref rather than to the log top.
-function refRewritten(prev: RepoLog, next: RepoLog, after: Set<string>) {
+function refRewritten(prev: RepoLog, next: RepoLog) {
   const before = refTargets(prev, refId);
   return [...refTargets(next, refId)].some(([id, sha]) => {
     const old = before.get(id);
-    return old !== undefined && old !== sha && !after.has(old) && judgeable(prev, next, old);
+    return old !== undefined && old !== sha && !reaches(next, sha, old) && judgeable(prev, next, old);
   });
 }
 
 export function diffLogs(prev: RepoLog, next: RepoLog): LogChange {
   const before = new Set(prev.commits.map((c) => c.sha));
-  const after = new Set(next.commits.map((c) => c.sha));
   const added = next.commits.filter((c) => !before.has(c.sha)).map((c) => c.sha);
   const branchFrom = prev.branch !== next.branch ? prev.branch ?? DETACHED : null;
   // A checkout leaves the old HEAD behind on purpose (and `checkout main && branch -D feat` drops it): not a rewrite.
   // Only HEAD moving within the same branch to a commit that replaced the old one counts (amend, rebase, reset).
-  const headRewritten = !branchFrom && !!prev.head && prev.head !== next.head && !after.has(prev.head) && judgeable(prev, next, prev.head);
-  const rewritten = headRewritten || refRewritten(prev, next, after);
+  const headRewritten =
+    !branchFrom && !!prev.head && prev.head !== next.head && !(next.head && reaches(next, next.head, prev.head)) && judgeable(prev, next, prev.head);
+  const rewritten = headRewritten || refRewritten(prev, next);
   const prevRefs = refTargets(prev);
   const movedRefs = [...refTargets(next)].filter(([name, sha]) => prevRefs.get(name) !== sha).map(([name]) => name);
   return { added, rewritten, branchFrom, movedRefs };

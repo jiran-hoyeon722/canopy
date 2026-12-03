@@ -11,7 +11,7 @@ import { pillMoved, splitPills, toPills, type Pill } from "../lib/pills";
 import { rangeDiff } from "../lib/range";
 import { createStagger } from "../lib/schedule";
 import { minuteClock, useClockWhile } from "../lib/clock";
-import { anchoredScrollTop, clampMenu, revealScrollTop, type RowLayout } from "../lib/scroll";
+import { anchorSlack, anchoredScrollTop, clampMenu, revealScrollTop, rowAnchoredScrollTop, trimSlack, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { ALL_COLUMNS, bodyPx, headWraps, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SUB_COLS, sizeLabel, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
 import type { ResizeAxis } from "../hooks/useTileResize";
@@ -45,6 +45,8 @@ export const REVEAL_EVENT = "rgb-reveal";
 
 // Shared by every tile: a fetch-all that updates many repos animates at most three of them.
 const rowSlots = createStagger(3, 80, 1_000);
+// .tile-body's padding-bottom in styles.css.
+const BODY_PAD = 8;
 
 const reducedMotion = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -205,6 +207,7 @@ function RepoTileImpl({
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
   const prevFilterRef = useRef(pathFilter);
   const quietDrop = useRef(false);
+  const slackRef = useRef(0);
   const filterInput = useRef<HTMLInputElement>(null);
   const [labelDraft, setLabelDraft] = useState<{ alias: string; emoji: string } | null>(null);
   const labelBtn = useRef<HTMLButtonElement>(null);
@@ -337,6 +340,25 @@ function RepoTileImpl({
     [later],
   );
 
+  // Set on the element directly: it must land before paint, in the same layout pass that sets scrollTop.
+  const setSlack = useCallback((px: number) => {
+    slackRef.current = px;
+    const body = bodyRef.current;
+    if (body) body.style.paddingBottom = px ? `${BODY_PAD + px}px` : "";
+  }, []);
+  // scrollHeight cannot be used: it never drops below clientHeight, hiding the empty space under a short list.
+  const contentH = (body: HTMLElement) => {
+    const rows = body.querySelector<HTMLElement>(".rows");
+    return rows ? rows.offsetTop + rows.offsetHeight + BODY_PAD : body.scrollHeight - slackRef.current;
+  };
+
+  // Closing the detail ends the anchoring the slack was for; a pill for rows already on screen would only cover them.
+  useLayoutEffect(() => {
+    if (sel.a) return;
+    if (slackRef.current) setSlack(0);
+    if ((bodyRef.current?.scrollTop ?? 0) < ROW) setPendingNew((p) => (p.length ? [] : p));
+  }, [sel.a, ROW, setSlack]);
+
   // A density or 글자 크기 switch changes the row height; the next live update must anchor against the height on screen.
   useLayoutEffect(() => {
     if (layoutRef.current) layoutRef.current = { ...layoutRef.current, openSha: sel.a, row: ROW, detail: detailH };
@@ -356,6 +378,7 @@ function RepoTileImpl({
     // A different path filter is a different list, not news: start from the top and announce nothing.
     if (filterChanged) {
       quietDrop.current = true;
+      setSlack(0);
       body.scrollTop = 0;
       setPendingNew([]);
       return;
@@ -363,7 +386,13 @@ function RepoTileImpl({
 
     const atTop = body.scrollTop < ROW;
     const calm = atTop && !sel.a && !menu;
-    if (!calm) body.scrollTop = anchoredScrollTop(prev, next, body.scrollTop);
+    if (!calm) {
+      const want = (sel.a ? rowAnchoredScrollTop(prev, next, body.scrollTop, body.clientHeight, sel.a) : null) ?? anchoredScrollTop(prev, next, body.scrollTop);
+      setSlack(anchorSlack(want, contentH(body), body.clientHeight, slackRef.current));
+      body.scrollTop = want;
+    }
+    // Rows that landed inside the viewport need no "↑ 새 커밋" pill: there is nothing above to jump to.
+    const hidden = !calm && body.scrollTop >= ROW;
 
     const ch = diffLogs(prevData, data);
     if (!hasChange(ch)) return;
@@ -374,7 +403,7 @@ function RepoTileImpl({
       setOffscreenMark(true);
     }
     if (ch.added.length) {
-      if (!calm) setPendingNew((p) => [...p, ...ch.added.filter((s) => !p.includes(s))]);
+      if (hidden) setPendingNew((p) => [...p, ...ch.added.filter((s) => !p.includes(s))]);
       else if (visible) {
         const delay = rowSlots();
         if (delay !== null) flash(ch.added, delay);
@@ -529,7 +558,9 @@ function RepoTileImpl({
 
   const onScroll = () => {
     if (morePop) setMorePop(null);
-    if (pendingNew.length && (bodyRef.current?.scrollTop ?? 0) < ROW) setPendingNew([]);
+    const body = bodyRef.current;
+    if (body && slackRef.current) setSlack(trimSlack(body.scrollTop, contentH(body), body.clientHeight, slackRef.current));
+    if (pendingNew.length && (body?.scrollTop ?? 0) < ROW) setPendingNew([]);
   };
 
   const jumpToNew = () => {
@@ -1138,12 +1169,13 @@ function RepoTileImpl({
         {fit.sha && <span>커밋</span>}
       </div>
 
+      {/* Over the column header rather than the rows, so it never hides a commit. */}
+      {pendingCount > 0 && (
+        <div className="new-pill-wrap">
+          <button className="new-pill" data-tip="맨 위의 새 커밋으로 이동" onClick={jumpToNew}>↑ 새 커밋 {pendingCount}</button>
+        </div>
+      )}
       <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: detailOpen ? `calc(var(--body-h) + ${detailH}px)` : "var(--body-h)" }}>
-        {pendingCount > 0 && (
-          <div className="new-pill-wrap">
-            <button className="new-pill" data-tip="맨 위의 새 커밋으로 이동" onClick={jumpToNew}>↑ 새 커밋 {pendingCount}</button>
-          </div>
-        )}
         {!data && log?.error && <p className="error pad">{log.error}</p>}
         {((firstLoad && skeleton) || (items.length > 0 && !near)) && <Skeleton cols={cols} />}
         {data && items.length === 0 && <p className="hint pad">{pathFilter ? "이 경로를 바꾼 커밋이 없습니다." : "아직 커밋이 없습니다."}</p>}

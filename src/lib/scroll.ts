@@ -28,6 +28,17 @@ export function anchoredScrollTop(prev: RowLayout, next: RowLayout, scrollTop: n
   return scrollTop;
 }
 
+// The scrollTop that keeps `sha`'s row (and the detail open under it) where it was, or null when that row was not on
+// screen or is gone, in which case the row at the top of the viewport is the better anchor.
+export function rowAnchoredScrollTop(prev: RowLayout, next: RowLayout, scrollTop: number, viewH: number, sha: string): number | null {
+  const i = prev.shas.indexOf(sha);
+  const j = next.shas.indexOf(sha);
+  if (i < 0 || j < 0) return null;
+  const top = rowTop(prev, i);
+  if (top + prev.row <= scrollTop || top >= scrollTop + viewH) return null;
+  return Math.max(0, scrollTop + rowTop(next, j) - top);
+}
+
 export function clampMenu(x: number, y: number, w: number, h: number, vw: number, vh: number, margin = 8) {
   const left = x + w + margin > vw ? Math.max(margin, x - w) : x;
   const top = y + h + margin > vh ? Math.max(margin, y - h) : y;
@@ -39,4 +50,16 @@ export function revealScrollTop(scrollTop: number, viewH: number, top: number, b
   if (bottom - top >= viewH || top < scrollTop) return Math.max(0, top);
   if (bottom > scrollTop + viewH) return bottom - viewH;
   return scrollTop;
+}
+
+// Extra bottom space a body needs so `want` is a reachable scrollTop. `contentH` is the body's own content height without
+// the slack. A short tile has no scroll room, and the browser would clamp an anchored scrollTop to 0, pushing the open
+// detail down by every inserted row.
+export function anchorSlack(want: number, contentH: number, clientHeight: number, slack: number) {
+  return Math.max(slack, Math.ceil(want + clientHeight - contentH));
+}
+
+// The part of the slack still on screen; the rest can go without moving anything the user sees.
+export function trimSlack(scrollTop: number, contentH: number, clientHeight: number, slack: number) {
+  return Math.max(0, Math.min(slack, Math.ceil(scrollTop + clientHeight - contentH)));
 }
