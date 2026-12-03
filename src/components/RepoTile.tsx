@@ -11,6 +11,7 @@ import { pillMoved, splitPills, toPills, type Pill } from "../lib/pills";
 import { rangeDiff } from "../lib/range";
 import { createStagger } from "../lib/schedule";
 import { anchoredScrollTop, clampMenu, revealScrollTop, type RowLayout } from "../lib/scroll";
+import { EMOJI_PRESETS, lastGrapheme, type RepoLabel } from "../lib/alias";
 import { highlightRanges } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
 import { transitionName } from "../lib/transition";
@@ -56,6 +57,8 @@ export interface TileSearch {
 
 interface Props {
   repo: RepoInfo;
+  label?: RepoLabel;
+  onLabel?: (path: string, label: RepoLabel | null) => void;
   log?: LogState;
   compact: boolean;
   maxed: boolean;
@@ -127,7 +130,7 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
 }
 
 function RepoTileImpl({
-  repo, log, compact, maxed, showRemote, freshCount, periodic, fetching, fetchError, now, search, activeMatch, dimmed, seen, rowH = BASE_ROW,
+  repo, label, onLabel, log, compact, maxed, showRemote, freshCount, periodic, fetching, fetchError, now, search, activeMatch, dimmed, seen, rowH = BASE_ROW,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
 }: Props) {
   const [sel, setSel] = useState<Selection>({ a: null, b: null });
@@ -168,6 +171,8 @@ function RepoTileImpl({
   const prevFilterRef = useRef(pathFilter);
   const quietDrop = useRef(false);
   const filterInput = useRef<HTMLInputElement>(null);
+  const [labelDraft, setLabelDraft] = useState<{ alias: string; emoji: string } | null>(null);
+  const labelBtn = useRef<HTMLButtonElement>(null);
   const menuNow = useRef(menu);
   menuNow.current = menu;
 
@@ -818,6 +823,15 @@ function RepoTileImpl({
     setFilterDraft(null);
   };
 
+  const openLabel = () => {
+    if (onLabel) setLabelDraft({ alias: label?.alias ?? "", emoji: label?.emoji ?? "" });
+  };
+  const closeLabel = (next?: RepoLabel | null) => {
+    if (next !== undefined) onLabel?.(repo.path, next);
+    setLabelDraft(null);
+    requestAnimationFrame(() => labelBtn.current?.focus());
+  };
+
   return (
     <article ref={articleRef} data-path={repo.path}
       style={{ viewTransitionName: transitionName(repo.path), ["--row-h" as string]: `${ROW}px` }}
@@ -825,7 +839,11 @@ function RepoTileImpl({
       onPointerDown={acknowledge} onKeyDownCapture={acknowledge}>
       <header className="tile-head">
         <div className="tile-line">
-          <h2 className="tile-name trunc grow">{repo.name}</h2>
+          <h2 className="tile-name trunc grow" onDoubleClick={openLabel} title={onLabel ? "더블클릭해 별칭·이모지 편집" : undefined}>
+            {label?.emoji && <span className="tile-emoji">{label.emoji}</span>}
+            {label?.alias ?? repo.name}
+            {label?.alias && <span className="tile-real">{repo.name}</span>}
+          </h2>
           {log?.slow && <span className="slow-dot" title="갱신 중" aria-label="갱신 중" />}
           {log?.error && data && (
             <span className="warn-icon" role="img" aria-label="갱신 실패" title={`마지막 갱신 실패: ${log.error}`}>
@@ -845,6 +863,12 @@ function RepoTileImpl({
                 requestAnimationFrame(() => filterInput.current?.focus());
               }}>
               <Icon name="filter" />
+            </button>
+          )}
+          {onLabel && (
+            <button ref={labelBtn} className={`icon-btn${labelDraft ? " on" : ""}`} aria-label="별칭·이모지 편집" aria-expanded={!!labelDraft} title="별칭·이모지 편집"
+              onClick={() => (labelDraft ? closeLabel() : openLabel())}>
+              <Icon name="edit" />
             </button>
           )}
           <button className="icon-btn" aria-label="새로고침" onClick={() => onRefresh(repo.path)} disabled={log?.loading}>
@@ -874,6 +898,39 @@ function RepoTileImpl({
         </div>
       </header>
 
+      {labelDraft && (
+        <form className="label-bar" aria-label="별칭·이모지 편집"
+          onSubmit={(e) => { e.preventDefault(); closeLabel(labelDraft); }}
+          onKeyDown={(e) => {
+            if (e.key !== "Escape") return;
+            e.preventDefault();
+            e.stopPropagation();
+            closeLabel();
+          }}>
+          <div className="label-fields">
+            <label className="sr" htmlFor={`${noteId}-emoji`}>이모지</label>
+            <input id={`${noteId}-emoji`} className="path-input label-emoji" value={labelDraft.emoji} placeholder="🙂" title="이모지 (⌃⌘Space로 입력기 열기)"
+              onChange={(e) => setLabelDraft({ ...labelDraft, emoji: lastGrapheme(e.target.value) })} />
+            <label className="sr" htmlFor={`${noteId}-alias`}>별칭</label>
+            <input id={`${noteId}-alias`} className="path-input" value={labelDraft.alias} placeholder={`별칭 (실제 이름: ${repo.name})`} maxLength={60} autoFocus
+              onChange={(e) => setLabelDraft({ ...labelDraft, alias: e.target.value })} />
+          </div>
+          <div className="emoji-grid" role="group" aria-label="자주 쓰는 이모지">
+            {EMOJI_PRESETS.map((em) => (
+              <button key={em} type="button" className={`emoji-btn${labelDraft.emoji === em ? " on" : ""}`} aria-label={`이모지 ${em}`} aria-pressed={labelDraft.emoji === em}
+                onClick={() => setLabelDraft({ ...labelDraft, emoji: labelDraft.emoji === em ? "" : em })}>
+                {em}
+              </button>
+            ))}
+          </div>
+          <div className="label-actions">
+            {(label?.alias || label?.emoji) && <button type="button" className="link-btn" onClick={() => closeLabel(null)}>지우기</button>}
+            <span className="grow" />
+            <button type="button" className="link-btn" onClick={() => closeLabel()}>취소</button>
+            <button type="submit" className="link-btn">저장</button>
+          </div>
+        </form>
+      )}
       {filterDraft !== null && (
         <form className="path-bar" onSubmit={(e) => { e.preventDefault(); applyFilter(); }}>
           <label className="sr" htmlFor={`${noteId}-path`}>경로 필터</label>

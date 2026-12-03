@@ -630,3 +630,66 @@ describe("RepoTile P2 review fixes", () => {
     expect(row("작업 중 변경 2개 \\(레포 전체\\)")).toBeTruthy();
   });
 });
+
+describe("RepoTile alias and emoji", () => {
+  const props = () => ({
+    repo: { path: "/w/sample", name: "sample" },
+    log: state(base),
+    compact: false,
+    maxed: false,
+    showRemote: true,
+    freshCount: 0,
+    fetching: false,
+    onToggleMax: vi.fn(),
+    onMarkSeen: vi.fn(),
+    onRefresh: vi.fn(),
+    onFetch: vi.fn(),
+    onOpenDiff: vi.fn(),
+    onLabel: vi.fn(),
+  });
+
+  it("shows the emoji and alias with the real name still visible", () => {
+    render(<RepoTile {...props()} label={{ alias: "메인 웹", emoji: "🚀" }} />);
+    const heading = screen.getByRole("heading", { level: 2 });
+    expect(heading.textContent).toBe("🚀메인 웹sample");
+    expect(heading.querySelector(".tile-real")?.textContent).toBe("sample");
+  });
+
+  it("saves an alias and a preset emoji from the editor", () => {
+    const p = props();
+    render(<RepoTile {...p} />);
+    fireEvent.click(screen.getByRole("button", { name: "별칭·이모지 편집" }));
+    const alias = screen.getByLabelText("별칭");
+    expect(document.activeElement).toBe(alias);
+    fireEvent.change(alias, { target: { value: "  사이드 " } });
+    fireEvent.click(screen.getByRole("button", { name: "이모지 🔥" }));
+    expect(screen.getByRole("button", { name: "이모지 🔥" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    expect(p.onLabel).toHaveBeenCalledWith("/w/sample", { alias: "  사이드 ", emoji: "🔥" });
+    expect(screen.queryByLabelText("별칭")).toBeNull();
+  });
+
+  it("keeps only the last emoji typed into the free input", () => {
+    render(<RepoTile {...props()} />);
+    fireEvent.click(screen.getByRole("button", { name: "별칭·이모지 편집" }));
+    const emoji = screen.getByLabelText("이모지") as HTMLInputElement;
+    fireEvent.change(emoji, { target: { value: "🚀🐳" } });
+    expect(emoji.value).toBe("🐳");
+  });
+
+  it("opens on a double-click of the name, cancels with Escape and clears with 지우기", () => {
+    const p = props();
+    const { rerender } = render(<RepoTile {...p} label={{ alias: "웹" }} />);
+    fireEvent.doubleClick(screen.getByRole("heading", { level: 2 }));
+    const alias = screen.getByLabelText("별칭") as HTMLInputElement;
+    expect(alias.value).toBe("웹");
+    fireEvent.keyDown(alias, { key: "Escape" });
+    expect(screen.queryByLabelText("별칭")).toBeNull();
+    expect(p.onLabel).not.toHaveBeenCalled();
+
+    rerender(<RepoTile {...p} label={{ alias: "웹" }} />);
+    fireEvent.click(screen.getByRole("button", { name: "별칭·이모지 편집" }));
+    fireEvent.click(screen.getByRole("button", { name: "지우기" }));
+    expect(p.onLabel).toHaveBeenCalledWith("/w/sample", null);
+  });
+});
