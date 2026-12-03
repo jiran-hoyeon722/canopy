@@ -94,6 +94,12 @@ describe("buttons", () => {
     await screen.findByText("app.ts");
     bad.push(...audit(seen));
 
+    // Commit context menu.
+    fireEvent.contextMenu(screen.getAllByRole("option", { name: /세 번째 커밋/ })[0], { clientX: 10, clientY: 10 });
+    await screen.findByRole("menu");
+    bad.push(...audit(seen));
+    fireEvent.click(screen.getByRole("button", { name: "메뉴 닫기" }));
+
     // Diff drawer.
     fireEvent.click(document.querySelector<HTMLButtonElement>(".detail .file-item")!);
     await screen.findByRole("dialog", { name: /diff/ });
@@ -111,7 +117,7 @@ describe("buttons", () => {
 
     expect(bad).toEqual([]);
     // The walk really reached each screen.
-    for (const name of ["git fetch", "별칭·이모지 편집", "새로고침", "이 경로만 보기: src/app.ts", "줄바꿈", "전체 화면", "글자 크게", "화면 확대", "GitHub에서 보기", "명령 팔레트 (⌘K)"]) {
+    for (const name of ["git fetch", "별칭·이모지 편집", "새로고침", "이 경로만 보기: src/app.ts", "줄바꿈", "전체 화면", "글자 크게", "화면 확대", "GitHub에서 보기", "명령 팔레트 (⌘K)", "커밋 해시 복사"]) {
       expect(seen, name).toContain(name);
     }
   });

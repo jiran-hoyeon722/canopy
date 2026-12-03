@@ -15,7 +15,7 @@ function setup() {
   return { fetch: screen.getByRole("button", { name: "git fetch" }), close: screen.getByRole("button", { name: "닫기" }), plain: screen.getByText("plain") };
 }
 
-const tip = () => document.querySelector<HTMLElement>("[role=tooltip]");
+const tip = () => document.querySelector<HTMLElement>("[role=tooltip]:not([hidden])");
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
@@ -88,5 +88,52 @@ describe("TooltipLayer", () => {
     act(() => close.focus());
     expect(tip()?.textContent).toBe("닫기");
     expect(close.hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("keeps the tooltip element mounted so describedby always names it", () => {
+    const { fetch } = setup();
+    const el = document.querySelector<HTMLElement>("[role=tooltip]");
+    expect(el?.hidden).toBe(true);
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => fetch.focus());
+    expect(fetch.getAttribute("aria-describedby")).toBe(el?.id);
+    expect(el?.textContent).toBe("모든 레포에서 git fetch");
+  });
+
+  it("follows a data-tip that changes while open and hides when it is removed", async () => {
+    const { fetch } = setup();
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => fetch.focus());
+    await act(async () => fetch.setAttribute("data-tip", "줄바꿈 끄기"));
+    expect(tip()?.textContent).toBe("줄바꿈 끄기");
+    await act(async () => fetch.removeAttribute("data-tip"));
+    expect(tip()).toBeNull();
+  });
+
+  it("hides when a key press removes the focused control", () => {
+    const { fetch } = setup();
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => fetch.focus());
+    fireEvent.keyDown(fetch, { key: "Enter" });
+    fetch.remove();
+    act(() => vi.advanceTimersByTime(0));
+    expect(tip()).toBeNull();
+  });
+
+  it("lets Esc close only the tip, not what is underneath", () => {
+    const { fetch } = setup();
+    const under = vi.fn();
+    window.addEventListener("keydown", under, true);
+    try {
+      fireEvent.keyDown(document.body, { key: "Tab" });
+      act(() => fetch.focus());
+      fireEvent.keyDown(fetch, { key: "Escape" });
+      expect(tip()).toBeNull();
+      expect(under).toHaveBeenCalledTimes(1);
+      fireEvent.keyDown(fetch, { key: "Escape" });
+      expect(under).toHaveBeenCalledTimes(2);
+    } finally {
+      window.removeEventListener("keydown", under, true);
+    }
   });
 });

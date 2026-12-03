@@ -750,7 +750,7 @@ export default function App() {
           <SettingsSection title="동기화">
             <SettingsRow label="자동 fetch" hint="원격 push를 확인하는 주기. 레포마다 0~30초씩 어긋나게 git fetch를 실행합니다"
               control={
-                <select className="select" aria-label="자동 fetch" value={board.fetchInterval} onChange={(e) => board.setFetchInterval(Number(e.target.value))}>
+                <select className="select" aria-label="자동 fetch" data-tip="원격 변경을 확인하려고 git fetch를 자동 실행할 주기" value={board.fetchInterval} onChange={(e) => board.setFetchInterval(Number(e.target.value))}>
                   {FETCH_INTERVALS.map((o) => <option key={o.ms} value={o.ms}>{o.label}</option>)}
                 </select>
               } />

@@ -28,8 +28,15 @@ export function TooltipLayer() {
     // Focus that follows a click shows nothing; only keyboard focus does, like :focus-visible.
     let pointerFocus = false;
 
+    // Re-reads the anchor's data-tip while it is open: toggles like 줄바꿈 change their text under a focused tip.
+    const watch = new MutationObserver(() => {
+      if (current) show(current);
+    });
+    let checkTimer: ReturnType<typeof setTimeout> | undefined;
+
     const hide = () => {
       clearTimeout(timer);
+      watch.disconnect();
       if (current) describe(current, id, false);
       current = null;
       setShown(null);
@@ -38,11 +45,15 @@ export function TooltipLayer() {
       clearTimeout(timer);
       const text = el.dataset.tip?.trim();
       if (!text || !el.isConnected) return hide();
-      if (current && current !== el) describe(current, id, false);
+      if (current !== el) {
+        if (current) describe(current, id, false);
+        watch.disconnect();
+        watch.observe(el, { attributes: true, attributeFilter: ["data-tip"] });
+      }
       current = el;
-      // A label that already says the same thing would be read twice.
-      if ((el.getAttribute("aria-label") ?? el.textContent?.trim()) !== text) describe(el, id, true);
       setShown({ el, text });
+      // A label that already says the same thing would be read twice.
+      describe(el, id, (el.getAttribute("aria-label") ?? el.textContent?.trim()) !== text);
     };
 
     const onOver = (e: PointerEvent) => {
@@ -51,6 +62,7 @@ export function TooltipLayer() {
       if (el === hovered) return;
       hovered = el;
       clearTimeout(timer);
+      if (current && !current.isConnected) hide();
       if (!el) return hide();
       if (el === current || e.buttons) return;
       timer = setTimeout(() => show(el), current ? 0 : TIP_DELAY_MS);
@@ -73,7 +85,18 @@ export function TooltipLayer() {
     };
     const onKey = (e: KeyboardEvent) => {
       pointerFocus = false;
-      if (e.key === "Escape") hide();
+      if (e.key === "Escape" && current) {
+        // Esc only dismisses the tip; the next one reaches the drawer, dialog or maximized tile underneath.
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return hide();
+      }
+      // A key can remove the focused control (e.g. Enter on '모두 확인'), and removal fires no focusout.
+      clearTimeout(checkTimer);
+      checkTimer = setTimeout(() => {
+        if (current && !current.isConnected) hide();
+        else if (current) setTick((t) => t + 1);
+      }, 0);
     };
     const onScroll = () => {
       if (current && current === document.activeElement) setTick((t) => t + 1);
@@ -86,19 +109,21 @@ export function TooltipLayer() {
     document.addEventListener("pointerdown", onDown, opts);
     document.addEventListener("focusin", onFocusIn, opts);
     document.addEventListener("focusout", onFocusOut, opts);
-    document.addEventListener("keydown", onKey, opts);
+    window.addEventListener("keydown", onKey, opts);
     document.addEventListener("input", hide, opts);
     window.addEventListener("scroll", onScroll, opts);
     window.addEventListener("resize", onScroll);
     return () => {
       clearTimeout(timer);
+      clearTimeout(checkTimer);
+      watch.disconnect();
       if (current) describe(current, id, false);
       document.removeEventListener("pointerover", onOver, opts);
       document.removeEventListener("pointerout", onOut, opts);
       document.removeEventListener("pointerdown", onDown, opts);
       document.removeEventListener("focusin", onFocusIn, opts);
       document.removeEventListener("focusout", onFocusOut, opts);
-      document.removeEventListener("keydown", onKey, opts);
+      window.removeEventListener("keydown", onKey, opts);
       document.removeEventListener("input", hide, opts);
       window.removeEventListener("scroll", onScroll, opts);
       window.removeEventListener("resize", onScroll);
@@ -113,11 +138,11 @@ export function TooltipLayer() {
     setPlace(placeTip(a, t, { width: window.innerWidth, height: window.innerHeight }));
   }, [shown, tick]);
 
-  if (!shown) return null;
+  // Always mounted, so an aria-describedby pointing here never names a missing element.
   return createPortal(
-    <div ref={tipRef} id={id} role="tooltip" className="tooltip" data-side={place?.side}
+    <div ref={tipRef} id={id} role="tooltip" className="tooltip" data-side={place?.side} hidden={!shown}
       style={place ? { left: place.left, top: place.top } : { left: 0, top: 0, visibility: "hidden" }}>
-      {shown.text}
+      {shown?.text}
     </div>,
     document.body,
   );
