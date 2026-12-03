@@ -1,3 +1,5 @@
+// @ts-expect-error type error without @types/node package
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { pillMoved, splitPills, toPills } from "./pills";
 import type { GitRef } from "./git";
@@ -50,5 +52,24 @@ describe("pillMoved", () => {
     expect(pillMoved(p, new Set(["origin/main"]))).toBe(true);
     expect(pillMoved(p, new Set(["main"]))).toBe(true);
     expect(pillMoved(p, new Set(["dev"]))).toBe(false);
+  });
+});
+
+describe("pill sizing in a crowded row", () => {
+  const css: string = readFileSync("src/styles.css", "utf8");
+  const rule = (sel: string) => css.match(new RegExp(`^${sel.replace(/\./g, "\\.")} \\{([^}]*)\\}`, "m"))?.[1] ?? "";
+
+  // Shrinking by flex-shrink weighs each pill by its full width, so a 446px name capped at 200px
+  // squeezed the short pill beside it down to a single letter.
+  it("shares the width evenly and caps each pill at its own text", () => {
+    expect(rule(".pill")).toMatch(/flex: \d+ 1 0;/);
+    expect(rule(".pill")).toMatch(/max-width: max-content;/);
+    expect(rule(".pill")).not.toMatch(/max-width: \d+px/);
+    expect(rule(".pill-label")).toMatch(/max-width: \d+px;/);
+  });
+
+  it("keeps short pills whole and lets popover pills size to their text", () => {
+    expect(rule(".pill.short")).toMatch(/flex: none;/);
+    expect(rule(".pill-pop .pill")).toMatch(/flex: none;/);
   });
 });
