@@ -1,0 +1,37 @@
+export interface Box {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface TipPlacement {
+  left: number;
+  top: number;
+  side: "top" | "bottom";
+}
+
+export const TIP_GAP = 6;
+export const TIP_MARGIN = 8;
+
+// Below the anchor by default; above when it would run off the bottom and fits (or fits better) above. Always kept inside the viewport.
+export function placeTip(anchor: Box, tip: { width: number; height: number }, view: { width: number; height: number }): TipPlacement {
+  const below = anchor.top + anchor.height + TIP_GAP;
+  const above = anchor.top - TIP_GAP - tip.height;
+  const roomBelow = view.height - TIP_MARGIN - below;
+  const roomAbove = above - TIP_MARGIN;
+  const side = roomBelow >= tip.height || roomBelow >= roomAbove ? "bottom" : "top";
+  const rawTop = side === "bottom" ? below : above;
+  const top = clamp(rawTop, TIP_MARGIN, view.height - TIP_MARGIN - tip.height);
+  const left = clamp(anchor.left + anchor.width / 2 - tip.width / 2, TIP_MARGIN, view.width - TIP_MARGIN - tip.width);
+  return { left: Math.round(left), top: Math.round(top), side };
+}
+
+const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(v, Math.max(min, max)));
+
+// Adds or removes one id in a space-separated aria-describedby list, keeping whatever the element already pointed to.
+export function withDescribedBy(current: string | null, id: string, on: boolean): string | null {
+  const ids = (current ?? "").split(/\s+/).filter((t) => t && t !== id);
+  if (on) ids.push(id);
+  return ids.length ? ids.join(" ") : null;
+}

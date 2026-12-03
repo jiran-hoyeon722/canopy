@@ -208,7 +208,7 @@ export function TerminalPanel({ state, height, onHeight, onSelect, onClose, onNe
   return (
     <section className="term-panel" aria-label="터미널" hidden={!shown} style={{ height }}>
       <div className="term-resize" role="separator" aria-orientation="horizontal" aria-label="터미널 높이 조절" tabIndex={0}
-        aria-valuenow={height} aria-valuemin={TERM_MIN_H} title="끌어서 높이 조절 · ↑ ↓"
+        aria-valuenow={height} aria-valuemin={TERM_MIN_H} data-tip="끌어서 높이 조절 · ↑ ↓"
         onPointerDown={startResize} onKeyDown={resizeKey} />
       <div className="term-bar">
         <div ref={tablist} role="tablist" aria-label="터미널 탭" className="term-tabs">
@@ -216,19 +216,19 @@ export function TerminalPanel({ state, height, onHeight, onSelect, onClose, onNe
             // A tablist may only own tabs: the X is mouse-only and keyboard users close the focused tab with Delete.
             <div key={t.key} role="presentation" className={`term-tab${t.key === active ? " on" : ""}`}>
               <button role="tab" id={`term-tab-${t.key}`} data-tab={t.key} aria-selected={t.key === active} aria-controls={`term-panel-${t.key}`}
-                aria-keyshortcuts="Delete" tabIndex={t.key === active ? 0 : -1} className="term-tab-label trunc" title={`${t.cwd ?? "홈 폴더"} · Delete로 닫기`}
+                aria-keyshortcuts="Delete" tabIndex={t.key === active ? 0 : -1} className="term-tab-label trunc" data-tip={`${t.cwd ?? "홈 폴더"} · Delete로 닫기`}
                 onClick={() => onSelect(t.key)} onKeyDown={(e) => tabKey(e, i)}>
                 {t.title}
               </button>
-              <span className="icon-btn sm term-tab-close" aria-hidden="true" title="닫기 (셸 종료)" data-close={t.key} onClick={() => onClose(t.key)}>
+              <span className="icon-btn sm term-tab-close" aria-hidden="true" data-tip="닫기 (셸 종료)" data-close={t.key} onClick={() => onClose(t.key)}>
                 <Icon name="close" size={12} />
               </span>
             </div>
           ))}
         </div>
-        <button className="icon-btn" aria-label="새 터미널" title="새 터미널" onClick={onNew}><Icon name="plus" size={14} /></button>
+        <button className="icon-btn" aria-label="새 터미널" data-tip="새 터미널" onClick={onNew}><Icon name="plus" size={14} /></button>
         <span className="grow" />
-        <button className="icon-btn" aria-label="터미널 패널 숨기기" title="숨기기 (⌃`) · 셸은 계속 실행됩니다" onClick={onHide}><Icon name="down" size={14} /></button>
+        <button className="icon-btn" aria-label="터미널 패널 숨기기" data-tip="숨기기 (⌃`) · 셸은 계속 실행됩니다" onClick={onHide}><Icon name="down" size={14} /></button>
       </div>
       {tabs.map((t) => (
         <div key={t.key} role="tabpanel" id={`term-panel-${t.key}`} aria-labelledby={`term-tab-${t.key}`} className="term-body" hidden={t.key !== active}>

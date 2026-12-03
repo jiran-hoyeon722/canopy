@@ -39,11 +39,11 @@ export function FontSizeControl({ value, onChange }: { value: number; onChange: 
   return (
     <div className="font-size-control">
       <div role="group" aria-label="글자 크기" className="seg-group">
-        <button className="seg" aria-label="글자 작게" title="글자 작게" disabled={value <= FONT_MIN} onClick={() => onChange(Math.max(FONT_MIN, value - 1))}>−</button>
+        <button className="seg" aria-label="글자 작게" data-tip="글자 작게 (1px씩)" disabled={value <= FONT_MIN} onClick={() => onChange(Math.max(FONT_MIN, value - 1))}>−</button>
         <output className="seg" aria-live="polite" aria-label="현재 글자 크기">{value}px</output>
-        <button className="seg" aria-label="글자 크게" title="글자 크게" disabled={value >= FONT_MAX} onClick={() => onChange(Math.min(FONT_MAX, value + 1))}>+</button>
+        <button className="seg" aria-label="글자 크게" data-tip="글자 크게 (1px씩)" disabled={value >= FONT_MAX} onClick={() => onChange(Math.min(FONT_MAX, value + 1))}>+</button>
       </div>
-      <button className="link-btn" title={`기본 크기 (${FONT_DEFAULT}px)로 되돌리기`} disabled={value === FONT_DEFAULT} onClick={() => onChange(FONT_DEFAULT)}>기본값</button>
+      <button className="link-btn" data-tip={`기본 크기 (${FONT_DEFAULT}px)로 되돌리기`} disabled={value === FONT_DEFAULT} onClick={() => onChange(FONT_DEFAULT)}>기본값</button>
     </div>
   );
 }
@@ -62,7 +62,7 @@ export function AboutSection() {
       <SettingsRow label="앱" control={<span className="set-value">{APP_NAME}</span>} />
       <SettingsRow label="버전" control={<span className="set-value mono">{version === undefined ? "…" : version ?? "알 수 없음"}</span>} />
       <SettingsRow label="소스 코드" hint={REPO_URL.replace("https://", "")}
-        control={<button className="btn" onClick={() => openUrl(REPO_URL).catch(() => {})}>GitHub에서 보기</button>} />
+        control={<button className="btn" data-tip="브라우저에서 소스 저장소 열기" onClick={() => openUrl(REPO_URL).catch(() => {})}>GitHub에서 보기</button>} />
     </SettingsSection>
   );
 }
@@ -111,7 +111,7 @@ export function SettingsDialog({ onClose, children }: { onClose: () => void; chi
       <div ref={dialogRef} className="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div className="row">
           <h2 id="settings-title" className="help-title grow">환경설정</h2>
-          <button ref={closeRef} className="icon-btn" aria-label="닫기" title="닫기 (Esc)" onClick={onClose}><Icon name="close" size={16} /></button>
+          <button ref={closeRef} className="icon-btn" aria-label="닫기" data-tip="닫기 (Esc)" onClick={onClose}><Icon name="close" size={16} /></button>
         </div>
         {children}
       </div>

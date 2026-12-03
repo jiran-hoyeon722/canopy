@@ -87,9 +87,9 @@ export function DiffDrawer({ req, onClose }: { req: DiffRequest; onClose: () => 
             <span className="small"><span className="add">+{file.additions}</span> <span className="del">−{file.deletions}</span></span>
           )}
           <span className="dim small" aria-hidden="true">j/k 파일 이동</span>
-          <button className={`icon-btn${wrap ? " on" : ""}`} aria-label="줄바꿈" aria-pressed={wrap} title="긴 줄 줄바꿈" onClick={() => setWrap((v) => !v)}><Icon name="wrap" size={16} /></button>
-          <button className={`icon-btn${full ? " on" : ""}`} aria-label="전체 화면" aria-pressed={full} title={full ? "원래 크기로" : "전체 화면"} onClick={() => setFull((v) => !v)}><Icon name={full ? "shrink" : "expand"} size={16} /></button>
-          <button ref={closeRef} className="icon-btn" aria-label="닫기" onClick={close}><Icon name="close" size={16} /></button>
+          <button className={`icon-btn${wrap ? " on" : ""}`} aria-label="줄바꿈" aria-pressed={wrap} data-tip={wrap ? "줄바꿈 끄기" : "긴 줄을 화면 너비에 맞춰 줄바꿈"} onClick={() => setWrap((v) => !v)}><Icon name="wrap" size={16} /></button>
+          <button className={`icon-btn${full ? " on" : ""}`} aria-label="전체 화면" aria-pressed={full} data-tip={full ? "원래 크기로" : "diff를 전체 화면으로 보기"} onClick={() => setFull((v) => !v)}><Icon name={full ? "shrink" : "expand"} size={16} /></button>
+          <button ref={closeRef} className="icon-btn" aria-label="닫기" data-tip="닫기 (Esc)" onClick={close}><Icon name="close" size={16} /></button>
         </header>
         <div className="drawer-body">
           <nav className="drawer-files" aria-label="파일">
