@@ -759,7 +759,7 @@ function RepoTileImpl({
         d = x1 === x2 ? `M${x1} ${y1}V${y2}` : `M${x1} ${y1}C${x1} ${(y1 + bend) / 2} ${x2} ${(y1 + bend) / 2} ${x2} ${bend}V${y2}`;
       }
       paths.push(
-        <path key={k} d={d} className={ed.name ? "lane-path" : undefined} stroke={ed.dashed ? VIRTUAL_COLOR : laneColor(ed.color)} strokeWidth={hot?.has(k) ? 4 : 2} fill="none" strokeDasharray={ed.dashed ? "3 3" : undefined}>
+        <path key={k} d={d} className={ed.name ? "lane-path" : undefined} style={{ stroke: ed.dashed ? VIRTUAL_COLOR : laneColor(ed.color) }} strokeWidth={hot?.has(k) ? 4 : 2} fill="none" strokeDasharray={ed.dashed ? "3 3" : undefined}>
           {ed.name && <title>{ed.name}</title>}
         </path>,
       );
@@ -778,7 +778,7 @@ function RepoTileImpl({
             const col = isWt ? VIRTUAL_COLOR : laneColor(r.color);
             return (
               <circle key={c.sha} className="dot" cx={lx(r.lane)} cy={ly(i)} r={on ? 5 : 4} opacity={isFaint(c.sha) ? 0.55 : undefined}
-                fill={isWt || r.isMerge ? "#171A20" : col} stroke={col} strokeWidth={2}
+                style={{ fill: isWt || r.isMerge ? "#171A20" : col, stroke: col }} strokeWidth={2}
                 strokeDasharray={isWt ? "2 2" : undefined}
                 onClick={pick(c.sha)} onContextMenu={openMenu(c.sha)}>
                 {r.name && <title>{r.name}</title>}

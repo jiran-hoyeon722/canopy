@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useBoard, useStored } from "./hooks/useBoard";
@@ -6,6 +6,7 @@ import { RepoTile, type DiffRequest, type TileSearch } from "./components/RepoTi
 import { DiffDrawer } from "./components/DiffDrawer";
 import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
+import { ThemePanel } from "./components/ThemePanel";
 import { formatAgo } from "./lib/time";
 import { applyOrder, sortPaths, type SortMode } from "./lib/order";
 import { FETCH_INTERVALS, intervalLabel } from "./lib/schedule";
@@ -17,6 +18,7 @@ import { normalizeDensity, normalizeZoom, ROW_HEIGHT, stepZoom, zoomLabel, type 
 import { findTrunk, nameCommits } from "./lib/graph";
 import { isTypingTarget } from "./lib/nav";
 import { normalizeLabels, repoSearchText, repoTitle, withLabel, type RepoLabel, type RepoLabels } from "./lib/alias";
+import { DEFAULT_THEME, laneVars, normalizeLaneTheme, themeColors, type LaneTheme } from "./lib/theme";
 import { isEmptyQuery, matchRepo, matchTargets, parseQuery, stepIndex, type ParsedQuery, type RepoMatch } from "./lib/search";
 import "./styles.css";
 
@@ -78,6 +80,12 @@ export default function App() {
   const [density, setDensity] = useStored<Density>("rgb.density", "comfortable", normalizeDensity);
   const [zoom, setZoom] = useStored<number>("rgb.zoom", 1, normalizeZoom);
   const [labels, setLabels] = useStored<RepoLabels>("rgb.labels", {}, normalizeLabels);
+  const [laneTheme, setLaneTheme] = useStored<LaneTheme>("rgb.laneTheme", DEFAULT_THEME, normalizeLaneTheme);
+  // Layout effect so a saved theme is in place before the first paint.
+  useLayoutEffect(() => {
+    const root = document.documentElement.style;
+    for (const [k, v] of Object.entries(laneVars(themeColors(laneTheme)))) root.setProperty(k, v);
+  }, [laneTheme]);
   // The tile the palette was opened from (maxed or holding focus), for "Finder에서 열기" and the like.
   const [palette, setPalette] = useState<{ ctx: string | null; opener: HTMLElement | null } | null>(null);
   const boardRef = useRef(board);
@@ -493,6 +501,7 @@ export default function App() {
                 </button>
               ))}
             </div>
+            <ThemePanel theme={laneTheme} onChange={setLaneTheme} />
             <label className="check">
               정렬
               <select className="select" value={sortMode} onChange={(e) => setSortMode(e.target.value as SortMode)}>
