@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useBoard, useStored } from "./hooks/useBoard";
@@ -79,7 +79,8 @@ export default function App() {
   const [density, setDensity] = useStored<Density>("rgb.density", "comfortable", normalizeDensity);
   const [zoom, setZoom] = useStored<number>("rgb.zoom", 1, normalizeZoom);
   const [laneTheme, setLaneTheme] = useStored<LaneTheme>("rgb.laneTheme", DEFAULT_THEME, normalizeLaneTheme);
-  useEffect(() => {
+  // Layout effect so a saved theme is in place before the first paint.
+  useLayoutEffect(() => {
     const root = document.documentElement.style;
     for (const [k, v] of Object.entries(laneVars(themeColors(laneTheme)))) root.setProperty(k, v);
   }, [laneTheme]);

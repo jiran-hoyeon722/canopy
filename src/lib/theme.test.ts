@@ -31,6 +31,12 @@ describe("lane presets", () => {
       for (let j = i + 1; j < p.colors.length; j++) expect(colorDistance(p.colors[i], p.colors[j])).toBeGreaterThanOrEqual(MIN_DISTANCE);
   });
 
+  it.each(["protan", "deutan"] as const)("color-blind preset keeps every pair apart for %s", (cvd) => {
+    const { colors } = LANE_PRESETS.find((p) => p.id === "okabe")!;
+    for (let i = 0; i < colors.length; i++)
+      for (let j = i + 1; j < colors.length; j++) expect(colorDistance(colors[i], colors[j], cvd)).toBeGreaterThanOrEqual(MIN_DISTANCE);
+  });
+
   it("has unique preset ids that do not collide with custom", () => {
     const ids = LANE_PRESETS.map((p) => p.id);
     expect(new Set(ids).size).toBe(ids.length);
@@ -48,6 +54,12 @@ describe("color math", () => {
   it("measures identical colors as zero distance", () => {
     expect(colorDistance("#4DA8FF", "#4DA8FF")).toBe(0);
     expect(colorDistance("#000000", "#FFFFFF")).toBeCloseTo(1, 3);
+  });
+
+  it("collapses red and green for red-green color blindness", () => {
+    expect(colorDistance("#FF0000", "#00FF00")).toBeGreaterThan(0.4);
+    expect(colorDistance("#CC3333", "#888800", "deutan")).toBeLessThan(colorDistance("#CC3333", "#888800") / 3);
+    expect(colorDistance("#FFFFFF", "#FFFFFF", "protan")).toBe(0);
   });
 
   it("counts custom colors that are too dark for the tile", () => {

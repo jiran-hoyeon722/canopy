@@ -19,8 +19,8 @@ export const LANE_PRESETS: readonly LanePreset[] = [
     colors: ["#3D9BFF", "#FF4FB0", "#22E05A", "#FFA51F", "#B56BFF", "#FF5A5A", "#00E0D0", "#F060F0", "#B4E800", "#FF7A33", "#8080FF", "#FFE000"],
   },
   {
-    id: "okabe", label: "색각 친화", note: "Okabe-Ito 7색 기반, 어두운 배경용으로 밝힘",
-    colors: ["#E69F00", "#56B4E9", "#3DBF8F", "#F0E442", "#7C9DFF", "#F0743A", "#E28FC0", "#FFFFFF", "#B8E3FA", "#FFD37A", "#9BE5CF", "#F7B8D9"],
+    id: "okabe", label: "색각 친화", note: "Okabe-Ito 7색 기반, 적록 색약에서도 구분되게 고름",
+    colors: ["#E69F00", "#56B4E9", "#3DBF8F", "#F0E442", "#7C9DFF", "#F0743A", "#E28FC0", "#FFFFFF", "#CCDDBB", "#5577FF", "#997799", "#66DDFF"],
   },
   {
     id: "cool", label: "청록 계열", note: "파랑·청록·초록·보라",
@@ -103,8 +103,21 @@ export function contrastRatio(a: string, b: string) {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 
-function oklab(hex: string) {
-  const [r, g, b] = [0, 1, 2].map((i) => channel(hex, i));
+// Machado et al. (2009) dichromacy matrices, applied to linear sRGB.
+const CVD = {
+  protan: [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
+  deutan: [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.01182, 0.04294, 0.968881]],
+} as const;
+export type Cvd = keyof typeof CVD;
+
+function linearRgb(hex: string, cvd?: Cvd) {
+  const c = [0, 1, 2].map((i) => channel(hex, i));
+  if (!cvd) return c;
+  return CVD[cvd].map((row) => Math.min(1, Math.max(0, row[0] * c[0] + row[1] * c[1] + row[2] * c[2])));
+}
+
+function oklab(hex: string, cvd?: Cvd) {
+  const [r, g, b] = linearRgb(hex, cvd);
   const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
   const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
   const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
@@ -116,8 +129,9 @@ function oklab(hex: string) {
 }
 
 // Perceptual distance (OKLab Euclidean): 0 is identical, ~0.02 is a just-noticeable difference.
-export function colorDistance(a: string, b: string) {
-  const [x, y] = [oklab(a), oklab(b)];
+// With `cvd`, both colors are first seen as a protanope or deuteranope would see them.
+export function colorDistance(a: string, b: string, cvd?: Cvd) {
+  const [x, y] = [oklab(a, cvd), oklab(b, cvd)];
   return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
 }
 

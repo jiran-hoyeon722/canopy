@@ -39,6 +39,21 @@ describe("ThemePanel", () => {
     expect(onChange.mock.calls[1][0]).toEqual({ preset: CUSTOM, custom: [...LANE_COLORS] });
   });
 
+  it("previews a dragged color through the CSS variable and saves only on commit", () => {
+    const onChange = vi.fn();
+    render(<ThemePanel theme={{ preset: CUSTOM, custom: [...LANE_COLORS] }} onChange={onChange} />);
+    open();
+    const input = screen.getAllByLabelText(/레인 \d+ 색상/)[4] as HTMLInputElement;
+    fireEvent.input(input, { target: { value: "#445566" } });
+    fireEvent.input(input, { target: { value: "#778899" } });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(document.documentElement.style.getPropertyValue("--lane-4")).toBe("#778899");
+    expect(input.value).toBe("#778899");
+    fireEvent.change(input);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0][0].custom[4]).toBe("#778899");
+  });
+
   it("warns when custom colors are too dark for the tile", () => {
     const custom = [...LANE_COLORS];
     custom[0] = "#222222";
@@ -47,10 +62,36 @@ describe("ThemePanel", () => {
     expect(screen.getByText(/1개 색이 배경 대비/)).toBeTruthy();
   });
 
-  it("closes on Escape", () => {
+  it("moves focus to the selected preset when opened", () => {
+    render(<ThemePanel theme={{ preset: "warm", custom: null }} onChange={vi.fn()} />);
+    open();
+    expect(document.activeElement).toBe(screen.getByRole("radio", { name: /따뜻한 계열/ }));
+  });
+
+  it("closes on Escape while focus is inside", () => {
     render(<ThemePanel theme={DEFAULT_THEME} onChange={vi.fn()} />);
     open();
-    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("leaves Escape alone when focus is elsewhere", () => {
+    render(<ThemePanel theme={DEFAULT_THEME} onChange={vi.fn()} />);
+    open();
+    (document.activeElement as HTMLElement).blur();
+    const spy = vi.fn();
+    document.addEventListener("keydown", spy);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    document.removeEventListener("keydown", spy);
+    expect(spy).toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("closes when Tab moves focus out of the popover", () => {
+    render(<><ThemePanel theme={DEFAULT_THEME} onChange={vi.fn()} /><button>밖</button></>);
+    open();
+    const outside = screen.getByRole("button", { name: "밖" });
+    fireEvent.blur(document.activeElement!, { relatedTarget: outside });
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

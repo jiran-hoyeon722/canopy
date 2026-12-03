@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { CUSTOM, LANE_PRESETS, lowContrast, MIN_CONTRAST, pickPreset, resetCustom, setCustomColor, themeColors, type LaneTheme } from "../lib/theme";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CUSTOM, LANE_PRESETS, laneVar, lowContrast, MIN_CONTRAST, pickPreset, resetCustom, setCustomColor, themeColors, type LaneTheme } from "../lib/theme";
 
 function Swatches({ colors }: { colors: readonly string[] }) {
   return (
@@ -13,17 +13,39 @@ export function ThemePanel({ theme, onChange }: { theme: LaneTheme; onChange: (t
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
+  const [draft, setDraft] = useState<{ i: number; c: string } | null>(null);
+  const latest = useRef({ theme, onChange });
+  latest.current = { theme, onChange };
   const colors = themeColors(theme);
-  const custom = theme.custom ?? colors;
+  const custom = (theme.custom ?? colors).map((c, i) => (draft?.i === i ? draft.c : c));
   const weak = theme.preset === CUSTOM ? lowContrast(custom) : 0;
+
+  // While a color is dragged only the CSS variable moves; the theme is saved once the picker commits (native change).
+  const inputsRef = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    const commit = (e: Event) => {
+      const input = e.target as HTMLInputElement;
+      const { theme: t, onChange: save } = latest.current;
+      setDraft(null);
+      save(setCustomColor(t, Number(input.dataset.lane), input.value));
+    };
+    el.addEventListener("change", commit);
+    return () => el.removeEventListener("change", commit);
+  }, []);
+
+  const preview = (i: number, c: string) => {
+    setDraft({ i, c });
+    document.documentElement.style.setProperty(laneVar(i), c);
+  };
 
   useEffect(() => {
     if (!open) return;
+    wrapRef.current?.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.focus();
     const onDown = (e: MouseEvent) => {
       if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || !wrapRef.current?.contains(document.activeElement)) return;
       e.stopPropagation();
       setOpen(false);
       btnRef.current?.focus();
@@ -37,7 +59,9 @@ export function ThemePanel({ theme, onChange }: { theme: LaneTheme; onChange: (t
   }, [open]);
 
   return (
-    <div className="theme-wrap" ref={wrapRef}>
+    <div className="theme-wrap" ref={wrapRef} onBlur={(e) => {
+      if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+    }}>
       <button ref={btnRef} className="btn" aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen((o) => !o)} title="그래프 레인 색상 테마">
         <Swatches colors={colors.slice(0, 4)} />
         그래프 색상
@@ -60,10 +84,10 @@ export function ThemePanel({ theme, onChange }: { theme: LaneTheme; onChange: (t
           </div>
           {theme.preset === CUSTOM && (
             <div className="theme-custom">
-              <div className="theme-inputs">
+              <div className="theme-inputs" ref={inputsRef}>
                 {custom.map((c, i) => (
-                  <input key={i} type="color" aria-label={`레인 ${i + 1} 색상`} value={c.toLowerCase()}
-                    onChange={(e) => onChange(setCustomColor(theme, i, e.target.value))} />
+                  <input key={i} type="color" data-lane={i} aria-label={`레인 ${i + 1} 색상`} value={c.toLowerCase()}
+                    onChange={(e) => preview(i, e.target.value)} />
                 ))}
               </div>
               <div className="row gap6">
