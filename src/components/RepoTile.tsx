@@ -11,7 +11,7 @@ import { pillMoved, splitPills, toPills, type Pill } from "../lib/pills";
 import { rangeDiff } from "../lib/range";
 import { createStagger } from "../lib/schedule";
 import { minuteClock, useClockWhile } from "../lib/clock";
-import { anchoredScrollTop, clampMenu, revealScrollTop, type RowLayout } from "../lib/scroll";
+import { anchoredScrollTop, clampMenu, revealScrollTop, rowRuns, rowWindow, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { ALL_COLUMNS, bodyPx, headWraps, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SUB_COLS, sizeLabel, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
 import type { ResizeAxis } from "../hooks/useTileResize";
@@ -39,8 +39,11 @@ const SCROLL_SETTLE_MS = 500;
 const VIRTUAL_COLOR = "#8B93A1";
 // How far outside the board's scroll area a tile starts building its rows.
 const NEAR_MARGIN = "800px 0px";
+// Rows built above and below the body's viewport; a near tile builds about 35 rows instead of all ~200.
+const OVERSCAN = 10;
 
 // Dispatched on a tile element to build its rows at once, before the board scrolls to or focuses one of them.
+// A CustomEvent whose detail is a sha also builds that row when it is outside the tile body's viewport.
 export const REVEAL_EVENT = "rgb-reveal";
 
 // Shared by every tile: a fetch-all that updates many repos animates at most three of them.
@@ -184,7 +187,13 @@ function RepoTileImpl({
   const [morePop, setMorePop] = useState<{ sha: string; pills: Pill[]; color: string; left: number; top: number } | null>(null);
   const [shownFresh, setShownFresh] = useOptimistic(freshCount);
   const [filterDraft, setFilterDraft] = useState<string | null>(null);
+  // The body's scrollTop (rounded down to a row, so scrolling within a row does not re-render) and height; 0 until measured.
+  const [viewTop, setViewTop] = useState(0);
+  const [viewH, setViewH] = useState(0);
+  const [revealSha, setRevealSha] = useState<string | null>(null);
   const ROW = rowH;
+  const rowPx = useRef(ROW);
+  rowPx.current = ROW;
   const baseRow = Math.round(BASE_ROW * fontScale);
   const detailH = Math.round(DETAIL_H * fontScale);
   const px = (n: number) => `${Math.round(n * fontScale)}px`;
@@ -216,6 +225,8 @@ function RepoTileImpl({
   const [nowMs, refreshClock] = useClockWhile(minuteClock, visibleRef);
   // Maxed, or holding the search match the board steps to: it will scroll to its rows.
   if (!near && (maxed || activeMatch)) setNear(true);
+  // A revealed row only needs holding until the board's search cursor names it; activeMatch pins it from then on.
+  if (revealSha && activeMatch === revealSha) setRevealSha(null);
   // Rows the user is working in stay built when the tile leaves the near margin.
   const holdRows = useRef(false);
   holdRows.current = !!(maxed || activeMatch || sel.a || menu || closing);
@@ -404,7 +415,11 @@ function RepoTileImpl({
   useEffect(() => {
     const el = articleRef.current;
     if (!el) return;
-    const reveal = () => flushSync(() => setNear(true));
+    const reveal = (e: Event) => flushSync(() => {
+      setNear(true);
+      const sha = (e as CustomEvent).detail;
+      if (typeof sha === "string") setRevealSha(sha);
+    });
     el.addEventListener(REVEAL_EVENT, reveal);
     // Rooted at the board's scroller: a margin on the viewport would still be clipped by it.
     const io = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(
@@ -440,19 +455,31 @@ function RepoTileImpl({
     fitInput.current = { graphW, fontScale };
     measureCols();
   }, [graphW, fontScale, hasGrip, maxed, customW, customH, measureCols]);
+  const syncView = useCallback(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    setViewTop(Math.floor(el.scrollTop / rowPx.current) * rowPx.current);
+    setViewH(el.clientHeight);
+  }, []);
   useEffect(() => {
     const el = bodyRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(measureCols);
+    const ro = new ResizeObserver(() => {
+      measureCols();
+      syncView();
+    });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [measureCols]);
+  }, [measureCols, syncView]);
 
   // Rows rebuilt after the tile comes back near pick up the scroll position they were dropped at.
   useLayoutEffect(() => {
     if (near && keptScroll.current && bodyRef.current) bodyRef.current.scrollTop = keptScroll.current;
     keptScroll.current = 0;
   }, [near]);
+
+  // A scroll set from code (live-update anchoring, a restored position) moves the row window before paint, not a frame later.
+  useLayoutEffect(syncView, [data, near, ROW, maxed, syncView]);
 
   useEffect(() => {
     const el = articleRef.current;
@@ -528,6 +555,7 @@ function RepoTileImpl({
   const pendingCount = pendingNew.filter((s) => bySha.has(s)).length;
 
   const onScroll = () => {
+    syncView();
     if (morePop) setMorePop(null);
     if (pendingNew.length && (bodyRef.current?.scrollTop ?? 0) < ROW) setPendingNew([]);
   };
@@ -583,7 +611,8 @@ function RepoTileImpl({
   };
 
   const focusRow = (sha: string) => {
-    setFocusSha(sha);
+    // The row may lie outside the built window (End, h, ⌘↓); build it before focusing it.
+    flushSync(() => setFocusSha(sha));
     const el = rowRefs.current.get(sha);
     if (!el) return;
     el.focus({ preventScroll: true });
@@ -806,6 +835,8 @@ function RepoTileImpl({
         id={rowId(c.sha)}
         data-sha={c.sha}
         tabIndex={c.sha === activeSha ? 0 : -1}
+        aria-setsize={items.length}
+        aria-posinset={i + 1}
         aria-selected={c.sha === sel.a || c.sha === sel.b}
         title={isWt ? undefined : `${formatFull(c.time)} · ${c.author}\n${c.subject}`}
         className={`grow-row commit-row ${cls}${isFaint(c.sha) ? " faint" : ""}${hit ? " match" : ""}${hit && c.sha === activeMatch ? " match-active" : ""}${flashRow ? (flashRow.enter ? " row-new" : " row-hi") : ""}`}
@@ -855,12 +886,25 @@ function RepoTileImpl({
     );
   };
 
+  // Only rows in and near the body's viewport are built; unmeasured (no layout, as in jsdom) builds them all.
+  // A maxed body grows to fit and .main scrolls instead, so its window covers every row; maxed tiles are left unwindowed on purpose.
+  const win: [number, number] = viewH > 0
+    ? rowWindow(items.length, ROW, viewTop, viewH, detailSha ? detailIdx : -1, detailH, OVERSCAN)
+    : [0, items.length - 1];
+  // Rows that hold focus, the roving tab stop, a selection, the menu or a search target stay built when scrolled away.
+  const pinned = [activeSha, focusSha, sel.a, sel.b, menu?.sha, activeMatch, revealSha].map((sha) => (sha ? indexOf.get(sha) ?? -1 : -1));
+  const built = rowRuns(items.length, win, pinned);
+
   const renderSegment = (s: number, e: number) => {
     const h = (e - s + 1) * ROW;
     const ly = (row: number) => (row - s) * ROW + ROW / 2;
+    const spans = built.flatMap(([a, b]): [number, number][] => (a > e || b < s ? [] : [[Math.max(a, s), Math.min(b, e)]]));
+    const isBuilt = (row: number) => spans.some(([a, b]) => row >= a && row <= b);
     const inSegment = graph.edges.flatMap((ed, k) => {
       const inFromDetail = crosses(ed) && ed.toRow === s;
-      return !inFromDetail && (ed.fromRow < s || ed.fromRow > e) ? [] : [{ ed, k, inFromDetail }];
+      // Every edge joins row r to r + 1; draw the ones that touch a built row.
+      const skip = !inFromDetail && (ed.fromRow < s || ed.fromRow > e || !(isBuilt(ed.fromRow) || isBuilt(ed.toRow)));
+      return skip ? [] : [{ ed, k, inFromDetail }];
     });
     // Dashed edges stay apart: joined, their dash pattern would no longer restart at each row.
     const runs = straightRuns(inSegment, (t) => t.ed, ({ ed, k, inFromDetail }) =>
@@ -891,6 +935,7 @@ function RepoTileImpl({
           {paths}
           {graph.rows.slice(s, e + 1).map((r, k) => {
             const i = s + k;
+            if (!isBuilt(i)) return null;
             const c = items[i];
             const isWt = c.sha === WORKTREE;
             const on = c.sha === sel.a || c.sha === sel.b;
@@ -906,9 +951,16 @@ function RepoTileImpl({
           })}
         </svg>
       </div>,
-      ...items.slice(s, e + 1).map((c, k) => renderRow(c, s + k)),
+      ...spans.flatMap(([a, b], k) => {
+        const from = k ? spans[k - 1][1] + 1 : s;
+        return [...(a > from ? [gap(from, a)] : []), ...items.slice(a, b + 1).map((c, j) => renderRow(c, a + j))];
+      }),
+      ...(spans.length ? (spans[spans.length - 1][1] < e ? [gap(spans[spans.length - 1][1] + 1, e + 1)] : []) : [gap(s, e + 1)]),
     ];
   };
+
+  // Stands in for rows [from, to) that are not built, so the built ones and the graph keep their offsets.
+  const gap = (from: number, to: number) => <div key={`gap-${from}`} className="row-gap" aria-hidden="true" style={{ height: (to - from) * ROW }} />;
 
   const segments: [number, number][] = !items.length
     ? []
@@ -1150,7 +1202,7 @@ function RepoTileImpl({
         {items.length > 0 && near && (
           <>
             {/* The listbox owns the rows by id: in the DOM they share a parent with the detail, whose file buttons a listbox may not contain. */}
-            <div role="listbox" aria-label={`${repo.name} 커밋`} aria-owns={items.map((c) => rowId(c.sha)).join(" ")} />
+            <div role="listbox" aria-label={`${repo.name} 커밋`} aria-owns={built.flatMap(([a, b]) => items.slice(a, b + 1).map((c) => rowId(c.sha))).join(" ")} />
             <div className="rows" onKeyDown={onListKey}>
               {segments.flatMap(([s, e], k) => [...renderSegment(s, e), ...(k === 0 ? [renderDetailWrap()] : [])])}
             </div>

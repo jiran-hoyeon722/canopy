@@ -40,3 +40,26 @@ export function revealScrollTop(scrollTop: number, viewH: number, top: number, b
   if (bottom > scrollTop + viewH) return bottom - viewH;
   return scrollTop;
 }
+
+// Index range of rows to build for a body scrolled to scrollTop: what shows in viewH plus overscan rows on each side.
+// detailAfter is the row an open detail of detailH px follows, or -1.
+export function rowWindow(count: number, row: number, scrollTop: number, viewH: number, detailAfter: number, detailH: number, overscan: number): [number, number] {
+  if (!count) return [0, -1];
+  const detailTop = detailAfter >= 0 ? (detailAfter + 1) * row : Infinity;
+  const at = (y: number) => Math.floor((y >= detailTop ? Math.max(detailTop, y - detailH) : y) / row);
+  const first = Math.min(count - 1, Math.max(0, at(Math.max(0, scrollTop)) - overscan));
+  return [first, Math.min(count - 1, Math.max(first, at(scrollTop + viewH) + overscan))];
+}
+
+// The window plus single rows that must stay built (the focused or selected one), as sorted, merged [first, last] runs.
+export function rowRuns(count: number, [first, last]: [number, number], pinned: number[]): [number, number][] {
+  const spans: [number, number][] = [...(last >= first ? [[first, last] as [number, number]] : []), ...pinned.filter((i) => i >= 0 && i < count).map((i) => [i, i] as [number, number])];
+  spans.sort((a, b) => a[0] - b[0]);
+  const out: [number, number][] = [];
+  for (const [a, b] of spans) {
+    const prev = out[out.length - 1];
+    if (prev && a <= prev[1] + 1) prev[1] = Math.max(prev[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}

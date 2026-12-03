@@ -74,14 +74,14 @@ const CHIP_TIPS: Record<Filter, string> = {
 const reduced = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 // Tiles far from view hold no rows; revealing builds them so a row can be focused or scrolled to right away.
-const reveal = (tile: HTMLElement) => {
-  tile.dispatchEvent(new Event(REVEAL_EVENT));
+const reveal = (tile: HTMLElement, sha?: string) => {
+  tile.dispatchEvent(new CustomEvent(REVEAL_EVENT, { detail: sha }));
   return tile;
 };
 
-const tileEl = (path: string) => {
+const tileEl = (path: string, sha?: string) => {
   const tile = [...document.querySelectorAll<HTMLElement>("[data-path]")].find((n) => n.dataset.path === path);
-  return tile && reveal(tile);
+  return tile && reveal(tile, sha);
 };
 
 interface Toast {
@@ -369,7 +369,7 @@ export default function App() {
       const next = stepIndex(cursor, targets.length, dir);
       setCursor(next);
       const t = targets[next];
-      const tile = tileEl(t.path);
+      const tile = tileEl(t.path, t.sha ?? undefined);
       if (!tile) return;
       const behavior: ScrollBehavior = reduced() ? "auto" : "smooth";
       const row = t.sha ? [...tile.querySelectorAll<HTMLElement>("[role=option]")].find((n) => n.dataset.sha === t.sha) : tile.querySelector<HTMLElement>("[role=option][tabindex='0']");

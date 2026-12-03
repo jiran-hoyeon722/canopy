@@ -1035,3 +1035,84 @@ describe("RepoTile narrow layout", () => {
     expect(row.querySelector(".pill-remote")!.classList.contains("pill")).toBe(true);
   });
 });
+
+describe("RepoTile row window", () => {
+  const sha = (n: number) => `w${String(n).padStart(7, "0")}`;
+  // Newest first: commit k (0-based from the top) is sha(199 - k).
+  const long = repoLog(Array.from({ length: 200 }, (_, k) => commit(sha(199 - k), k < 199 ? [sha(198 - k)] : [], 10_000 - k, [], `줄 ${k}번`)));
+  const shown = () => screen.getAllByRole("option").flatMap((o) => o.textContent!.match(/줄 (\d+)번/)?.[1] ?? []).map(Number);
+
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("tile-body") ? 320 : 0;
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("builds only the rows in and near the body's viewport, with the graph to match", () => {
+    const { view } = setup(state(long));
+    // 320px shows rows 0-12; ten more below.
+    expect(shown()).toEqual(Array.from({ length: 23 }, (_, i) => i));
+    expect(view.container.querySelectorAll(".graph .dot")).toHaveLength(23);
+    const gap = view.container.querySelector<HTMLElement>(".row-gap")!;
+    expect(gap.style.height).toBe(`${(200 - 23) * 26}px`);
+    expect(row("줄 0번").getAttribute("aria-setsize")).toBe("200");
+    expect(screen.getByRole("listbox").getAttribute("aria-owns")!.split(" ")).toHaveLength(23);
+  });
+
+  it("moves the window with the scroll and keeps the tab stop row built", () => {
+    const { view } = setup(state(long));
+    const el = body(view.container);
+    el.scrollTop = 100 * 26;
+    fireEvent.scroll(el);
+    const rows = shown();
+    expect(rows).toContain(100);
+    expect(rows).toContain(90);
+    expect(rows).not.toContain(85);
+    expect(rows).not.toContain(5);
+    // Row 0 is the roving tab stop, so Tab still lands on a row.
+    expect(rows[0]).toBe(0);
+    const gaps = [...view.container.querySelectorAll<HTMLElement>(".row-gap")].map((g) => g.style.height);
+    expect(gaps).toEqual([`${89 * 26}px`, `${(200 - 123) * 26}px`]);
+  });
+
+  it("builds and focuses a row outside the window on End", () => {
+    setup(state(long));
+    row("줄 0번").focus();
+    fireEvent.keyDown(row("줄 0번"), { key: "End" });
+    expect((document.activeElement as HTMLElement).dataset.sha).toBe(sha(0));
+  });
+
+  it("builds the row a reveal event names, so the board can scroll to it", () => {
+    const { view } = setup(state(long));
+    expect(shown()).not.toContain(150);
+    act(() => {
+      view.container.querySelector("article")!.dispatchEvent(new CustomEvent(REVEAL_EVENT, { detail: sha(199 - 150) }));
+    });
+    expect(shown()).toContain(150);
+  });
+
+  it("lets go of a revealed row once the search cursor has moved on", () => {
+    const { props, view } = setup(state(long));
+    const at = (activeMatch: string | null) => view.rerender(<RepoTile {...props} log={state(long)} activeMatch={activeMatch} />);
+    act(() => {
+      view.container.querySelector("article")!.dispatchEvent(new CustomEvent(REVEAL_EVENT, { detail: sha(199 - 150) }));
+    });
+    at(sha(199 - 150));
+    expect(shown()).toContain(150);
+    at(null);
+    expect(shown()).not.toContain(150);
+  });
+
+  it("keeps a live update's anchored scroll inside the built window", () => {
+    const { view, rerender } = setup(state(long));
+    const el = body(view.container);
+    el.scrollTop = 100 * 26;
+    fireEvent.scroll(el);
+    const added = Array.from({ length: 40 }, (_, i) => commit(`n${String(i).padStart(7, "0")}`, [i < 39 ? `n${String(i + 1).padStart(7, "0")}` : sha(199)], 20_000 - i, [], `새 ${i}번`));
+    rerender(state(repoLog([...added, ...long.commits])));
+    expect(el.scrollTop).toBe(140 * 26);
+    expect(shown()).toContain(100);
+    expect(screen.queryByRole("option", { name: /새 5번/ })).toBeNull();
+  });
+});
