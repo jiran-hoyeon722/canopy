@@ -7,6 +7,7 @@ import { DiffDrawer } from "./components/DiffDrawer";
 import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
 import { ThemePanel } from "./components/ThemePanel";
+import { AboutSection, SettingsDialog, SettingsRow, SettingsSection } from "./components/Settings";
 import { formatAgo } from "./lib/time";
 import { applyOrder, sortPaths, type SortMode } from "./lib/order";
 import { mergeOrder, moveBy, moveTo, normalizePaths, sameOrder, normalizeSizes, tileSpan, TILE_SIZES, type DropSide, type TileSize } from "./lib/layout";
@@ -46,6 +47,7 @@ const SHORTCUTS: [string, string][] = [
   ["⌘+  ⌘−  ⌘0", "화면 확대 · 축소 · 원래 크기"],
   ["⇧ 클릭", "선택한 커밋부터 범위 비교"],
   ["Esc", "메뉴 → diff → 상세 → 크게 보기 순으로 닫기"],
+  ["⌘ ,", "환경설정"],
   ["?", "이 도움말"],
 ];
 
@@ -87,6 +89,7 @@ export default function App() {
   const [status, setStatus] = useState("");
   const [freshSnap, setFreshSnap] = useState<string[] | null>(null);
   const [help, setHelp] = useState(false);
+  const [settings, setSettings] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -350,6 +353,10 @@ export default function App() {
         if (palette) closePalette();
         else openPalette();
       } else if (palette) return;
+      else if (mod && e.key === ",") {
+        setHelp(false);
+        setSettings((s) => !s);
+      } else if (settings) return;
       else if (mod && (key === "=" || key === "+")) changeZoom(stepZoom(zoom, 1));
       else if (mod && key === "-") changeZoom(stepZoom(zoom, -1));
       else if (mod && key === "0") changeZoom(1);
@@ -368,7 +375,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [diff, help, maxed, goToMatch, palette, zoom]);
+  }, [diff, help, maxed, goToMatch, palette, settings, zoom]);
 
   const showToast = (t: Omit<Toast, "id">) => {
     clearTimeout(toastTimer.current);
@@ -465,6 +472,7 @@ export default function App() {
       { id: "zoom-out", group: "보기", label: "화면 축소", hint: "⌘−", keywords: ["zoom", "작게"], run: () => changeZoom(stepZoom(zoom, -1)) },
       { id: "zoom-reset", group: "보기", label: "화면 원래 크기", hint: "⌘0", keywords: ["zoom", "100%"], run: () => changeZoom(1) },
       { id: "help", group: "보기", label: "키보드 단축키", hint: "?", keywords: ["도움말", "help"], run: () => setHelp(true) },
+      { id: "settings", group: "보기", label: "환경설정", hint: "⌘,", keywords: ["설정", "settings", "preferences", "버전"], run: () => setSettings(true) },
       ...board.repos.map((r): PaletteCommand => ({ id: `repo:${r.path}`, group: "레포로 이동", label: repoTitle(r.name, labels[r.path]), keywords: repoWords(r.path, r.name), run: () => goToRepo(r.path) })),
       ...board.repos.flatMap((r): PaletteCommand[] => r.path === ctx ? [] : [
         { id: `finder:${r.path}`, group: "열기", label: `Finder에서 열기 · ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), "폴더"], searchOnly: true, run: () => open(r.path, "finder") },
@@ -519,7 +527,8 @@ export default function App() {
           <button className="nav dim" onClick={() => board.addRoot()}><Icon name="plus" size={14} />폴더 추가</button>
         </nav>
         {board.scanErrors.length > 0 && <div className="error small">{board.scanErrors.join("\n")}</div>}
-        <button className="nav dim push-bottom" onClick={() => setHelp(true)}><span className="kbd">?</span>단축키</button>
+        <button className="nav dim push-bottom" onClick={() => setSettings(true)} title="색상·동기화 등 설정과 버전 정보 (⌘,)"><Icon name="gear" size={14} />환경설정</button>
+        <button className="nav dim" onClick={() => setHelp(true)}><span className="kbd">?</span>단축키</button>
       </aside>
 
       <main className="main">
@@ -557,24 +566,11 @@ export default function App() {
           </div>
           <div className="row gap12 push">
             {maxed && <button className="btn" onClick={unmax}>바둑판으로 돌아가기</button>}
-            <label className="check">
-              <input type="checkbox" checked={showRemote} onChange={(e) => setShowRemote(e.target.checked)} />
-              원격 브랜치 표시
-            </label>
             <div role="group" aria-label="열 수" className="seg-group">
               {[1, 2, 3].map((n) => (
                 <button key={n} className={`seg${cols === n && !maxed ? " on" : ""}`} aria-pressed={cols === n} disabled={!!maxed} onClick={() => pickCols(n)}>{n}열</button>
               ))}
             </div>
-            <div role="group" aria-label="행 간격" className="seg-group">
-              {(["comfortable", "compact"] as const).map((d) => (
-                <button key={d} className={`seg${density === d ? " on" : ""}`} aria-pressed={density === d} onClick={() => setDensity(d)}
-                  title={d === "compact" ? "행 높이 20px: 한 타일에 더 많은 커밋" : "행 높이 26px"}>
-                  {d === "compact" ? "촘촘함" : "편안함"}
-                </button>
-              ))}
-            </div>
-            <ThemePanel theme={laneTheme} onChange={setLaneTheme} />
             <label className="check">
               정렬
               <select className="select" value={sortMode} onChange={(e) => pickSort(e.target.value as SortMode)} title="타일 손잡이를 끌면 사용자 지정 순서로 바뀝니다">
@@ -586,12 +582,6 @@ export default function App() {
             <span className="live" title={liveTitle}>
               <span className={`live-dot${board.unwatched.length ? " warn" : ""}`} />실시간
             </span>
-            <label className="check" title="레포마다 0~30초씩 어긋나게 git fetch를 실행합니다">
-              자동 fetch
-              <select className="select" value={board.fetchInterval} onChange={(e) => board.setFetchInterval(Number(e.target.value))}>
-                {FETCH_INTERVALS.map((o) => <option key={o.ms} value={o.ms}>{o.label}</option>)}
-              </select>
-            </label>
             {shownChanged.length > 0 && (
               <button className="chip on" onClick={jumpToChanged} title="화면 밖에서 바뀐 레포로 이동">변경 {shownChanged.length}</button>
             )}
@@ -680,6 +670,41 @@ export default function App() {
       {diff && <DiffDrawer req={diff} onClose={() => setDiff(null)} />}
 
       {palette && <CommandPalette commands={buildCommands(palette.ctx)} onClose={closePalette} />}
+
+      {settings && (
+        <SettingsDialog onClose={() => setSettings(false)}>
+          <SettingsSection title="일반">
+            <SettingsRow label="사용 안내 표시" hint="툴바 아래에 클릭·단축키 안내를 띄웁니다"
+              control={<input type="checkbox" className="set-check" aria-label="사용 안내 표시" checked={!coachSeen} onChange={(e) => setCoachSeen(!e.target.checked)} />} />
+          </SettingsSection>
+          <SettingsSection title="그래프">
+            <SettingsRow label="행 간격" hint={density === "compact" ? "행 높이 20px: 한 타일에 더 많은 커밋" : "행 높이 26px"}
+              control={
+                <div role="group" aria-label="행 간격" className="seg-group">
+                  {(["comfortable", "compact"] as const).map((d) => (
+                    <button key={d} className={`seg${density === d ? " on" : ""}`} aria-pressed={density === d} onClick={() => setDensity(d)}>
+                      {d === "compact" ? "촘촘함" : "편안함"}
+                    </button>
+                  ))}
+                </div>
+              } />
+            <SettingsRow label="원격 브랜치 표시" hint="origin/… 같은 원격 브랜치 라벨을 그래프에 함께 그립니다"
+              control={<input type="checkbox" className="set-check" aria-label="원격 브랜치 표시" checked={showRemote} onChange={(e) => setShowRemote(e.target.checked)} />} />
+            <SettingsRow label="그래프 색상" hint="브랜치 레인마다 쓰는 색">
+              <ThemePanel theme={laneTheme} onChange={setLaneTheme} />
+            </SettingsRow>
+          </SettingsSection>
+          <SettingsSection title="동기화">
+            <SettingsRow label="자동 fetch" hint="원격 push를 확인하는 주기. 레포마다 0~30초씩 어긋나게 git fetch를 실행합니다"
+              control={
+                <select className="select" aria-label="자동 fetch" value={board.fetchInterval} onChange={(e) => board.setFetchInterval(Number(e.target.value))}>
+                  {FETCH_INTERVALS.map((o) => <option key={o.ms} value={o.ms}>{o.label}</option>)}
+                </select>
+              } />
+          </SettingsSection>
+          <AboutSection />
+        </SettingsDialog>
+      )}
 
       {help && (
         <>

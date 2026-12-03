@@ -1,0 +1,106 @@
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { getVersion } from "@tauri-apps/api/app";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { Icon } from "./Icon";
+
+export const APP_NAME = "Canopy";
+export const REPO_URL = "https://github.com/jiran-hoyeon722/canopy";
+
+const FOCUSABLE = "button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea, [tabindex]:not([tabindex='-1'])";
+
+export function SettingsSection({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <section className="set-section" aria-labelledby={id}>
+      <h3 id={id} className="set-title">{title}</h3>
+      {children}
+    </section>
+  );
+}
+
+// `control` sits on the right of the label; `children` gets the full width below it (e.g. the color list).
+export function SettingsRow({ label, hint, control, children }: { label: string; hint?: string; control?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="set-row">
+      <div className="set-row-head">
+        <div className="set-label">
+          <span>{label}</span>
+          {hint && <span className="hint">{hint}</span>}
+        </div>
+        {control}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+export function AboutSection() {
+  const [version, setVersion] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    getVersion().then((v) => live && setVersion(v), () => live && setVersion(null));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return (
+    <SettingsSection title="정보">
+      <SettingsRow label="앱" control={<span className="set-value">{APP_NAME}</span>} />
+      <SettingsRow label="버전" control={<span className="set-value mono">{version === undefined ? "…" : version ?? "알 수 없음"}</span>} />
+      <SettingsRow label="소스 코드" hint={REPO_URL.replace("https://", "")}
+        control={<button className="btn" onClick={() => openUrl(REPO_URL).catch(() => {})}>GitHub에서 보기</button>} />
+    </SettingsSection>
+  );
+}
+
+export function SettingsDialog({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    const back = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeRef.current?.focus();
+    return () => {
+      if (back?.isConnected) back.focus({ preventScroll: true });
+    };
+  }, []);
+
+  // Capture on window so Esc and Tab are answered even when focus has fallen to <body>, before the board's own shortcuts see them.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      if (e.key === "Escape") onCloseRef.current();
+      else if (e.key === "Tab") {
+        const nodes = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
+        if (!nodes.length) return;
+        const first = nodes[0];
+        const last = nodes[nodes.length - 1];
+        const active = document.activeElement;
+        if (!active || !dialog.contains(active)) (e.shiftKey ? last : first).focus();
+        else if (e.shiftKey && active === first) last.focus();
+        else if (!e.shiftKey && active === last) first.focus();
+        else return;
+      } else return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  return (
+    <>
+      <button className="scrim" aria-label="환경설정 닫기" tabIndex={-1} onClick={onClose} />
+      <div ref={dialogRef} className="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <div className="row">
+          <h2 id="settings-title" className="help-title grow">환경설정</h2>
+          <button ref={closeRef} className="icon-btn" aria-label="닫기" title="닫기 (Esc)" onClick={onClose}><Icon name="close" size={16} /></button>
+        </div>
+        {children}
+      </div>
+    </>
+  );
+}
