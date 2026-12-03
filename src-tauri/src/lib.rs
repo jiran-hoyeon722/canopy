@@ -1,6 +1,9 @@
 mod git;
+mod watch;
 
-use git::{FileChange, RepoInfo, RepoLog};
+use git::{FileChange, Identity, RepoFingerprint, RepoInfo, RepoLog};
+use tauri::{AppHandle, Emitter, Manager};
+use watch::RepoWatcher;
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
@@ -12,8 +15,13 @@ async fn scan_repos(root: String, depth: Option<u8>) -> Result<Vec<RepoInfo>, St
 }
 
 #[tauri::command]
-async fn repo_log(path: String, limit: Option<u32>) -> Result<RepoLog, String> {
-    blocking(move || git::log(&path, limit.unwrap_or(200))).await
+async fn repo_log(path: String, limit: Option<u32>, filter: Option<String>) -> Result<RepoLog, String> {
+    blocking(move || git::log(&path, limit.unwrap_or(200), filter.as_deref())).await
+}
+
+#[tauri::command]
+async fn open_in(path: String, target: String) -> Result<(), String> {
+    blocking(move || git::open_in(&path, &target)).await
 }
 
 #[tauri::command]
@@ -21,12 +29,54 @@ async fn commit_diff(path: String, sha: String, compare_to: Option<String>) -> R
     blocking(move || git::diff(&path, &sha, compare_to.as_deref())).await
 }
 
+#[tauri::command]
+async fn fetch_repo(path: String) -> Result<bool, String> {
+    blocking(move || git::fetch(&path)).await
+}
+
+#[tauri::command]
+async fn repo_status(path: String) -> Result<u32, String> {
+    blocking(move || git::status_count(&path)).await
+}
+
+#[tauri::command]
+async fn repo_fingerprint(path: String) -> Result<RepoFingerprint, String> {
+    blocking(move || git::fingerprint(&path)).await
+}
+
+#[tauri::command]
+async fn git_identity() -> Result<Identity, String> {
+    blocking(|| Ok(git::identity())).await
+}
+
+// Async so the rev-parse calls and recursive watch setup run off the main thread instead of freezing the webview.
+#[tauri::command]
+async fn watch_repos(paths: Vec<String>, app: AppHandle) -> Result<Option<Vec<String>>, String> {
+    blocking(move || Ok(app.state::<RepoWatcher>().set(&paths))).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![scan_repos, repo_log, commit_diff])
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let watcher = RepoWatcher::new(move |changes| {
+                if !changes.refs.is_empty() {
+                    handle.emit("repo-changed", changes.refs).ok();
+                }
+                if !changes.remote.is_empty() {
+                    handle.emit("repo-remote-changed", changes.remote).ok();
+                }
+                if !changes.status.is_empty() {
+                    handle.emit("repo-status-changed", changes.status).ok();
+                }
+            })?;
+            app.manage(watcher);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![scan_repos, repo_log, commit_diff, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

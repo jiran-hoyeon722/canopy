@@ -6,6 +6,10 @@ const PATHS = {
   close: "M6 6l12 12M18 6L6 18",
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
   plus: "M12 5v14M5 12h14",
+  fetch: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14",
+  warn: "M12 4 2.5 20h19L12 4zM12 10v4.5M12 17.5v.01",
+  filter: "M4 5h16l-6.5 7.5V18l-3 1.5v-7z",
+  command: "M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z",
 } as const;
 
 export function Icon({ name, size = 15, className }: { name: keyof typeof PATHS; size?: number; className?: string }) {

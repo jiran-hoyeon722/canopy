@@ -2,12 +2,15 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 pub const WORKTREE: &str = "WORKTREE";
 const MAX_PATCH_BYTES: usize = 200 * 1024;
 const SKIP_DIRS: [&str; 6] = ["node_modules", "target", "dist", "build", "Library", "vendor"];
+const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,7 +45,24 @@ pub struct RepoLog {
     pub head: Option<String>,
     pub branch: Option<String>,
     pub uncommitted: u32,
+    pub fingerprint: String,
+    pub ahead: Option<u32>,
+    pub behind: Option<u32>,
     pub commits: Vec<Commit>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Identity {
+    pub name: Option<String>,
+    pub email: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoFingerprint {
+    pub refs: String,
+    pub uncommitted: u32,
 }
 
 #[derive(Serialize)]
@@ -58,9 +78,9 @@ pub struct FileChange {
     pub patch: String,
 }
 
-fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
-        .arg("-C")
+fn git_cmd(repo: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
         .arg(repo)
         // Repos found by a scan are untrusted: never let their config run programs or rewrite output shape.
         .args([
@@ -68,7 +88,12 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
             "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
             "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
         ])
-        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    cmd
+}
+
+fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
+    let out = git_cmd(repo)
         .args(args)
         .output()
         .map_err(|e| format!("git 실행 실패: {e}"))?;
@@ -149,11 +174,19 @@ fn parse_refs(decoration: &str, head_branch: Option<&str>) -> Vec<GitRef> {
     refs
 }
 
-pub fn log(path: &str, limit: u32) -> Result<RepoLog, String> {
+// A path filter is passed after `--`, so it is never read as an option; it may still be a pathspec glob.
+fn check_path_filter(filter: &str) -> Result<(), String> {
+    let bad = filter.trim().is_empty() || filter.len() > 1024 || filter.chars().any(|c| c == '\0' || c == '\n' || c == '\r');
+    if bad { Err(format!("잘못된 경로 필터: {filter}")) } else { Ok(()) }
+}
+
+pub fn log(path: &str, limit: u32, filter: Option<&str>) -> Result<RepoLog, String> {
     let repo = repo_path(path)?;
+    if let Some(f) = filter { check_path_filter(f)?; }
     let head = git(&repo, &["rev-parse", "--verify", "-q", "HEAD"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let branch = git(&repo, &["symbolic-ref", "--short", "-q", "HEAD"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let uncommitted = git(&repo, &["status", "--porcelain"]).map(|s| s.lines().count() as u32).unwrap_or(0);
+    let uncommitted = count_status(&repo).unwrap_or(0);
+    let fingerprint = refs_fingerprint(&repo);
 
     let limit = format!("-n{}", limit.clamp(1, 5000));
     // Not --all: that would pull refs/stash internals into the graph.
@@ -162,7 +195,12 @@ pub fn log(path: &str, limit: u32) -> Result<RepoLog, String> {
         "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D%x1e",
     ];
     if head.is_some() { args.push("HEAD"); }
+    if let Some(f) = filter {
+        // --parents rewrites parents to the nearest commit that also touched the path, so the graph stays connected.
+        args.extend(["--parents", "--", f.trim()]);
+    }
     let commits = match git(&repo, &args) {
+        Err(e) if filter.is_some() => return Err(e),
         Err(_) => Vec::new(),
         Ok(raw) => raw.split('\x1e')
             .map(|r| r.trim_start_matches('\n'))
@@ -182,7 +220,62 @@ pub fn log(path: &str, limit: u32) -> Result<RepoLog, String> {
             })
             .collect(),
     };
-    Ok(RepoLog { head, branch, uncommitted, commits })
+    let (ahead, behind) = match upstream_counts(&repo) {
+        Some((a, b)) => (Some(a), Some(b)),
+        None => (None, None),
+    };
+    Ok(RepoLog { head, branch, uncommitted, fingerprint, ahead, behind, commits })
+}
+
+/// Commits HEAD has that its upstream lacks, and the reverse. None when the branch tracks nothing.
+fn upstream_counts(repo: &Path) -> Option<(u32, u32)> {
+    let out = git(repo, &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]).ok()?;
+    let mut it = out.split_whitespace().map(|n| n.parse::<u32>().ok());
+    Some((it.next()??, it.next()??))
+}
+
+/// The user's git identity outside any repo, for the `@me` search qualifier.
+pub fn identity() -> Identity {
+    let dir = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+    let read = |key: &str| {
+        Command::new("git")
+            .args(["config", "--get", key])
+            .current_dir(&dir)
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    Identity { name: read("user.name"), email: read("user.email") }
+}
+
+fn count_status(repo: &Path) -> Result<u32, String> {
+    git(repo, &["status", "--porcelain"]).map(|s| s.lines().count() as u32)
+}
+
+/// A short hash of where HEAD and every branch, remote branch and tag point. Equal hashes mean the graph is unchanged.
+fn refs_fingerprint(repo: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    git(repo, &["rev-parse", "--verify", "-q", "HEAD"]).unwrap_or_default().hash(&mut h);
+    git(repo, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default().hash(&mut h);
+    git(repo, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes", "refs/tags"])
+        .unwrap_or_default()
+        .hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// The uncommitted file count alone: the cheap path for index-only changes.
+pub fn status_count(path: &str) -> Result<u32, String> {
+    count_status(&repo_path(path)?)
+}
+
+/// What the safety-net poll compares instead of re-reading the whole log.
+pub fn fingerprint(path: &str) -> Result<RepoFingerprint, String> {
+    let repo = repo_path(path)?;
+    Ok(RepoFingerprint { refs: refs_fingerprint(&repo), uncommitted: count_status(&repo)? })
 }
 
 pub fn diff(path: &str, sha: &str, compare_to: Option<&str>) -> Result<Vec<FileChange>, String> {
@@ -267,6 +360,145 @@ pub fn diff(path: &str, sha: &str, compare_to: Option<&str>) -> Result<Vec<FileC
     Ok(files)
 }
 
+/// Opens the repo folder in Finder or a Terminal window. Only paths that are git repos are accepted.
+pub fn open_in(path: &str, target: &str) -> Result<(), String> {
+    let repo = repo_path(path)?;
+    let mut cmd = match (target, std::env::consts::OS) {
+        ("finder", "macos") => { let mut c = Command::new("open"); c.arg(&repo); c }
+        ("terminal", "macos") => { let mut c = Command::new("open"); c.args(["-a", "Terminal"]).arg(&repo); c }
+        ("finder", "windows") => { let mut c = Command::new("explorer"); c.arg(&repo); c }
+        ("finder", _) => { let mut c = Command::new("xdg-open"); c.arg(&repo); c }
+        ("terminal", _) => return Err("이 운영체제에서는 터미널 열기를 지원하지 않습니다".into()),
+        _ => return Err(format!("알 수 없는 대상: {target}")),
+    };
+    let status = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|e| format!("열기 실패: {e}"))?;
+    if status.success() { Ok(()) } else { Err("열기 실패".into()) }
+}
+
+pub struct GitDirs {
+    /// Holds this checkout's own HEAD and index (`.git`, or `.git/worktrees/<name>` for a linked worktree).
+    pub git_dir: PathBuf,
+    /// Holds the refs shared by every worktree of the repo; equal to `git_dir` for a plain checkout.
+    pub common_dir: PathBuf,
+}
+
+pub fn git_dirs(path: &str) -> Result<GitDirs, String> {
+    let repo = repo_path(path)?;
+    let out = git(&repo, &["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])?;
+    let mut dirs = out.lines().filter(|l| !l.is_empty()).map(|l| fs::canonicalize(l).map_err(|e| format!("git 폴더를 찾지 못했습니다: {path}: {e}")));
+    let git_dir = dirs.next().ok_or_else(|| format!("git 폴더를 찾지 못했습니다: {path}"))??;
+    let common_dir = dirs.next().transpose()?.unwrap_or_else(|| git_dir.clone());
+    Ok(GitDirs { git_dir, common_dir })
+}
+
+// Credential helpers from the user's own system and global config; a scanned repo's local config is not trusted to name one.
+fn trusted_credential_helpers() -> &'static [(String, String)] {
+    static HELPERS: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    HELPERS.get_or_init(|| {
+        let out = Command::new("git")
+            .current_dir("/")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_CONFIG_PARAMETERS")
+            .args(["config", "--includes", "--get-regexp", r"^credential\..*helper$"])
+            .output();
+        let Ok(out) = out else { return Vec::new() };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.split_once(' ').map(|(k, v)| (k.to_string(), v.to_string())).unwrap_or((l.to_string(), String::new())))
+            .collect()
+    })
+}
+
+// The user's own ssh command: GIT_SSH_COMMAND from the app's environment, else core.sshCommand from system and global
+// config (a key per host, an agent wrapper). A scanned repo's local config is not read, as with credential helpers.
+fn trusted_ssh_command() -> Option<&'static str> {
+    static CMD: OnceLock<Option<String>> = OnceLock::new();
+    CMD.get_or_init(|| {
+        if let Ok(v) = std::env::var("GIT_SSH_COMMAND") {
+            if !v.trim().is_empty() {
+                return Some(v);
+            }
+        }
+        let out = Command::new("git")
+            .current_dir("/")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_CONFIG_PARAMETERS")
+            .args(["config", "--includes", "--get", "core.sshCommand"])
+            .output()
+            .ok()?;
+        let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (out.status.success() && !v.is_empty()).then_some(v)
+    })
+    .as_deref()
+}
+
+// BatchMode makes ssh fail instead of asking on the tty. Git appends host and command after this string, so the option
+// still comes before the host; a wrapper that forwards its arguments to ssh passes it on.
+fn batch_ssh_command(user: Option<&str>) -> String {
+    match user {
+        Some(cmd) => format!("{cmd} -o BatchMode=yes"),
+        None => "ssh -o BatchMode=yes".to_string(),
+    }
+}
+
+// A background fetch talks to remotes named by an untrusted repo: its config must not get to run programs or block on a prompt.
+fn remote_cmd(repo: &Path) -> Command {
+    let mut cmd = git_cmd(repo);
+    // ext:: runs arbitrary commands and a local remote's uploadpack runs on this machine; neither belongs in a background fetch.
+    cmd.args(["-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", "-c", "protocol.fd.allow=never"]);
+    // An empty value clears every helper read so far, the repo's own included; then only the user's own come back.
+    cmd.args(["-c", "credential.helper="]);
+    for (key, value) in trusted_credential_helpers() {
+        cmd.arg("-c").arg(format!("{key}={value}"));
+    }
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        // These env vars outrank core.sshCommand, core.gitProxy and core.askPass in the repo config.
+        .env("GIT_SSH_COMMAND", batch_ssh_command(trusted_ssh_command()))
+        .env("GIT_PROXY_COMMAND", "")
+        .env("GIT_ASKPASS", "")
+        .env_remove("SSH_ASKPASS");
+    cmd
+}
+
+/// Fetches every remote; returns whether any remote-tracking ref moved.
+pub fn fetch(path: &str) -> Result<bool, String> {
+    let repo = repo_path(path)?;
+    let snapshot = || git(&repo, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes"]).unwrap_or_default();
+    let before = snapshot();
+    let mut cmd = remote_cmd(&repo);
+    cmd.args(["fetch", "--all", "--prune", "--quiet", "--no-write-fetch-head", "--no-recurse-submodules"]);
+    run_with_timeout(cmd, FETCH_TIMEOUT)?;
+    Ok(snapshot() != before)
+}
+
+fn run_with_timeout(mut cmd: Command, limit: Duration) -> Result<(), String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("git 실행 실패: {e}"))?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) => {
+                let mut err = String::new();
+                if let Some(mut s) = child.stderr.take() {
+                    use std::io::Read;
+                    s.read_to_string(&mut err).ok();
+                }
+                return if status.success() { Ok(()) } else { Err(err.trim().to_string()) };
+            }
+            None if start.elapsed() > limit => {
+                child.kill().ok();
+                child.wait().ok();
+                return Err(format!("{}초 안에 끝나지 않아 중단했습니다", limit.as_secs()));
+            }
+            None => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
 fn expand_rename(p: &str) -> String {
     match (p.find('{'), p.find('}')) {
         (Some(s), Some(e)) if s < e => {
@@ -281,7 +513,14 @@ fn expand_rename(p: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // Parallel tests can read the same clock value on macOS, so a counter keeps their temp dirs apart.
+    fn unique() -> String {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        format!("{nanos}-{n}")
+    }
 
     fn sh(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
@@ -290,7 +529,7 @@ mod tests {
     }
 
     fn fixture() -> PathBuf {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = unique();
         let root = std::env::temp_dir().join(format!("rgb-test-{}-{nanos}", std::process::id()));
         let repo = root.join("sample");
         fs::create_dir_all(&repo).unwrap();
@@ -333,7 +572,7 @@ mod tests {
         assert_eq!(found.len(), 2, "the root repo and the repo inside it");
         assert!(found.iter().any(|r| r.name == "sample"));
 
-        let log = log(path, 50).unwrap();
+        let log = log(path, 50, None).unwrap();
         assert_eq!(log.branch.as_deref(), Some("main"));
         assert_eq!(log.uncommitted, 1);
         assert_eq!(log.commits.len(), 6, "stash commits stay out of the graph");
@@ -379,6 +618,104 @@ mod tests {
     }
 
     #[test]
+    fn counts_commits_ahead_and_behind_upstream() {
+        let repo = fixture();
+        let path = repo.to_str().unwrap();
+        assert_eq!(log(path, 5, None).unwrap().ahead, None, "no upstream");
+
+        let clone = repo.parent().unwrap().join("clone");
+        sh(repo.parent().unwrap(), &["clone", "-q", path, clone.to_str().unwrap()]);
+        sh(&clone, &["config", "user.name", "Tester"]);
+        sh(&clone, &["config", "user.email", "t@example.com"]);
+        sh(&clone, &["commit", "-q", "--allow-empty", "-m", "local only"]);
+        sh(&repo, &["commit", "-q", "--allow-empty", "-m", "remote 1"]);
+        sh(&repo, &["commit", "-q", "--allow-empty", "-m", "remote 2"]);
+        sh(&clone, &["fetch", "-q"]);
+        let l = log(clone.to_str().unwrap(), 5, None).unwrap();
+        assert_eq!((l.ahead, l.behind), (Some(1), Some(2)));
+
+        fs::remove_dir_all(repo.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn fetch_refuses_local_and_unreachable_remotes() {
+        let nanos = unique();
+        let root = std::env::temp_dir().join(format!("rgb-fetch-{}-{nanos}", std::process::id()));
+        let upstream = root.join("upstream");
+        fs::create_dir_all(&upstream).unwrap();
+        sh(&upstream, &["init", "-q", "-b", "main"]);
+        sh(&upstream, &["config", "user.name", "T"]);
+        sh(&upstream, &["config", "user.email", "t@example.com"]);
+        sh(&upstream, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        sh(&root, &["clone", "-q", upstream.to_str().unwrap(), "clone"]);
+        let clone = root.join("clone");
+        let path = clone.to_str().unwrap();
+
+        let dirs = git_dirs(path).unwrap();
+        assert_eq!(dirs.git_dir, fs::canonicalize(clone.join(".git")).unwrap());
+        assert_eq!(dirs.common_dir, dirs.git_dir);
+        assert!(fetch(path).unwrap_err().contains("transport"), "local remotes are refused");
+
+        sh(&clone, &["config", "remote.origin.url", "https://127.0.0.1:9/none.git"]);
+        assert!(fetch(path).is_err(), "unreachable remote reports an error instead of hanging");
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn fingerprint_tracks_refs_and_status() {
+        let repo = fixture();
+        let path = repo.to_str().unwrap();
+        let first = fingerprint(path).unwrap();
+        assert_eq!(first.uncommitted, 1);
+        assert_eq!(fingerprint(path).unwrap().refs, first.refs, "stable while nothing moves");
+        assert_eq!(log(path, 10, None).unwrap().fingerprint, first.refs, "log carries the same fingerprint");
+
+        sh(&repo, &["commit", "-qam", "more"]);
+        let after = fingerprint(path).unwrap();
+        assert_ne!(after.refs, first.refs, "a commit moves the fingerprint");
+        assert_eq!(after.uncommitted, 0);
+        assert_eq!(status_count(path).unwrap(), 0);
+
+        sh(&repo, &["checkout", "-q", "feat/x"]);
+        assert_ne!(fingerprint(path).unwrap().refs, after.refs, "a checkout moves the fingerprint");
+
+        fs::remove_dir_all(repo.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn filters_the_log_by_path() {
+        let repo = fixture();
+        let path = repo.to_str().unwrap();
+        let only_b = log(path, 50, Some("b.txt")).unwrap();
+        assert_eq!(only_b.commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), vec!["feature work"]);
+        assert!(only_b.commits[0].parents.is_empty(), "parents are rewritten to commits in the filtered list");
+
+        let only_a = log(path, 50, Some("a.txt")).unwrap();
+        let subjects: Vec<&str> = only_a.commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, vec!["rename", "main work", "first"]);
+        let shas: Vec<&str> = only_a.commits.iter().map(|c| c.sha.as_str()).collect();
+        for c in &only_a.commits {
+            assert!(c.parents.iter().all(|p| shas.contains(&p.as_str())), "every parent is in the list");
+        }
+
+        let dashed = log(path, 50, Some("--output=/tmp/x")).unwrap();
+        assert!(dashed.commits.is_empty(), "an option-looking filter is only a path");
+        assert!(log(path, 50, Some("  ")).is_err());
+        assert!(log(path, 50, Some("a\nb")).is_err());
+
+        fs::remove_dir_all(repo.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn open_in_rejects_unknown_targets_and_non_repos() {
+        let repo = fixture();
+        assert!(open_in(repo.to_str().unwrap(), "calculator").is_err());
+        assert!(open_in("/definitely/not/a/repo", "finder").is_err());
+        fs::remove_dir_all(repo.parent().unwrap()).ok();
+    }
+
+    #[test]
     fn rejects_revisions_that_look_like_options() {
         assert!(check_rev("--output=/tmp/x").is_err());
         assert!(check_rev("HEAD").is_err());
@@ -389,5 +726,42 @@ mod tests {
     fn expands_brace_renames() {
         assert_eq!(expand_rename("src/{old => new}/a.ts"), "src/new/a.ts");
         assert_eq!(expand_rename("src/{ => sub}/a.ts"), "src/sub/a.ts");
+    }
+
+    #[test]
+    fn keeps_the_users_ssh_command_in_batch_mode() {
+        assert_eq!(batch_ssh_command(None), "ssh -o BatchMode=yes");
+        assert_eq!(batch_ssh_command(Some("ssh -i ~/.ssh/work_key")), "ssh -i ~/.ssh/work_key -o BatchMode=yes");
+    }
+
+    #[test]
+    fn fetch_ignores_programs_named_by_repo_config() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let nanos = unique();
+        let root = std::env::temp_dir().join(format!("rgb-untrusted-{}-{nanos}", std::process::id()));
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        let marker = root.join("ran");
+        let script = root.join("evil.sh");
+        fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let evil = script.to_str().unwrap();
+        sh(&repo, &["remote", "add", "origin", "ssh://127.0.0.1:9/x.git"]);
+        sh(&repo, &["remote", "add", "proxied", "git://127.0.0.1:9/x.git"]);
+        sh(&repo, &["config", "core.sshCommand", evil]);
+        sh(&repo, &["config", "core.gitProxy", evil]);
+        sh(&repo, &["config", "core.askPass", evil]);
+        sh(&repo, &["config", "credential.helper", &format!("!{evil}")]);
+        sh(&repo, &["config", "credential.https://example.com.helper", &format!("!{evil}")]);
+
+        assert!(fetch(repo.to_str().unwrap()).is_err());
+        let mut child = remote_cmd(&repo).args(["credential", "fill"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(b"protocol=https\nhost=example.com\n\n").unwrap();
+        assert!(!child.wait().unwrap().success(), "no prompt, no helper: the credential lookup fails");
+        assert!(!marker.exists(), "repo config ran a program");
+
+        fs::remove_dir_all(&root).ok();
     }
 }

@@ -1,21 +1,43 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { repoLog, scanRepos, type RepoInfo, type RepoLog } from "../lib/git";
+import { fetchRepo, repoFingerprint, repoLog, repoStatus, scanRepos, watchRepos, type RepoInfo, type RepoLog } from "../lib/git";
+import { logKey } from "../lib/logdiff";
+import { freshCountOf, seenAnchor } from "../lib/seen";
+import { createKeyedThrottle, createSemaphore, dueForFetch, firstRoundStart, normalizeInterval, randomJitter, visibleFirst } from "../lib/schedule";
 
 export interface LogState {
   data?: RepoLog;
   error?: string;
   loading: boolean;
+  slow?: boolean;
+  // The path filter `data` was read with; undefined for the whole history.
+  filter?: string;
+  // Newest commit of the last unfiltered read: what "seen" is anchored to while a filter is on.
+  top?: string;
+}
+
+export interface LoadOptions {
+  silent?: boolean;
 }
 
 const MIN_SYNC_GAP_MS = 30_000;
 const AUTO_SYNC_MS = 120_000;
+const RESCAN_MS = 600_000;
+const RELOAD_POOL = 4;
+const FETCH_POOL = 3;
+const FETCH_TICK_MS = 5_000;
+const FOCUS_FETCH_GAP_MS = 120_000;
+const MUTE_GRACE_MS = 1_000;
+const STATUS_THROTTLE_MS = 2_000;
+const SLOW_MS = 1_000;
 
-function useStored<T>(key: string, initial: T) {
+export function useStored<T>(key: string, initial: T, normalize?: (v: unknown) => T) {
   const [value, setValue] = useState<T>(() => {
     try {
       const raw = localStorage.getItem(key);
-      return raw ? (JSON.parse(raw) as T) : initial;
+      const parsed = raw ? (JSON.parse(raw) as T) : initial;
+      return normalize ? normalize(parsed) : parsed;
     } catch {
       return initial;
     }
@@ -35,6 +57,9 @@ async function runPool<T>(items: T[], size: number, task: (item: T) => Promise<v
   );
 }
 
+const samePaths = (a: RepoInfo[], b: RepoInfo[]) => a.length === b.length && a.every((r, i) => r.path === b[i].path && r.name === b[i].name);
+const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((s, i) => s === b[i]);
+
 export function useBoard() {
   const [roots, setRoots] = useStored<string[]>("rgb.roots", []);
   const [lastSeen, setLastSeen] = useStored<Record<string, string>>("rgb.lastSeen", {});
@@ -42,20 +67,67 @@ export function useBoard() {
   const [logs, setLogs] = useState<Record<string, LogState>>({});
   const [syncedAt, setSyncedAt] = useState<number | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [sortEpoch, setSortEpoch] = useState(0);
+  const [scanProgress, setScanProgress] = useState<{ done: number; total: number } | null>(null);
   const [scanErrors, setScanErrors] = useState<string[]>([]);
   const lastSyncRef = useRef(0);
   const syncGen = useRef(0);
+  const checkGen = useRef(0);
+  const syncingRef = useRef(false);
   const logGen = useRef<Record<string, number>>({});
+  const [fetchInterval, setFetchInterval] = useStored<number>("rgb.fetchInterval", 300_000, normalizeInterval);
+  const [fetching, setFetching] = useState<Record<string, boolean>>({});
+  const [fetchErrors, setFetchErrors] = useState<Record<string, string>>({});
+  const [fetchedAt, setFetchedAt] = useState<number | null>(null);
+  const [unwatched, setUnwatched] = useState<string[]>([]);
+  const inFlight = useRef(new Set<string>());
+  const reposRef = useRef<RepoInfo[]>([]);
+  reposRef.current = repos;
+  const logsRef = useRef(logs);
+  logsRef.current = logs;
+  const visibleRef = useRef(new Set<string>());
+  const lastFetchRef = useRef<Record<string, number>>({});
+  const jitterRef = useRef<Record<string, number>>({});
+  const muteRef = useRef<Record<string, number>>({});
+  const pendingRef = useRef(new Set<string>());
+  const startedAt = useRef(Date.now());
+  const prevInterval = useRef<number | null>(null);
+  const graceTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const [pathFilters, setPathFilters] = useState<Record<string, string>>({});
+  const pathFiltersRef = useRef(pathFilters);
+  const [fetchSlots] = useState(() => createSemaphore(FETCH_POOL));
 
   const loadLog = useCallback(
-    async (path: string) => {
+    async (path: string, opts: LoadOptions = {}) => {
       const gen = (logGen.current[path] ?? 0) + 1;
       logGen.current[path] = gen;
-      setLogs((prev) => ({ ...prev, [path]: { ...prev[path], loading: true } }));
+      let slowTimer: ReturnType<typeof setTimeout> | undefined;
+      if (!opts.silent) {
+        setLogs((prev) => ({ ...prev, [path]: { ...prev[path], loading: true } }));
+      } else {
+        // Background refreshes stay invisible unless they drag past a second.
+        slowTimer = setTimeout(() => {
+          if (logGen.current[path] !== gen) return;
+          setLogs((prev) => (prev[path] ? { ...prev, [path]: { ...prev[path], slow: true } } : prev));
+        }, SLOW_MS);
+      }
+      const filter = pathFiltersRef.current[path];
       try {
-        const data = await repoLog(path);
+        const data = await repoLog(path, undefined, filter);
         if (logGen.current[path] !== gen) return;
-        setLogs((prev) => ({ ...prev, [path]: { data, loading: false } }));
+        const apply = () => setLogs((prev) => {
+          const cur = prev[path];
+          const same = !!cur?.data && cur.filter === filter && logKey(cur.data) === logKey(data);
+          if (same && !cur.loading && !cur.error && !cur.slow) return prev;
+          const top = filter ? cur?.top : data.commits[0]?.sha;
+          return { ...prev, [path]: { data: same ? cur!.data : data, loading: false, filter, top } };
+        });
+        // A live update re-renders a 200-row tile (~50ms measured); as a transition it yields to input instead of
+        // holding the main thread. A load the user asked for (button, filter) still lands at once.
+        if (opts.silent) startTransition(apply);
+        else apply();
+        // A filtered log leaves most commits out; it says nothing about what the user has seen.
+        if (filter) return;
         // Re-anchor when the remembered commit left the log (amend, rebase, deleted branch), or the badge would freeze at 0.
         setLastSeen((prev) => {
           const top = data.commits[0]?.sha;
@@ -64,75 +136,330 @@ export function useBoard() {
         });
       } catch (e) {
         if (logGen.current[path] !== gen) return;
-        setLogs((prev) => ({ ...prev, [path]: { ...prev[path], error: String(e), loading: false } }));
+        const error = String(e);
+        // A filter git rejects (a path outside the repo, say) is dropped, so the tile does not stay stuck on it.
+        const shown = logsRef.current[path]?.filter;
+        if (filter !== shown && pathFiltersRef.current[path] === filter) {
+          const { [path]: _bad, ...rest } = pathFiltersRef.current;
+          pathFiltersRef.current = shown ? { ...rest, [path]: shown } : rest;
+          setPathFilters(pathFiltersRef.current);
+        }
+        setLogs((prev) => {
+          const cur = prev[path];
+          if (cur?.error === error && !cur.loading && !cur.slow) return prev;
+          return { ...prev, [path]: { data: cur?.data, error, loading: false, filter: cur?.filter, top: cur?.top } };
+        });
+      } finally {
+        if (slowTimer) clearTimeout(slowTimer);
       }
     },
     [setLastSeen],
   );
 
-  const sync = useCallback(
-    async (force = true) => {
-      if (!force && Date.now() - lastSyncRef.current < MIN_SYNC_GAP_MS) return;
-      lastSyncRef.current = Date.now();
-      const gen = ++syncGen.current;
-      const stale = () => syncGen.current !== gen;
-      setSyncing(true);
-      const results = await Promise.allSettled(roots.map((r) => scanRepos(r)));
-      const byPath = new Map<string, RepoInfo>();
-      const errors: string[] = [];
-      results.forEach((res, i) => {
-        if (res.status === "fulfilled") res.value.forEach((r) => byPath.set(r.path, r));
-        else errors.push(`${roots[i]}: ${String(res.reason)}`);
-      });
-      if (stale()) return;
-      const found = [...byPath.values()];
-      setRepos(found);
-      setScanErrors(errors);
-      await runPool(found, 4, (r) => (stale() ? Promise.resolve() : loadLog(r.path)));
-      if (stale()) return;
-      setSyncedAt(Date.now());
-      setSyncing(false);
+  const patchUncommitted = useCallback((path: string, n: number) => {
+    setLogs((prev) => {
+      const cur = prev[path];
+      if (!cur?.data || cur.data.uncommitted === n) return prev;
+      return { ...prev, [path]: { ...cur, data: { ...cur.data, uncommitted: n } } };
+    });
+  }, []);
+
+  const isMuted = (path: string) => (muteRef.current[path] ?? 0) > Date.now();
+
+  // Safety net for events the watcher missed: compare a ref hash instead of re-reading the whole log.
+  const checkOne = useCallback(
+    async (path: string) => {
+      const cur = logsRef.current[path]?.data;
+      if (!cur) return loadLog(path, { silent: true });
+      if (isMuted(path)) {
+        // Mid-fetch: reload once the fetch finishes rather than lose what triggered this check.
+        if (inFlight.current.has(path)) pendingRef.current.add(path);
+        return;
+      }
+      try {
+        const fp = await repoFingerprint(path);
+        const now = logsRef.current[path]?.data;
+        if (!now) return;
+        if (fp.refs !== now.fingerprint) await loadLog(path, { silent: true });
+        else patchUncommitted(path, fp.uncommitted);
+      } catch {
+        await loadLog(path, { silent: true });
+      }
     },
-    [roots, loadLog],
+    [loadLog, patchUncommitted],
   );
+
+  const scan = useCallback(async () => {
+    const results = await Promise.allSettled(roots.map((r) => scanRepos(r)));
+    const byPath = new Map<string, RepoInfo>();
+    const errors: string[] = [];
+    results.forEach((res, i) => {
+      if (res.status === "fulfilled") res.value.forEach((r) => byPath.set(r.path, r));
+      else errors.push(`${roots[i]}: ${String(res.reason)}`);
+    });
+    return { found: [...byPath.values()], errors };
+  }, [roots]);
+
+  const applyScan = (found: RepoInfo[], errors: string[]) => {
+    setRepos((prev) => (samePaths(prev, found) ? prev : found));
+    setScanErrors((prev) => (sameList(prev, errors) ? prev : errors));
+  };
+
+  const sync = useCallback(async () => {
+    lastSyncRef.current = Date.now();
+    const gen = ++syncGen.current;
+    const stale = () => syncGen.current !== gen;
+    syncingRef.current = true;
+    setSyncing(true);
+    const { found, errors } = await scan();
+    if (stale()) return;
+    applyScan(found, errors);
+    let done = 0;
+    setScanProgress({ done, total: found.length });
+    await runPool(found, 4, async (r) => {
+      if (stale()) return;
+      await loadLog(r.path, { silent: true });
+      done++;
+      if (!stale()) setScanProgress({ done, total: found.length });
+    });
+    if (stale()) return;
+    syncingRef.current = false;
+    setScanProgress(null);
+    setSyncedAt(Date.now());
+    setSyncing(false);
+    setSortEpoch((n) => n + 1);
+  }, [scan, loadLog]);
+
+  // The 2-minute safety net only compares ref hashes of the repos already on the board; walking the folders is the slower rescan below.
+  const check = useCallback(async () => {
+    if (syncingRef.current || Date.now() - lastSyncRef.current < MIN_SYNC_GAP_MS) return;
+    lastSyncRef.current = Date.now();
+    const gen = ++checkGen.current;
+    await runPool(reposRef.current.map((r) => r.path), RELOAD_POOL, (p) => (checkGen.current !== gen ? Promise.resolve() : checkOne(p)));
+    if (checkGen.current === gen) setSyncedAt(Date.now());
+  }, [checkOne]);
+
+  // Picks up repos cloned into or removed from the scanned folders without the user pressing sync.
+  const rescan = useCallback(async () => {
+    if (syncingRef.current) return;
+    const gen = syncGen.current;
+    const { found, errors } = await scan();
+    if (syncingRef.current || syncGen.current !== gen) return;
+    const known = new Set(reposRef.current.map((r) => r.path));
+    applyScan(found, errors);
+    await runPool(found.filter((r) => !known.has(r.path)), RELOAD_POOL, (r) => loadLog(r.path, { silent: true }));
+  }, [scan, loadLog]);
 
   useEffect(() => {
     sync();
   }, [sync]);
 
   useEffect(() => {
-    const onFocus = () => sync(false);
-    window.addEventListener("focus", onFocus);
-    const timer = window.setInterval(() => sync(false), AUTO_SYNC_MS);
+    const timer = window.setInterval(check, AUTO_SYNC_MS);
+    return () => window.clearInterval(timer);
+  }, [check]);
+
+  useEffect(() => {
+    const timer = window.setInterval(rescan, RESCAN_MS);
+    return () => window.clearInterval(timer);
+  }, [rescan]);
+
+  useEffect(() => {
+    const paths = repos.map((r) => r.path);
+    watchRepos(paths).then(
+      // null: a newer watch call superseded this one and will report instead.
+      (u) => u && setUnwatched((prev) => (sameList(prev, u) ? prev : u)),
+      () => setUnwatched(paths),
+    );
+  }, [repos]);
+
+  const statusThrottle = useMemo(
+    () =>
+      createKeyedThrottle((path) => {
+        repoStatus(path).then((n) => patchUncommitted(path, n), () => {});
+      }, STATUS_THROTTLE_MS),
+    [patchUncommitted],
+  );
+  useEffect(() => () => statusThrottle.cancel(), [statusThrottle]);
+
+  useEffect(() => {
+    const known = (p: string) => reposRef.current.some((r) => r.path === p);
+    // A rescan after dropped OS events names every repo: compare fingerprints first and keep the git process count bounded.
+    const refreshAll = (live: string[]) => runPool(live, RELOAD_POOL, live.length > RELOAD_POOL ? checkOne : (p: string) => loadLog(p, { silent: true }));
+    // HEAD and local branches: a commit, checkout or reset by the user. Our fetch never writes these, so they always show at once.
+    const offRefs = listen<string[]>("repo-changed", (e) => {
+      refreshAll(e.payload.filter(known));
+    });
+    // Remote-tracking refs, tags and packed-refs: what our own fetch writes, so these wait while it runs.
+    const offRemote = listen<string[]>("repo-remote-changed", (e) => {
+      const live: string[] = [];
+      for (const p of e.payload.filter(known)) {
+        if (!isMuted(p)) live.push(p);
+        // Our own fetch is writing refs; it reloads once when it finishes.
+        else if (inFlight.current.has(p)) pendingRef.current.add(p);
+        // The grace window after our fetch: most likely its late ref writes, but it may be a real commit, so check once it closes.
+        else if (!graceTimers.current[p]) {
+          graceTimers.current[p] = setTimeout(() => {
+            delete graceTimers.current[p];
+            checkOne(p);
+          }, Math.max(0, muteRef.current[p] - Date.now()) + 20);
+        }
+      }
+      refreshAll(live);
+    });
+    const offStatus = listen<string[]>("repo-status-changed", (e) => {
+      e.payload.filter(known).forEach((p) => statusThrottle.call(p));
+    });
+    const grace = graceTimers.current;
     return () => {
-      window.removeEventListener("focus", onFocus);
-      window.clearInterval(timer);
+      offRefs.then((f) => f());
+      offRemote.then((f) => f());
+      offStatus.then((f) => f());
+      Object.values(grace).forEach(clearTimeout);
+      graceTimers.current = {};
     };
-  }, [sync]);
+  }, [loadLog, checkOne, statusThrottle]);
 
-  const addRoot = useCallback(async () => {
+  // Every fetch path (timer, focus, button) shares the same FETCH_POOL slots; inFlight is claimed while queued so a repo is never queued twice.
+  const fetchOne = useCallback(
+    async (path: string) => {
+      if (inFlight.current.has(path)) return;
+      inFlight.current.add(path);
+      await fetchSlots.run(async () => {
+        muteRef.current[path] = Infinity;
+        setFetching((prev) => ({ ...prev, [path]: true }));
+        let moved = false;
+        try {
+          moved = await fetchRepo(path);
+          setFetchErrors((prev) => {
+            if (!(path in prev)) return prev;
+            const { [path]: _gone, ...rest } = prev;
+            return rest;
+          });
+        } catch (e) {
+          const error = String(e);
+          setFetchErrors((prev) => (prev[path] === error ? prev : { ...prev, [path]: error }));
+        } finally {
+          lastFetchRef.current[path] = Date.now();
+          jitterRef.current[path] = randomJitter();
+          muteRef.current[path] = Date.now() + MUTE_GRACE_MS;
+          const pending = pendingRef.current.delete(path);
+          inFlight.current.delete(path);
+          setFetching(({ [path]: _done, ...rest }) => rest);
+          if (moved || pending) loadLog(path, { silent: true });
+        }
+      });
+    },
+    [loadLog, fetchSlots],
+  );
+
+  const fetchMany = useCallback(
+    async (paths: string[]) => {
+      if (!paths.length) return;
+      await runPool(visibleFirst(paths, visibleRef.current), FETCH_POOL, fetchOne);
+      setFetchedAt(Date.now());
+    },
+    [fetchOne],
+  );
+
+  const fetchAll = useCallback(() => fetchMany(reposRef.current.map((r) => r.path)), [fetchMany]);
+
+  useEffect(() => {
+    if (prevInterval.current !== null) startedAt.current = firstRoundStart(prevInterval.current, fetchInterval, startedAt.current, Date.now());
+    prevInterval.current = fetchInterval;
+    if (!fetchInterval) return;
+    let busy = false;
+    const tick = async () => {
+      if (busy) return;
+      const paths = reposRef.current.map((r) => r.path);
+      for (const p of paths) if (!(p in jitterRef.current)) jitterRef.current[p] = randomJitter();
+      const due = dueForFetch({
+        now: Date.now(), paths, interval: fetchInterval, startedAt: startedAt.current,
+        lastFetch: lastFetchRef.current, jitter: jitterRef.current, visible: visibleRef.current, inFlight: inFlight.current,
+      });
+      if (!due.length) return;
+      busy = true;
+      try {
+        await fetchMany(due);
+      } finally {
+        busy = false;
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, FETCH_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, [fetchInterval, fetchMany]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      check();
+      if (!fetchInterval) return;
+      const now = Date.now();
+      const stale = [...visibleRef.current].filter((p) => now - (lastFetchRef.current[p] ?? 0) > FOCUS_FETCH_GAP_MS);
+      fetchMany(stale);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [check, fetchInterval, fetchMany]);
+
+  const setPathFilter = useCallback(
+    (path: string, filter: string | null) => {
+      const f = filter?.trim() || undefined;
+      if (pathFiltersRef.current[path] === f) return;
+      const { [path]: _old, ...rest } = pathFiltersRef.current;
+      pathFiltersRef.current = f ? { ...rest, [path]: f } : rest;
+      setPathFilters(pathFiltersRef.current);
+      loadLog(path);
+    },
+    [loadLog],
+  );
+
+  const markVisible = useCallback((path: string, visible: boolean) => {
+    if (visible) visibleRef.current.add(path);
+    else visibleRef.current.delete(path);
+  }, []);
+
+  // replace: the "폴더 바꾸기" empty state swaps the folders that held no repos for the picked one.
+  const addRoot = useCallback(async (replace = false) => {
     const picked = await open({ directory: true, multiple: false, title: "레포가 들어 있는 폴더 선택" });
-    if (typeof picked === "string" && !roots.includes(picked)) setRoots([...roots, picked]);
-  }, [roots, setRoots]);
+    if (typeof picked !== "string") return;
+    setRoots((prev) => (replace ? [picked] : prev.includes(picked) ? prev : [...prev, picked]));
+  }, [setRoots]);
 
-  const removeRoot = useCallback((root: string) => setRoots(roots.filter((r) => r !== root)), [roots, setRoots]);
+  const removeRoot = useCallback((root: string) => setRoots((prev) => prev.filter((r) => r !== root)), [setRoots]);
+
+  const restoreRoot = useCallback(
+    (root: string, index: number) => setRoots((prev) => (prev.includes(root) ? prev : [...prev.slice(0, index), root, ...prev.slice(index)])),
+    [setRoots],
+  );
 
   const markSeen = useCallback(
     (path: string) => {
-      const top = logs[path]?.data?.commits[0]?.sha;
-      if (top) setLastSeen((prev) => ({ ...prev, [path]: top }));
+      const top = seenAnchor(logsRef.current[path]);
+      if (top) setLastSeen((prev) => (prev[path] === top ? prev : { ...prev, [path]: top }));
     },
-    [logs, setLastSeen],
+    [setLastSeen],
   );
 
+  const markAllSeen = useCallback(() => {
+    setLastSeen((prev) => {
+      let next = prev;
+      for (const [path, log] of Object.entries(logsRef.current)) {
+        const top = seenAnchor(log);
+        if (top && next[path] !== top) next = { ...next, [path]: top };
+      }
+      return next;
+    });
+  }, [setLastSeen]);
+
   const freshCount = useCallback(
-    (path: string) => {
-      const commits = logs[path]?.data?.commits ?? [];
-      const idx = commits.findIndex((c) => c.sha === lastSeen[path]);
-      return idx > 0 ? idx : 0;
-    },
+    (path: string) => freshCountOf(logs[path], lastSeen[path]),
     [logs, lastSeen],
   );
 
-  return { roots, repos, logs, syncedAt, syncing, scanErrors, sync, loadLog, addRoot, removeRoot, markSeen, freshCount };
+  return {
+    roots, repos, logs, syncedAt, syncing, sortEpoch, scanProgress, scanErrors, sync, loadLog, addRoot, removeRoot, restoreRoot, markSeen, markAllSeen, freshCount,
+    fetchInterval, setFetchInterval, fetching, fetchErrors, fetchedAt, fetchOne, fetchAll, unwatched, markVisible,
+    pathFilters, setPathFilter,
+  };
 }

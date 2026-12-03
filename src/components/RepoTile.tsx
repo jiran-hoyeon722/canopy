@@ -1,21 +1,57 @@
-import { useEffect, useMemo, useState, type MouseEvent } from "react";
-import { commitDiff, shortSha, WORKTREE, type Commit, type FileChange, type GitRef, type RepoInfo } from "../lib/git";
-import { laneColor, layoutGraph } from "../lib/graph";
-import { formatCommitTime, formatFull } from "../lib/time";
+import {
+  memo, startTransition, useCallback, useEffect, useId, useLayoutEffect, useMemo, useOptimistic, useRef, useState,
+  type KeyboardEvent, type MouseEvent, type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
+import { commitDiff, shortSha, WORKTREE, type Commit, type FileChange, type RepoInfo, type RepoLog } from "../lib/git";
+import { ancestorEdges, faintRows, laneColor, layoutRepo, type GraphEdge } from "../lib/graph";
+import { DETACHED, diffLogs, hasChange } from "../lib/logdiff";
+import { childRow, clampRow, parentRow } from "../lib/nav";
+import { pillMoved, splitPills, toPills, type Pill } from "../lib/pills";
+import { rangeDiff } from "../lib/range";
+import { createStagger } from "../lib/schedule";
+import { anchoredScrollTop, clampMenu, revealScrollTop, type RowLayout } from "../lib/scroll";
+import { highlightRanges } from "../lib/search";
+import { formatCommitAgo, formatFull } from "../lib/time";
+import { transitionName } from "../lib/transition";
 import type { LogState } from "../hooks/useBoard";
 import { Icon } from "./Icon";
 
-const ROW = 26;
+const BASE_ROW = 26;
 const DETAIL_H = 220;
 const VISIBLE_ROWS = 12;
 const LANE_W = 14;
 const PAD = 12;
+const MENU_W = 220;
+const ROW_FLASH_MS = 3_000;
+const REF_FLASH_MS = 3_000;
+const SKELETON_DELAY_MS = 300;
+const SETTLE_MS = 2_000;
+const CHIP_FADE_MS = 150;
+const DETAIL_CLOSE_MS = 140;
+const COPIED_MS = 800;
+// WebKit has no scrollend event; a smooth scroll of one tile body is over well within this.
+const SCROLL_SETTLE_MS = 500;
+const VIRTUAL_COLOR = "#8B93A1";
+
+// The body keeps one height in both densities; the compact one fits more rows into it.
+const bodyHeight = (detailOpen: boolean) => VISIBLE_ROWS * BASE_ROW + (detailOpen ? DETAIL_H : 0) + 8;
+
+// Shared by every tile: a fetch-all that updates many repos animates at most three of them.
+const rowSlots = createStagger(3, 80, 1_000);
+
+const reducedMotion = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export interface DiffRequest {
   repoName: string;
   range: string;
   files: FileChange[];
   path: string;
+}
+
+export interface TileSearch {
+  shas: Set<string>;
+  terms: string[];
 }
 
 interface Props {
@@ -25,115 +61,544 @@ interface Props {
   maxed: boolean;
   showRemote: boolean;
   freshCount: number;
-  onToggleMax: () => void;
-  onMarkSeen: () => void;
-  onRefresh: () => void;
+  periodic?: boolean;
+  fetching: boolean;
+  fetchError?: string;
+  // Re-renders relative times; the board bumps it once a minute.
+  now?: number;
+  search?: TileSearch | null;
+  // The search match Enter stepped to; marked without taking focus from the search box.
+  activeMatch?: string | null;
+  dimmed?: boolean;
+  seen?: boolean;
+  // Row height in px: 26 comfortable, 20 compact.
+  rowH?: number;
+  onPathFilter?: (path: string, filter: string | null) => void;
+  onToggleMax: (path: string) => void;
+  onMarkSeen: (path: string) => void;
+  onRefresh: (path: string) => void;
+  onFetch: (path: string) => void;
   onOpenDiff: (req: DiffRequest) => void;
+  onVisible?: (path: string, visible: boolean) => void;
+  onChange?: (path: string, offscreen: boolean) => void;
+  onSettled?: (path: string) => void;
 }
 
 interface Selection {
   a: string | null;
   b: string | null;
+  // Set with x/Space: the cursor moves on to pick B instead of dragging the open detail along.
+  pinned?: boolean;
+  // Shift-click: everything from the older end through the newer end, not just the two snapshots.
+  range?: boolean;
 }
 
-interface Pill {
-  key: string;
-  label: string;
-  remote?: string;
-  kind: "branch" | "remote" | "tag";
-  isHead: boolean;
+// The count comes from git status over the whole repo; under a path filter it says so instead of claiming the changes touch that path.
+const wtLabel = (n: number, filtered: boolean) => `작업 중 변경 ${n}개${filtered ? " (레포 전체)" : ""}`;
+
+const selKey = (a: string, b: string | null, range?: boolean) => `${a}|${b ?? ""}${range ? "|range" : ""}`;
+
+function Skeleton({ cols }: { cols: string }) {
+  return (
+    <div className="skeleton" aria-hidden="true">
+      {Array.from({ length: VISIBLE_ROWS }, (_, i) => (
+        <div key={i} className="grow-row sk-row" style={{ gridTemplateColumns: cols }}>
+          <span className="sk-dot" />
+          <span className="sk-bar" style={{ width: i % 2 ? "20%" : "60%" }} />
+          <span className="sk-bar" style={{ gridColumn: "-2", width: "70%" }} />
+        </div>
+      ))}
+    </div>
+  );
 }
 
-function toPills(refs: GitRef[], showRemote: boolean): Pill[] {
-  const locals = refs.filter((r) => r.kind === "local");
-  const remotes = refs.filter((r) => r.kind === "remote");
-  const used = new Set<string>();
-  const pills: Pill[] = locals.map((l) => {
-    const twin = remotes.find((r) => r.name.slice(r.name.indexOf("/") + 1) === l.name);
-    if (twin) used.add(twin.name);
-    return { key: l.name, label: l.name, remote: twin ? twin.name.split("/")[0] : undefined, kind: "branch", isHead: l.isHead };
+function Highlight({ text, terms }: { text: string; terms: string[] }) {
+  const ranges = terms.length ? highlightRanges(text, terms) : [];
+  if (!ranges.length) return <>{text}</>;
+  const out: ReactNode[] = [];
+  let at = 0;
+  ranges.forEach(([s, e], i) => {
+    if (s > at) out.push(text.slice(at, s));
+    out.push(<mark key={i} className="hit">{text.slice(s, e)}</mark>);
+    at = e;
   });
-  if (showRemote) {
-    remotes.filter((r) => !used.has(r.name)).forEach((r) => pills.push({ key: r.name, label: r.name, kind: "remote", isHead: false }));
-  }
-  refs.filter((r) => r.kind === "tag").forEach((t) => pills.push({ key: `tag:${t.name}`, label: t.name, kind: "tag", isHead: false }));
-  return pills;
+  if (at < text.length) out.push(text.slice(at));
+  return <>{out}</>;
 }
 
-export function RepoTile({ repo, log, compact, maxed, showRemote, freshCount, onToggleMax, onMarkSeen, onRefresh, onOpenDiff }: Props) {
+function RepoTileImpl({
+  repo, log, compact, maxed, showRemote, freshCount, periodic, fetching, fetchError, now, search, activeMatch, dimmed, seen, rowH = BASE_ROW,
+  onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
+}: Props) {
   const [sel, setSel] = useState<Selection>({ a: null, b: null });
   const [files, setFiles] = useState<{ key: string; data?: FileChange[]; error?: string } | null>(null);
   const [menu, setMenu] = useState<{ sha: string; x: number; y: number } | null>(null);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [lost, setLost] = useState(false);
+  const [rewritten, setRewritten] = useState(false);
+  const [branchFrom, setBranchFrom] = useState<string | null>(null);
+  const [chipFlash, setChipFlash] = useState(0);
+  const [chipOut, setChipOut] = useState<{ key: number; label: string } | null>(null);
+  // enter: the row just arrived and slides in; otherwise it was already there and only gets highlighted.
+  const [flashRows, setFlashRows] = useState<Record<string, { delay: number; enter: boolean }>>({});
+  const [flashRefs, setFlashRefs] = useState<Set<string>>(() => new Set());
+  const [pendingNew, setPendingNew] = useState<string[]>([]);
+  const [offscreenMark, setOffscreenMark] = useState(false);
+  const [skeleton, setSkeleton] = useState(false);
+  const [focusSha, setFocusSha] = useState<string | null>(null);
+  const [closing, setClosing] = useState<string | null>(null);
+  const [morePop, setMorePop] = useState<{ sha: string; pills: Pill[]; color: string; left: number; top: number } | null>(null);
+  const [shownFresh, setShownFresh] = useOptimistic(freshCount);
+  const [filterDraft, setFilterDraft] = useState<string | null>(null);
+  const ROW = rowH;
+  const pathFilter = log?.filter;
+  const noteId = useId();
+  const rowId = (sha: string) => `${noteId}-row-${sha}`;
+
+  const articleRef = useRef<HTMLElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const rowRefs = useRef(new Map<string, HTMLDivElement>());
+  const visibleRef = useRef(true);
+  const offscreenRef = useRef(false);
+  const prevDataRef = useRef<RepoLog | undefined>(undefined);
+  const layoutRef = useRef<RowLayout | null>(null);
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const prevFilterRef = useRef(pathFilter);
+  const quietDrop = useRef(false);
+  const filterInput = useRef<HTMLInputElement>(null);
+  const menuNow = useRef(menu);
+  menuNow.current = menu;
+
+  const later = useCallback((fn: () => void, ms: number) => {
+    const t = setTimeout(() => {
+      timers.current.delete(t);
+      fn();
+    }, ms);
+    timers.current.add(t);
+  }, []);
+  useEffect(() => {
+    const all = timers.current;
+    return () => all.forEach((t) => clearTimeout(t));
+  }, []);
 
   const data = log?.data;
   const items: Commit[] = useMemo(() => {
     if (!data) return [];
-    if (data.uncommitted > 0 && data.head) {
-      const wt: Commit & { virtual: boolean } = { virtual: true, sha: WORKTREE, parents: [data.head], author: "", email: "", time: 0, subject: `커밋되지 않은 변경 (${data.uncommitted})`, refs: [] };
+    // Under a path filter HEAD may be filtered out; the uncommitted row would then hang from nothing.
+    const headShown = !pathFilter || data.commits.some((c) => c.sha === data.head);
+    if (data.uncommitted > 0 && data.head && headShown) {
+      const wt: Commit & { virtual: boolean } = { virtual: true, sha: WORKTREE, parents: [data.head], author: "", email: "", time: 0, subject: wtLabel(data.uncommitted, !!pathFilter), refs: [] };
       return [wt, ...data.commits];
     }
     return data.commits;
-  }, [data]);
-  const graph = useMemo(() => layoutGraph(items), [items]);
+  }, [data, pathFilter]);
+  // Branch colors outlive one layout, so a branch that appears later never repaints one already on screen.
+  const colorMemo = useRef(new Map<string, number>());
+  const graph = useMemo(() => {
+    const g = layoutRepo(items, colorMemo.current);
+    colorMemo.current = new Map([...colorMemo.current, ...g.colors]);
+    return g;
+  }, [items]);
   const bySha = useMemo(() => new Map(items.map((c) => [c.sha, c])), [items]);
+  const indexOf = useMemo(() => new Map(items.map((c, i) => [c.sha, i])), [items]);
 
-  const openRow = sel.a ? items.findIndex((c) => c.sha === sel.a) : -1;
+  const openRow = sel.a ? indexOf.get(sel.a) ?? -1 : -1;
   const detailOpen = openRow >= 0;
+  const detailSha = detailOpen ? sel.a : closing && indexOf.has(closing) ? closing : null;
+  const detailIdx = detailSha ? indexOf.get(detailSha)! : -1;
   const freshFrom = items[0]?.sha === WORKTREE ? 1 : 0;
+  const isFresh = (sha: string) => sha !== WORKTREE && (indexOf.get(sha) ?? Infinity) - freshFrom < freshCount;
+
+  const range = useMemo(() => (sel.range && sel.a && sel.b ? rangeDiff(items, sel.a, sel.b) : null), [sel.range, sel.a, sel.b, items]);
+  // "Compare with working tree" works even when the tree is clean and there is no uncommitted row.
+  const wtStub = useMemo<Commit | undefined>(
+    () => (data?.head ? { sha: WORKTREE, parents: [data.head], author: "", email: "", time: 0, subject: "작업 디렉터리", refs: [] } : undefined),
+    [data?.head],
+  );
+  const commitOf = (sha: string) => bySha.get(sha) ?? (sha === WORKTREE ? wtStub : undefined);
+  const hot = useMemo(() => (sel.a && !sel.b && indexOf.has(sel.a) ? ancestorEdges(items, graph.edges, sel.a) : null), [sel.a, sel.b, items, graph, indexOf]);
+  const faint = useMemo(() => faintRows(items, data?.head ?? null), [items, data?.head]);
+  // One rule for the row text and its dot: whatever the user picked or searched for stays at full strength.
+  const isFaint = (sha: string) =>
+    faint.has(sha) && sha !== sel.a && sha !== sel.b && !range?.shas.has(sha) && !search?.shas.has(sha);
 
   const selExists = !!sel.a && bySha.has(sel.a);
   const reloadToken = sel.a === WORKTREE || sel.b === WORKTREE ? data : null;
+  const diffBase = range ? range.base : sel.a;
+  const diffTarget = range ? range.to : sel.b;
+  const activeSha = (focusSha && indexOf.has(focusSha) ? focusSha : null) ?? (selExists ? sel.a : null) ?? items[0]?.sha ?? null;
 
   useEffect(() => {
-    if (!selExists || !sel.a) {
-      setFiles(null);
-      return;
-    }
-    const [a, b] = [sel.a, sel.b];
-    const key = `${a}|${b ?? ""}`;
+    // Keep the last file list while the detail plays its close animation.
+    if (!selExists || !sel.a || !diffBase) return;
+    const key = selKey(sel.a, sel.b, !!range);
     let alive = true;
-    setFiles({ key });
-    commitDiff(repo.path, a, b ?? undefined)
+    // Same comparison re-read (a working-tree compare after git add): keep the list on screen instead of flashing the skeleton.
+    setFiles((prev) => (prev?.key === key ? prev : { key }));
+    commitDiff(repo.path, diffBase, diffTarget ?? undefined)
       .then((d) => alive && setFiles({ key, data: d }))
       .catch((e) => alive && setFiles({ key, error: String(e) }));
     return () => {
       alive = false;
     };
-  }, [sel.a, sel.b, repo.path, selExists, reloadToken]);
+  }, [sel.a, sel.b, diffBase, diffTarget, repo.path, selExists, reloadToken]);
 
-  const y = (row: number) => row * ROW + ROW / 2 + (detailOpen && row > openRow ? DETAIL_H : 0);
-  const lx = (lane: number) => PAD + lane * LANE_W;
-  const graphW = PAD * 2 + (graph.laneCount - 1) * LANE_W + 4;
-  const totalH = items.length * ROW + (detailOpen ? DETAIL_H : 0);
-  const cols = compact ? `${graphW}px minmax(0,1fr) 62px` : `${graphW}px minmax(0,1fr) 92px 72px 62px`;
+  // A rebase or amend can take the selected commit away; drop what no longer exists instead of pointing at nothing.
+  useEffect(() => {
+    if (!data) return;
+    // A path filter just changed: the rows left on purpose, so no "disappeared" banner.
+    const quiet = quietDrop.current;
+    quietDrop.current = false;
+    const gone = (s: string | null) => !!s && !bySha.has(s) && !(s === sel.b && s === WORKTREE && data.head);
+    if (menu && gone(menu.sha)) setMenu(null);
+    if (!gone(sel.a) && !gone(sel.b)) return;
+    const real = [sel.a, sel.b].some((s) => gone(s) && s !== WORKTREE);
+    setSel(gone(sel.a) ? { a: null, b: null } : { a: sel.a, b: null });
+    if (real && !quiet) setLost(true);
+  }, [data, bySha, sel.a, sel.b, menu]);
+
+  // A live update can move or unmount the row under the pointer without a mouseleave; the +N popover would then hang in place.
+  useEffect(() => setMorePop(null), [data, showRemote]);
+
+  const flash = useCallback(
+    (shas: string[], delay: number, enter = true) => {
+      if (!shas.length) return;
+      setFlashRows((prev) => ({ ...prev, ...Object.fromEntries(shas.map((s) => [s, { delay, enter }])) }));
+      if (reducedMotion()) return;
+      later(() => setFlashRows((prev) => {
+        const next = { ...prev };
+        shas.forEach((s) => delete next[s]);
+        return next;
+      }), ROW_FLASH_MS + delay);
+    },
+    [later],
+  );
+
+  // A density switch changes the row height; the next live update must anchor against the height on screen.
+  useLayoutEffect(() => {
+    if (layoutRef.current) layoutRef.current = { ...layoutRef.current, openSha: sel.a, row: ROW };
+  }, [sel.a, ROW]);
+
+  // Runs before paint: keep the row under the user's eyes still, then decide how to announce what changed.
+  useLayoutEffect(() => {
+    const next: RowLayout = { shas: items.map((c) => c.sha), openSha: sel.a, row: ROW, detail: DETAIL_H };
+    const prev = layoutRef.current;
+    layoutRef.current = next;
+    const prevData = prevDataRef.current;
+    prevDataRef.current = data;
+    const body = bodyRef.current;
+    const filterChanged = prevFilterRef.current !== pathFilter;
+    prevFilterRef.current = pathFilter;
+    if (!prev || !body || !prevData || !data || prevData === data) return;
+    // A different path filter is a different list, not news: start from the top and announce nothing.
+    if (filterChanged) {
+      quietDrop.current = true;
+      body.scrollTop = 0;
+      setPendingNew([]);
+      return;
+    }
+
+    const atTop = body.scrollTop < ROW;
+    const calm = atTop && !sel.a && !menu;
+    if (!calm) body.scrollTop = anchoredScrollTop(prev, next, body.scrollTop);
+
+    const ch = diffLogs(prevData, data);
+    if (!hasChange(ch)) return;
+    const visible = visibleRef.current;
+    onChange?.(repo.path, !visible);
+    if (!visible) {
+      offscreenRef.current = true;
+      setOffscreenMark(true);
+    }
+    if (ch.added.length) {
+      if (!calm) setPendingNew((p) => [...p, ...ch.added.filter((s) => !p.includes(s))]);
+      else if (visible) {
+        const delay = rowSlots();
+        if (delay !== null) flash(ch.added, delay);
+      }
+    }
+    if (ch.branchFrom) {
+      const cur = data.branch;
+      setBranchFrom((f) => (f === null ? ch.branchFrom : f === cur ? null : f));
+      setChipFlash((k) => k + 1);
+      // Crossfade: the old label stays on top of the new one while it fades out.
+      const oldLabel = prevData.branch ?? (prevData.head ? DETACHED : null);
+      if (oldLabel && !reducedMotion()) {
+        const out = { key: Date.now(), label: oldLabel };
+        setChipOut(out);
+        later(() => setChipOut((c) => (c === out ? null : c)), CHIP_FADE_MS);
+      }
+    }
+    if (ch.rewritten) setRewritten(true);
+    if (ch.movedRefs.length && visible) {
+      const moved = new Set(ch.movedRefs);
+      setFlashRefs(moved);
+      later(() => setFlashRefs((c) => (c === moved ? new Set() : c)), REF_FLASH_MS);
+    }
+    // Only a new log drives this effect; selection and menu are read as they are at that moment.
+  }, [data]);
+
+  useEffect(() => {
+    const el = articleRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    let settle: ReturnType<typeof setTimeout> | undefined;
+    const io = new IntersectionObserver((entries) => {
+      // Several entries for this one target can arrive together, oldest first; only the last is current.
+      const v = entries[entries.length - 1].isIntersecting;
+      visibleRef.current = v;
+      onVisible?.(repo.path, v);
+      if (settle) clearTimeout(settle);
+      if (v && offscreenRef.current) {
+        settle = setTimeout(() => {
+          offscreenRef.current = false;
+          setOffscreenMark(false);
+          onSettled?.(repo.path);
+        }, SETTLE_MS);
+      }
+    });
+    io.observe(el);
+    return () => {
+      io.disconnect();
+      if (settle) clearTimeout(settle);
+      onVisible?.(repo.path, false);
+    };
+  }, [repo.path, onVisible, onSettled]);
+
+  const firstLoad = !log?.data && !log?.error;
+  useEffect(() => {
+    if (!firstLoad) {
+      setSkeleton(false);
+      return;
+    }
+    // Loads under 300ms never show a skeleton: a flash of placeholder is worse than a short blank.
+    const t = setTimeout(() => setSkeleton(true), SKELETON_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [firstLoad]);
+
+  useLayoutEffect(() => {
+    if (!menu) {
+      setMenuPos(null);
+      return;
+    }
+    const r = menuRef.current?.getBoundingClientRect();
+    const w = r?.width || MENU_W;
+    const h = r?.height || 0;
+    setMenuPos(clampMenu(menu.x, menu.y, w, h, window.innerWidth, window.innerHeight));
+    // With every item disabled the menu itself takes focus, so Esc still reaches onMenuKey.
+    const first = menuRef.current?.querySelector<HTMLElement>("[role=menuitem]:not(:disabled)") ?? menuRef.current;
+    first?.focus({ preventScroll: true });
+  }, [menu]);
+
+  // An opened detail near the bottom would sit outside the scroll area; bring all of it into view.
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!sel.a || !body || !body.clientHeight) return;
+    const i = indexOf.get(sel.a);
+    if (i === undefined) return;
+    const raf = requestAnimationFrame(() => {
+      const top = i * ROW;
+      // The body is still growing toward its open height (CSS transition); measure against where it ends up.
+      const viewH = maxed ? body.clientHeight : bodyHeight(true);
+      const target = revealScrollTop(body.scrollTop, viewH, top, top + ROW + DETAIL_H);
+      if (target === body.scrollTop) return;
+      if (typeof body.scrollTo === "function") body.scrollTo({ top: target, behavior: reducedMotion() ? "auto" : "smooth" });
+      else body.scrollTop = target;
+    });
+    return () => cancelAnimationFrame(raf);
+    // Only a user opening a row should scroll, not a new log.
+  }, [sel.a]);
+
+  const pendingCount = pendingNew.filter((s) => bySha.has(s)).length;
+
+  const onScroll = () => {
+    if (morePop) setMorePop(null);
+    if (pendingNew.length && (bodyRef.current?.scrollTop ?? 0) < ROW) setPendingNew([]);
+  };
+
+  const jumpToNew = () => {
+    const body = bodyRef.current;
+    const shas = pendingNew.filter((s) => bySha.has(s));
+    setPendingNew([]);
+    onMarkSeen(repo.path);
+    if (!body || body.scrollTop === 0 || reducedMotion() || typeof body.scrollTo !== "function") {
+      if (body) body.scrollTop = 0;
+      flash(shas, 0, false);
+      return;
+    }
+    // Highlight once the rows are in view, or half of the fade would play during the scroll.
+    let started = false;
+    const start = () => {
+      if (started) return;
+      started = true;
+      body.removeEventListener("scrollend", start);
+      flash(shas, 0, false);
+    };
+    body.addEventListener("scrollend", start);
+    later(start, SCROLL_SETTLE_MS);
+    body.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  // Touching the tile counts as having seen what changed in it.
+  const acknowledge = () => {
+    if (branchFrom) setBranchFrom(null);
+    if (reducedMotion() && Object.keys(flashRows).length) setFlashRows({});
+  };
+
+  const markSeen = () => {
+    startTransition(() => {
+      setShownFresh(0);
+      setBranchFrom(null);
+      if (reducedMotion()) setFlashRows({});
+      onMarkSeen(repo.path);
+    });
+  };
+
+  const select = (next: Selection) => {
+    if (!next.a && sel.a && !reducedMotion()) {
+      const was = sel.a;
+      setClosing(was);
+      later(() => setClosing((c) => (c === was ? null : c)), DETAIL_CLOSE_MS);
+    } else if (next.a) {
+      setClosing(null);
+    }
+    setSel(next);
+    if (next.a && next.a !== sel.a && isFresh(next.a)) onMarkSeen(repo.path);
+  };
+
+  const focusRow = (sha: string) => {
+    setFocusSha(sha);
+    const el = rowRefs.current.get(sha);
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    el.scrollIntoView?.({ block: "nearest" });
+  };
+
+  const toggle = (sha: string) => select(sel.a === sha ? { a: null, b: null } : { a: sha, b: null });
+
+  const markCompare = (sha: string) => {
+    if (!sel.a) select({ a: sha, b: null, pinned: true });
+    else if (sel.a !== sha) setSel({ a: sel.a, b: sel.b === sha ? null : sha });
+    else if (!sel.pinned) setSel({ ...sel, pinned: true });
+  };
 
   const pick = (sha: string) => (e: MouseEvent) => {
     setMenu(null);
-    if ((e.metaKey || e.ctrlKey) && sel.a && sel.a !== sha) setSel({ a: sel.a, b: sha });
-    else if (sel.a === sha) setSel({ a: null, b: null });
-    else setSel({ a: sha, b: null });
+    if (e.shiftKey && sel.a && sel.a !== sha) setSel({ a: sel.a, b: sha, range: true });
+    else if ((e.metaKey || e.ctrlKey) && sel.a && sel.a !== sha) setSel({ a: sel.a, b: sha });
+    else toggle(sha);
   };
 
-  const rangeLabel = () => {
-    const a = sel.a && bySha.get(sel.a);
+  const openMenu = (sha: string) => (e: MouseEvent) => {
+    e.preventDefault();
+    setCopied(false);
+    setMenu({ sha, x: e.clientX, y: e.clientY });
+  };
+
+  const closeMenu = (refocus = true) => {
+    const sha = menu?.sha;
+    setMenu(null);
+    setCopied(false);
+    if (refocus && sha) rowRefs.current.get(sha)?.focus({ preventScroll: true });
+  };
+
+  const onMenuKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const list = [...(menuRef.current?.querySelectorAll<HTMLElement>("[role=menuitem]:not(:disabled)") ?? [])];
+    const i = list.indexOf(document.activeElement as HTMLElement);
+    const go = (k: number) => list[(k + list.length) % list.length]?.focus();
+    if (e.key === "Escape" || e.key === "Tab") closeMenu();
+    else if (e.key === "ArrowDown") go(i + 1);
+    else if (e.key === "ArrowUp") go(i < 0 ? -1 : i - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(-1);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const onListKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape" && menu) {
+      closeMenu();
+      e.preventDefault();
+      return;
+    }
+    if (e.key === "Escape") {
+      if (!sel.a) return;
+      const was = sel.a;
+      select({ a: null, b: null });
+      focusRow(was);
+      e.preventDefault();
+      return;
+    }
+    const t = e.target as HTMLElement;
+    const sha = t.getAttribute("role") === "option" ? t.dataset.sha : undefined;
+    const i = sha ? indexOf.get(sha) : undefined;
+    if (!sha || i === undefined) return;
+    const mod = e.metaKey || e.ctrlKey;
+    let to = -1;
+    if (e.key === "ArrowDown" || (e.key === "j" && !mod)) to = mod ? parentRow(items, i) : clampRow(i + 1, items.length);
+    else if (e.key === "ArrowUp" || (e.key === "k" && !mod)) to = mod ? childRow(items, i) : clampRow(i - 1, items.length);
+    else if (e.key === "Home" && !mod) to = 0;
+    else if (e.key === "End" && !mod) to = items.length - 1;
+    else if (e.key === "h" && !mod) to = data?.head ? indexOf.get(data.head) ?? -1 : -1;
+    else if (e.key === "Enter" && !mod) toggle(sha);
+    else if ((e.key === " " || e.key === "x") && !mod) markCompare(sha);
+    else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+      const r = t.getBoundingClientRect();
+      setCopied(false);
+      setMenu({ sha, x: r.left + 40, y: r.top + ROW });
+    } else return;
+    e.preventDefault();
+    if (to < 0 || to === i) return;
+    const next = items[to].sha;
+    focusRow(next);
+    // The open detail follows the cursor, as in Git Graph; a comparison stays put.
+    if (sel.a && !sel.b && !sel.pinned) select({ a: next, b: null });
+  };
+
+  const showMore = (sha: string, pills: Pill[], color: string, el: Element) => {
+    const r = el.getBoundingClientRect();
+    setMorePop({ sha, pills, color, left: r.left, top: r.bottom + 4 });
+  };
+
+  const lx = (lane: number) => PAD + lane * LANE_W;
+  const graphW = PAD * 2 + (graph.laneCount - 1) * LANE_W + 4;
+  const cols = compact ? `${graphW}px minmax(0,1fr) 62px` : `${graphW}px minmax(0,1fr) 92px 72px 62px`;
+  const nowMs = now ?? Date.now();
+
+  const endLabel = (sha: string) => (sha === WORKTREE ? "작업 디렉터리" : shortSha(sha));
+  const rangeLabel = (aSha: string, bSha: string | null) => {
+    const a = bySha.get(aSha);
     if (!a) return "";
-    if (sel.b) return `${shortSha(a.sha) === "—" ? "작업 디렉터리" : shortSha(a.sha)} ↔ ${shortSha(sel.b) === "—" ? "작업 디렉터리" : shortSha(sel.b)}`;
+    if (bSha && range) return `${shortSha(range.from)}^ ↔ ${endLabel(range.to)}`;
+    if (bSha) return `${aSha === WORKTREE ? "작업 디렉터리" : shortSha(aSha)} ↔ ${bSha === WORKTREE ? "작업 디렉터리" : shortSha(bSha)}`;
     if (a.sha === WORKTREE) return "작업 디렉터리 ↔ HEAD";
     return `${shortSha(a.sha)} ↔ 부모 ${a.parents[0] ? shortSha(a.parents[0]) : "없음"}`;
   };
 
-  const renderDetail = () => {
-    const a = bySha.get(sel.a!)!;
-    const b = sel.b ? bySha.get(sel.b) : undefined;
-    const list = files?.data ?? [];
+  const renderDetail = (aSha: string, bSha: string | null) => {
+    const a = bySha.get(aSha)!;
+    const b = bSha ? commitOf(bSha) : undefined;
+    const r = b ? range : null;
+    const key = selKey(aSha, bSha, !!r);
+    const cur = files?.key === key ? files : null;
+    const list = cur?.data ?? [];
+    const ready = !!cur?.data;
     const adds = list.reduce((n, f) => n + (f.additions ?? 0), 0);
     const dels = list.reduce((n, f) => n + (f.deletions ?? 0), 0);
+    const label = rangeLabel(aSha, bSha);
     return (
-      <div className="detail" style={{ marginLeft: graphW, height: DETAIL_H - 8 }}>
+      <div className={`detail${compact ? " stacked" : ""}`} style={{ marginLeft: compact ? 24 : graphW, height: DETAIL_H - 8 }}>
         <div className="detail-meta">
-          <div className="detail-title">{b ? `${rangeLabel()} 비교` : a.subject}</div>
+          <div className="detail-title">{r ? `범위 ${endLabel(r.from)} … ${endLabel(r.to)} · 커밋 ${r.shas.size}개` : b ? `${label} 비교` : a.subject}</div>
           <dl>
-            {b ? (
+            {r ? (
+              <>
+                <dt>시작</dt><dd className="trunc">{`${shortSha(r.from)} · ${bySha.get(r.from)?.subject ?? ""}`}</dd>
+                <dt>끝</dt><dd className="trunc">{r.to === WORKTREE ? "작업 디렉터리" : `${shortSha(r.to)} · ${bySha.get(r.to)?.subject ?? ""}`}</dd>
+              </>
+            ) : b ? (
               <>
                 <dt>기준</dt><dd className="trunc">{a.sha === WORKTREE ? "작업 디렉터리" : `${shortSha(a.sha)} · ${a.subject}`}</dd>
                 <dt>비교</dt><dd className="trunc">{b.sha === WORKTREE ? "작업 디렉터리" : `${shortSha(b.sha)} · ${b.subject}`}</dd>
@@ -152,53 +617,297 @@ export function RepoTile({ repo, log, compact, maxed, showRemote, freshCount, on
               </>
             )}
           </dl>
-          {b && <p className="hint">⌘ 클릭으로 고른 두 커밋 사이의 변경입니다.</p>}
+          {r ? <p className="hint">⇧ 클릭으로 고른 범위의 변경을 합쳐 보여 줍니다 (시작 커밋 포함).</p>
+            : b && <p className="hint">{sel.range ? "두 커밋이 같은 줄기에 있지 않아 두 지점 비교로 표시합니다." : b.sha === WORKTREE ? "이 커밋 이후 작업 디렉터리까지의 변경입니다." : "⌘ 클릭으로 고른 두 커밋 사이의 변경입니다."}</p>}
         </div>
         <div className="detail-files">
-          <div className="files-head">
-            <span>변경된 파일 {list.length}</span>
-            <span className="add">+{adds}</span>
-            <span className="del">−{dels}</span>
-          </div>
-          {!files?.data && !files?.error && <p className="hint pad">불러오는 중…</p>}
-          {files?.error && <p className="error pad">{files.error}</p>}
+          {ready && (
+            <div className="files-head">
+              <span>변경된 파일 {list.length}</span>
+              <span className="add">+{adds}</span>
+              <span className="del">−{dels}</span>
+            </div>
+          )}
+          {!ready && !cur?.error && (
+            <div className="files-skeleton" aria-label="파일 목록 불러오는 중">
+              {[70, 45, 60].map((w) => <span key={w} className="sk-bar" style={{ width: `${w}%` }} />)}
+            </div>
+          )}
+          {cur?.error && <p className="error pad">{cur.error}</p>}
           {list.map((f) => (
-            <button key={f.path} className="file-item" onClick={() => onOpenDiff({ repoName: repo.name, range: rangeLabel(), files: list, path: f.path })}>
-              <span className={`st st-${f.status}`}>{f.status}</span>
-              <span className="trunc grow">
-                <span className="dim">{f.path.slice(0, f.path.lastIndexOf("/") + 1)}</span>
-                {f.path.slice(f.path.lastIndexOf("/") + 1)}
-              </span>
-              {f.binary ? <span className="dim small">바이너리</span> : (
-                <>
-                  <span className="add small">+{f.additions}</span>
-                  <span className="del small">−{f.deletions}</span>
-                </>
+            <div key={f.path} className="file-row">
+              <button className="file-item" onClick={() => onOpenDiff({ repoName: repo.name, range: label, files: list, path: f.path })}>
+                <span className={`st st-${f.status}`}>{f.status}</span>
+                <span className="trunc grow">
+                  <span className="dim">{f.path.slice(0, f.path.lastIndexOf("/") + 1)}</span>
+                  {f.path.slice(f.path.lastIndexOf("/") + 1)}
+                </span>
+                {f.binary ? <span className="dim small">바이너리</span> : (
+                  <>
+                    <span className="add small">+{f.additions}</span>
+                    <span className="del small">−{f.deletions}</span>
+                  </>
+                )}
+              </button>
+              {onPathFilter && (
+                <button className="icon-btn sm file-filter" aria-label={`이 경로만 보기: ${f.path}`} title="이 파일을 바꾼 커밋만 보기"
+                  onClick={() => onPathFilter(repo.path, f.path)}>
+                  <Icon name="filter" size={12} />
+                </button>
               )}
-            </button>
+            </div>
           ))}
         </div>
       </div>
     );
   };
 
-  return (
-    <article className={`tile${maxed ? " maxed" : ""}`}>
-      <header className="tile-head">
-        <div className="grow min0">
-          <div className="tile-sub trunc" title={repo.path}>{data?.branch ? `${data.branch} 체크아웃됨` : repo.path}</div>
-          <h2 className="tile-name trunc">{repo.name}</h2>
+  // Edges from the open row into the next one pass through the detail; they are drawn in three pieces
+  // (into the bottom of the row, along the detail, out of the top of the next row) so the detail can animate its height.
+  const crosses = (e: GraphEdge) => detailIdx >= 0 && e.fromRow === detailIdx && e.toRow === detailIdx + 1 && e.toRow < items.length;
+
+  const renderRow = (c: Commit, i: number) => {
+    const isWt = c.sha === WORKTREE;
+    const cls = c.sha === sel.a ? "on" : c.sha === sel.b ? "cmp" : range?.shas.has(c.sha) ? "rng" : !isWt && i - freshFrom < freshCount ? "fresh" : "";
+    const flashRow = flashRows[c.sha];
+    const delay = flashRow?.delay;
+    const hit = !!search?.shas.has(c.sha);
+    const terms = hit ? search!.terms : [];
+    const shaHit = hit && terms.some((t) => c.sha.toLowerCase().startsWith(t));
+    const color = laneColor(graph.rows[i].color);
+    const { shown, hidden } = splitPills(toPills(c.refs, showRemote));
+    const pillStyle = (p: Pill) => (p.kind === "tag" ? undefined : { ["--c" as string]: color });
+    return (
+      <div
+        key={c.sha}
+        ref={(el) => {
+          if (el) rowRefs.current.set(c.sha, el);
+          else rowRefs.current.delete(c.sha);
+        }}
+        role="option"
+        id={rowId(c.sha)}
+        data-sha={c.sha}
+        tabIndex={c.sha === activeSha ? 0 : -1}
+        aria-selected={c.sha === sel.a || c.sha === sel.b}
+        title={isWt ? undefined : `${formatFull(c.time)} · ${c.author}\n${c.subject}`}
+        className={`grow-row commit-row ${cls}${isFaint(c.sha) ? " faint" : ""}${hit ? " match" : ""}${hit && c.sha === activeMatch ? " match-active" : ""}${flashRow ? (flashRow.enter ? " row-new" : " row-hi") : ""}`}
+        style={{ gridTemplateColumns: cols, ...(delay ? { animationDelay: `${delay}ms` } : undefined) }}
+        onClick={pick(c.sha)}
+        onContextMenu={openMenu(c.sha)}
+        onFocus={(e) => {
+          setFocusSha(c.sha);
+          const more = e.currentTarget.querySelector(".pill-more");
+          let keyboard = false;
+          try {
+            keyboard = e.currentTarget.matches(":focus-visible");
+          } catch {
+            keyboard = false;
+          }
+          if (more && keyboard) showMore(c.sha, hidden, color, more);
+        }}
+        onBlur={() => setMorePop((m) => (m?.sha === c.sha ? null : m))}
+      >
+        <span />
+        <span className="desc">
+          {shown.map((p) => (
+            <span key={p.key} title={p.remote && showRemote ? `${p.label} · ${p.remote}와 같은 커밋` : p.label}
+              className={`pill pill-${p.kind}${p.isHead ? " head" : ""}${pillMoved(p, flashRefs) ? " pill-flash" : ""}`} style={pillStyle(p)}>
+              <span className="pill-label">{p.label}</span>
+              {p.remote && showRemote && <span className="pill-remote" aria-label={`${p.remote}와 같은 커밋`}>⇅</span>}
+            </span>
+          ))}
+          {hidden.length > 0 && (
+            <span className={`pill pill-more${hidden.some((p) => pillMoved(p, flashRefs)) ? " pill-flash" : ""}`}
+              aria-label={`외 ${hidden.length}개: ${hidden.map((p) => p.label).join(", ")}`}
+              onMouseEnter={(e) => showMore(c.sha, hidden, color, e.currentTarget)}
+              onMouseLeave={() => setMorePop((m) => (m?.sha === c.sha ? null : m))}>
+              +{hidden.length}
+            </span>
+          )}
+          <span className={`subject trunc${isWt ? " wt" : ""}`}><Highlight text={c.subject} terms={terms} /></span>
+        </span>
+        {!compact && <span className="dim small trunc">{isWt ? "" : formatCommitAgo(c.time, nowMs)}</span>}
+        {!compact && <span className="trunc muted">{c.author}</span>}
+        <span className="mono dim small">
+          {shaHit ? <mark className="hit">{shortSha(c.sha)}</mark> : shortSha(c.sha)}
+        </span>
+      </div>
+    );
+  };
+
+  const renderSegment = (s: number, e: number) => {
+    const h = (e - s + 1) * ROW;
+    const ly = (row: number) => (row - s) * ROW + ROW / 2;
+    const paths: ReactNode[] = [];
+    graph.edges.forEach((ed, k) => {
+      const inFromDetail = crosses(ed) && ed.toRow === s;
+      if (!inFromDetail && (ed.fromRow < s || ed.fromRow > e)) return;
+      const x1 = lx(ed.fromLane);
+      const x2 = lx(ed.toLane);
+      let d: string;
+      if (inFromDetail) d = `M${x1} 0C${x1} ${ROW / 4} ${x2} ${ROW / 4} ${x2} ${ROW / 2}`;
+      else if (crosses(ed)) d = `M${x1} ${ly(ed.fromRow)}V${h}`;
+      else {
+        const y1 = ly(ed.fromRow);
+        const y2 = ed.toRow <= e ? ly(ed.toRow) : h;
+        const bend = Math.min(y2, y1 + ROW);
+        d = x1 === x2 ? `M${x1} ${y1}V${y2}` : `M${x1} ${y1}C${x1} ${(y1 + bend) / 2} ${x2} ${(y1 + bend) / 2} ${x2} ${bend}V${y2}`;
+      }
+      paths.push(
+        <path key={k} d={d} className={ed.name ? "lane-path" : undefined} stroke={ed.dashed ? VIRTUAL_COLOR : laneColor(ed.color)} strokeWidth={hot?.has(k) ? 4 : 2} fill="none" strokeDasharray={ed.dashed ? "3 3" : undefined}>
+          {ed.name && <title>{ed.name}</title>}
+        </path>,
+      );
+    });
+    // Rows stay flat siblings across segments so opening a detail never remounts (and unfocuses) a row;
+    // each segment's graph hangs from a zero-height anchor placed before its first row.
+    return [
+      <div className="seg-anchor" key={`anchor-${s === 0 ? 0 : 1}`} aria-hidden="true">
+        <svg className="graph" width={graphW} height={h}>
+          {paths}
+          {graph.rows.slice(s, e + 1).map((r, k) => {
+            const i = s + k;
+            const c = items[i];
+            const isWt = c.sha === WORKTREE;
+            const on = c.sha === sel.a || c.sha === sel.b;
+            const col = isWt ? VIRTUAL_COLOR : laneColor(r.color);
+            return (
+              <circle key={c.sha} className="dot" cx={lx(r.lane)} cy={ly(i)} r={on ? 5 : 4} opacity={isFaint(c.sha) ? 0.55 : undefined}
+                fill={isWt || r.isMerge ? "#171A20" : col} stroke={col} strokeWidth={2}
+                strokeDasharray={isWt ? "2 2" : undefined}
+                onClick={pick(c.sha)} onContextMenu={openMenu(c.sha)}>
+                {r.name && <title>{r.name}</title>}
+              </circle>
+            );
+          })}
+        </svg>
+      </div>,
+      ...items.slice(s, e + 1).map((c, k) => renderRow(c, s + k)),
+    ];
+  };
+
+  const segments: [number, number][] = !items.length
+    ? []
+    : detailIdx >= 0 && detailIdx < items.length - 1
+      ? [[0, detailIdx], [detailIdx + 1, items.length - 1]]
+      : [[0, items.length - 1]];
+
+  const renderDetailWrap = () => {
+    if (!detailSha) return null;
+    const closingNow = !detailOpen;
+    return (
+      <div className={`detail-wrap${closingNow ? " closing" : ""}`} role="region" aria-label="커밋 상세" key={`detail-${detailSha}`}>
+        <div className="detail-lanes" aria-hidden="true">
+          {graph.edges.map((ed, k) => [ed, k] as const).filter(([ed]) => crosses(ed)).map(([ed, k]) => (
+            <span key={k} className={`${ed.dashed ? "dashed" : ""}${hot?.has(k) ? " hot" : ""}`} style={{ left: lx(ed.fromLane) - 1, ["--c" as string]: ed.dashed ? VIRTUAL_COLOR : laneColor(ed.color) }} />
+          ))}
         </div>
-        {freshCount > 0 && (
-          <button className="badge" onClick={onMarkSeen} title="확인한 것으로 표시">새 커밋 {freshCount}</button>
-        )}
-        <button className="icon-btn" aria-label="새로고침" onClick={onRefresh} disabled={log?.loading}>
-          <Icon name="refresh" className={log?.loading ? "spin" : ""} />
-        </button>
-        <button className="icon-btn" aria-label={maxed ? "바둑판으로 복원" : "크게 보기"} onClick={onToggleMax}>
-          <Icon name={maxed ? "shrink" : "expand"} />
-        </button>
+        <div className="detail-clip">{renderDetail(detailSha, detailOpen ? sel.b : null)}</div>
+      </div>
+    );
+  };
+
+  const branchLabel = data ? data.branch ?? (data.head ? DETACHED : null) : null;
+  const top = data?.commits[0];
+  const cmpDisabled = !!menu && (!sel.a || sel.a === menu.sha);
+  const wtCmpDisabled = !!menu && (menu.sha === WORKTREE || !data?.head);
+
+  const applyFilter = () => {
+    if (filterDraft === null) return;
+    onPathFilter?.(repo.path, filterDraft.trim() || null);
+    setFilterDraft(null);
+  };
+
+  return (
+    <article ref={articleRef} data-path={repo.path}
+      style={{ viewTransitionName: transitionName(repo.path), ["--row-h" as string]: `${ROW}px` }}
+      className={`tile${ROW < BASE_ROW ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${dimmed ? " dimmed" : ""}${seen ? " seen" : ""}`}
+      onPointerDown={acknowledge} onKeyDownCapture={acknowledge}>
+      <header className="tile-head">
+        <div className="tile-line">
+          <h2 className="tile-name trunc grow">{repo.name}</h2>
+          {log?.slow && <span className="slow-dot" title="갱신 중" aria-label="갱신 중" />}
+          {log?.error && data && (
+            <span className="warn-icon" role="img" aria-label="갱신 실패" title={`마지막 갱신 실패: ${log.error}`}>
+              <Icon name="warn" />
+            </span>
+          )}
+          {shownFresh > 0 && (
+            <button className="badge" onClick={markSeen} title="확인한 것으로 표시">새 커밋 {shownFresh}</button>
+          )}
+          <button className={`icon-btn${fetchError ? " danger" : ""}`} aria-label="git fetch" title={fetchError ? `fetch 실패: ${fetchError}` : "git fetch"} onClick={() => onFetch(repo.path)} disabled={fetching}>
+            <Icon name="fetch" className={fetching ? "pulse" : ""} />
+          </button>
+          {onPathFilter && (
+            <button className={`icon-btn${pathFilter ? " on" : ""}`} aria-label="경로 필터" aria-pressed={!!pathFilter} title="이 경로를 바꾼 커밋만 보기"
+              onClick={() => {
+                setFilterDraft((d) => (d === null ? pathFilter ?? "" : null));
+                requestAnimationFrame(() => filterInput.current?.focus());
+              }}>
+              <Icon name="filter" />
+            </button>
+          )}
+          <button className="icon-btn" aria-label="새로고침" onClick={() => onRefresh(repo.path)} disabled={log?.loading}>
+            <Icon name="refresh" className={log?.loading ? "spin" : ""} />
+          </button>
+          <button className="icon-btn" aria-label={maxed ? "바둑판으로 복원" : "크게 보기"} onClick={() => onToggleMax(repo.path)}>
+            <Icon name={maxed ? "shrink" : "expand"} />
+          </button>
+        </div>
+        <div className="tile-sub" title={repo.path}>
+          {branchLabel ? (
+            <>
+              <span className="chip-swap">
+                {chipOut && <span key={`out-${chipOut.key}`} className="branch-chip chip-out" aria-hidden="true">{chipOut.label}</span>}
+                <span key={chipFlash} className={`branch-chip${chipFlash ? " flash" : ""}`}>{branchLabel}</span>
+              </span>
+              {branchFrom && <span className="dim trunc">← {branchFrom}</span>}
+            </>
+          ) : (
+            <span className="trunc">{repo.path}</span>
+          )}
+          {!!data?.ahead && <span className="stat" title={`원격보다 커밋 ${data.ahead}개 앞섬 (push 안 함)`}>↑{data.ahead}</span>}
+          {!!data?.behind && <span className="stat" title={`원격보다 커밋 ${data.behind}개 뒤처짐 (pull 필요)`}>↓{data.behind}</span>}
+          {!!data?.uncommitted && <span className="stat dirty" title={`커밋되지 않은 변경 ${data.uncommitted}개`}>● {data.uncommitted}</span>}
+          {top && <span className="stat dim" title={`마지막 커밋 ${formatFull(top.time)}`}>{formatCommitAgo(top.time, nowMs)}</span>}
+          {periodic && <span className="periodic" title="이 레포는 파일 감시를 하지 못해 2분마다 확인합니다">주기 갱신</span>}
+        </div>
       </header>
+
+      {filterDraft !== null && (
+        <form className="path-bar" onSubmit={(e) => { e.preventDefault(); applyFilter(); }}>
+          <label className="sr" htmlFor={`${noteId}-path`}>경로 필터</label>
+          <input id={`${noteId}-path`} ref={filterInput} className="path-input mono" value={filterDraft} placeholder="경로 또는 패턴 (예: src/lib, *.css)"
+            onChange={(e) => setFilterDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              e.preventDefault();
+              e.stopPropagation();
+              setFilterDraft(null);
+            }} />
+          <button type="submit" className="link-btn">적용</button>
+          <button type="button" className="link-btn" onClick={() => setFilterDraft(null)}>취소</button>
+        </form>
+      )}
+      {pathFilter && filterDraft === null && (
+        <div className="path-bar">
+          <Icon name="filter" size={12} />
+          <span className="grow trunc">경로 <span className="mono">{pathFilter}</span>를 바꾼 커밋만 표시 중</span>
+          {onPathFilter && <button className="link-btn" onClick={() => onPathFilter(repo.path, null)}>필터 해제</button>}
+        </div>
+      )}
+      {rewritten && (
+        <div className="tile-banner" role="status">
+          <span className="grow">히스토리가 다시 쓰였습니다</span>
+          <button className="link-btn" onClick={() => setRewritten(false)}>확인</button>
+        </div>
+      )}
+      {lost && (
+        <div className="tile-banner">
+          <span className="grow">선택한 커밋이 히스토리에서 사라졌습니다</span>
+          <button className="link-btn" onClick={() => setLost(false)}>닫기</button>
+        </div>
+      )}
 
       <div className="grow-row head-row" style={{ gridTemplateColumns: cols }} aria-hidden="true">
         <span className="pl">그래프</span>
@@ -208,83 +917,71 @@ export function RepoTile({ repo, log, compact, maxed, showRemote, freshCount, on
         <span>커밋</span>
       </div>
 
-      <div className="tile-body" style={maxed ? undefined : { maxHeight: VISIBLE_ROWS * ROW + (detailOpen ? DETAIL_H : 0) + 8 }}>
-        {log?.error && <p className="error pad">{log.error}</p>}
-        {!log?.data && !log?.error && <p className="hint pad">불러오는 중…</p>}
-        {data && items.length === 0 && <p className="hint pad">아직 커밋이 없습니다.</p>}
-        <div className="rows">
-          {items.map((c, i) => {
-            const isWt = c.sha === WORKTREE;
-            const cls = c.sha === sel.a ? "on" : c.sha === sel.b ? "cmp" : !isWt && i - freshFrom < freshCount ? "fresh" : "";
-            return (
-              <div key={c.sha}>
-                <button
-                  className={`grow-row commit-row ${cls}`}
-                  style={{ gridTemplateColumns: cols }}
-                  aria-expanded={c.sha === sel.a}
-                  onClick={pick(c.sha)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setMenu({ sha: c.sha, x: e.clientX, y: e.clientY });
-                  }}
-                >
-                  <span />
-                  <span className="desc">
-                    {toPills(c.refs, showRemote).map((p) => (
-                      <span key={p.key} title={p.label} className={`pill pill-${p.kind}${p.isHead ? " head" : ""}`} style={p.kind === "tag" ? undefined : { ["--c" as string]: laneColor(graph.rows[i].color) }}>
-                        {p.label}
-                        {p.remote && showRemote && <span className="pill-remote">{p.remote}</span>}
-                      </span>
-                    ))}
-                    <span className={`trunc${isWt ? " wt" : ""}`}>{c.subject}</span>
-                  </span>
-                  {!compact && <span className="mono dim small trunc">{isWt ? "" : formatCommitTime(c.time)}</span>}
-                  {!compact && <span className="trunc muted">{c.author}</span>}
-                  <span className="mono dim small">{shortSha(c.sha)}</span>
-                </button>
-                {c.sha === sel.a && renderDetail()}
-              </div>
-            );
-          })}
-          <svg className="graph" width={graphW} height={totalH} aria-hidden="true">
-            {graph.edges.map((e, k) => {
-              const x1 = lx(e.fromLane);
-              const x2 = lx(e.toLane);
-              const y1 = y(e.fromRow);
-              const y2 = e.toRow < items.length ? y(e.toRow) : totalH;
-              const bend = Math.min(y2, y1 + ROW);
-              const d = x1 === x2 ? `M${x1} ${y1}V${y2}` : `M${x1} ${y1}C${x1} ${(y1 + bend) / 2} ${x2} ${(y1 + bend) / 2} ${x2} ${bend}V${y2}`;
-              return <path key={k} d={d} stroke={e.dashed ? "#8B93A1" : laneColor(e.color)} strokeWidth={2} fill="none" strokeDasharray={e.dashed ? "3 3" : undefined} />;
-            })}
-            {graph.rows.map((r, i) => {
-              const c = items[i];
-              const isWt = c.sha === WORKTREE;
-              const on = c.sha === sel.a || c.sha === sel.b;
-              const col = isWt ? "#8B93A1" : laneColor(r.color);
-              return (
-                <circle key={c.sha} cx={lx(r.lane)} cy={y(i)} r={on ? 5 : 4}
-                  fill={isWt || r.isMerge ? "#171A20" : col} stroke={col} strokeWidth={2}
-                  strokeDasharray={isWt ? "2 2" : undefined} />
-              );
-            })}
-          </svg>
-        </div>
+      <div ref={bodyRef} className="tile-body" onScroll={onScroll} style={maxed ? undefined : { height: bodyHeight(detailOpen) }}>
+        {pendingCount > 0 && (
+          <div className="new-pill-wrap">
+            <button className="new-pill" onClick={jumpToNew}>↑ 새 커밋 {pendingCount}</button>
+          </div>
+        )}
+        {!data && log?.error && <p className="error pad">{log.error}</p>}
+        {firstLoad && skeleton && <Skeleton cols={cols} />}
+        {data && items.length === 0 && <p className="hint pad">{pathFilter ? "이 경로를 바꾼 커밋이 없습니다." : "아직 커밋이 없습니다."}</p>}
+        {items.length > 0 && (
+          <>
+            {/* The listbox owns the rows by id: in the DOM they share a parent with the detail, whose file buttons a listbox may not contain. */}
+            <div role="listbox" aria-label={`${repo.name} 커밋`} aria-owns={items.map((c) => rowId(c.sha)).join(" ")} />
+            <div className="rows" onKeyDown={onListKey}>
+              {segments.flatMap(([s, e], k) => [...renderSegment(s, e), ...(k === 0 ? [renderDetailWrap()] : [])])}
+            </div>
+          </>
+        )}
       </div>
 
-      {menu && (
+      {morePop && createPortal(
+        <div className="pill-pop" role="tooltip" style={{ left: morePop.left, top: morePop.top }}>
+          {morePop.pills.map((p) => (
+            <span key={p.key} className={`pill pill-${p.kind}${p.isHead ? " head" : ""}`} style={p.kind === "tag" ? undefined : { ["--c" as string]: morePop.color }}>
+              <span className="pill-label">{p.label}</span>
+              {p.remote && showRemote && <span className="pill-remote">⇅</span>}
+            </span>
+          ))}
+        </div>,
+        document.body,
+      )}
+
+      {/* Portaled: .tile uses content-visibility, which would otherwise become the containing block of this fixed menu. */}
+      {menu && createPortal(
         <>
-          <button className="scrim-clear" aria-label="메뉴 닫기" onClick={() => setMenu(null)} onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
-          <div role="menu" className="menu" style={{ left: menu.x, top: menu.y }}>
+          <button className="scrim-clear" aria-label="메뉴 닫기" tabIndex={-1} onClick={() => closeMenu(false)} onContextMenu={(e) => { e.preventDefault(); closeMenu(false); }} />
+          <div ref={menuRef} role="menu" aria-label={`${shortSha(menu.sha)} 커밋 메뉴`} className="menu" tabIndex={-1} style={menuPos ?? { left: menu.x, top: menu.y }} onKeyDown={onMenuKey}>
             <div className="menu-head mono">{shortSha(menu.sha)} · {repo.name}</div>
             {menu.sha !== WORKTREE && (
-              <button role="menuitem" className="menu-item" onClick={() => { navigator.clipboard.writeText(menu.sha); setMenu(null); }}>커밋 해시 복사</button>
+              <button role="menuitem" tabIndex={-1} className={`menu-item${copied ? " done" : ""}`} onClick={() => {
+                if (copied) return;
+                navigator.clipboard?.writeText(menu.sha).catch(() => {});
+                setCopied(true);
+                const open = menu;
+                later(() => menuNow.current === open && closeMenu(), COPIED_MS);
+              }}>
+                {copied ? "복사됨 ✓" : "커밋 해시 복사"}
+              </button>
             )}
-            <button role="menuitem" className="menu-item" disabled={!sel.a || sel.a === menu.sha} onClick={() => { setSel({ a: sel.a, b: menu.sha }); setMenu(null); }}>
+            <button role="menuitem" tabIndex={-1} className="menu-item" disabled={cmpDisabled} aria-describedby={cmpDisabled ? noteId : undefined}
+              onClick={() => { setSel({ a: sel.a, b: menu.sha }); closeMenu(); }}>
               선택한 커밋과 비교
             </button>
+            {cmpDisabled && <div id={noteId} className="menu-note">먼저 다른 커밋을 선택하세요</div>}
+            {!wtCmpDisabled && (
+              <button role="menuitem" tabIndex={-1} className="menu-item" onClick={() => { select({ a: menu.sha, b: WORKTREE }); closeMenu(); }}>
+                작업 트리와 비교
+              </button>
+            )}
           </div>
-        </>
+        </>,
+        document.body,
       )}
     </article>
   );
 }
+
+export const RepoTile = memo(RepoTileImpl);

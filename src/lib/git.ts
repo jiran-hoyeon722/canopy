@@ -24,7 +24,20 @@ export interface RepoLog {
   head: string | null;
   branch: string | null;
   uncommitted: number;
+  fingerprint: string;
+  ahead: number | null;
+  behind: number | null;
   commits: Commit[];
+}
+
+export interface Identity {
+  name: string | null;
+  email: string | null;
+}
+
+export interface RepoFingerprint {
+  refs: string;
+  uncommitted: number;
 }
 
 export interface RepoInfo {
@@ -45,9 +58,21 @@ export interface FileChange {
 
 export const scanRepos = (root: string) => invoke<RepoInfo[]>("scan_repos", { root });
 
-export const repoLog = (path: string, limit = 200) => invoke<RepoLog>("repo_log", { path, limit });
+export const repoLog = (path: string, limit = 200, filter?: string) => invoke<RepoLog>("repo_log", { path, limit, filter: filter ?? null });
 
 export const commitDiff = (path: string, sha: string, compareTo?: string) =>
   invoke<FileChange[]>("commit_diff", { path, sha, compareTo: compareTo ?? null });
+
+export const fetchRepo = (path: string) => invoke<boolean>("fetch_repo", { path });
+
+export const repoStatus = (path: string) => invoke<number>("repo_status", { path });
+
+export const repoFingerprint = (path: string) => invoke<RepoFingerprint>("repo_fingerprint", { path });
+
+export const gitIdentity = () => invoke<Identity>("git_identity");
+
+export const watchRepos = (paths: string[]) => invoke<string[] | null>("watch_repos", { paths });
+
+export const openIn = (path: string, target: "finder" | "terminal") => invoke<void>("open_in", { path, target });
 
 export const shortSha = (sha: string) => (sha === WORKTREE ? "—" : sha.slice(0, 7));

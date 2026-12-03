@@ -1,44 +1,415 @@
-import { useState } from "react";
-import { useBoard } from "./hooks/useBoard";
-import { RepoTile, type DiffRequest } from "./components/RepoTile";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { useBoard, useStored } from "./hooks/useBoard";
+import { RepoTile, type DiffRequest, type TileSearch } from "./components/RepoTile";
 import { DiffDrawer } from "./components/DiffDrawer";
+import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
 import { formatAgo } from "./lib/time";
+import { applyOrder, sortPaths, type SortMode } from "./lib/order";
+import { FETCH_INTERVALS, intervalLabel } from "./lib/schedule";
+import { freshView, normalizeFilter, type Filter } from "./lib/filter";
+import { gitIdentity, openIn, type Identity, type RepoLog } from "./lib/git";
+import type { PaletteCommand } from "./lib/palette";
+import { withViewTransition } from "./lib/transition";
+import { normalizeDensity, normalizeZoom, ROW_HEIGHT, stepZoom, zoomLabel, type Density } from "./lib/zoom";
+import { findTrunk, nameCommits } from "./lib/graph";
+import { isTypingTarget } from "./lib/nav";
+import { isEmptyQuery, matchRepo, matchTargets, parseQuery, stepIndex, type ParsedQuery, type RepoMatch } from "./lib/search";
 import "./styles.css";
 
-type Filter = "all" | "fresh" | "week";
 const WEEK_S = 7 * 24 * 3600;
+const STATUS_BATCH_MS = 1_000;
+const STATUS_CLEAR_MS = 5_000;
+const TOAST_MS = 6_000;
+const MINUTE_MS = 60_000;
+
+const SHORTCUTS: [string, string][] = [
+  ["⌘K", "명령 팔레트 (레포 이동, 필터, 열 수, 동기화…)"],
+  ["↑ ↓  /  j k", "커밋 이동 (상세가 열려 있으면 따라감)"],
+  ["⌘↑ ⌘↓", "같은 브랜치의 자식 · 부모 커밋으로"],
+  ["Enter", "커밋 상세 펼치기 · 접기"],
+  ["x  /  Space", "비교할 커밋 표시 (처음은 기준, 다음은 비교)"],
+  ["⇧F10", "커밋 메뉴"],
+  ["h", "HEAD 커밋으로"],
+  ["[  ]", "이전 · 다음 레포"],
+  ["/  ⌘F", "검색"],
+  ["Enter  ⌘G", "다음 검색 결과 (⇧ 이전)"],
+  ["⌘R", "동기화"],
+  ["⌘+  ⌘−  ⌘0", "화면 확대 · 축소 · 원래 크기"],
+  ["⇧ 클릭", "선택한 커밋부터 범위 비교"],
+  ["Esc", "메뉴 → diff → 상세 → 크게 보기 순으로 닫기"],
+  ["?", "이 도움말"],
+];
+
+const SEARCH_HELP = "커밋 제목·해시·레포 이름. author:이름  branch:이름  since:7d  @me";
+
+const reduced = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const tileEl = (path: string) => [...document.querySelectorAll<HTMLElement>("[data-path]")].find((n) => n.dataset.path === path);
+
+interface Toast {
+  id: number;
+  text: string;
+  undo?: () => void;
+}
 
 export default function App() {
   const board = useBoard();
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<Filter>("all");
-  const [cols, setCols] = useState(() => Number(localStorage.getItem("rgb.cols")) || 2);
-  const [showRemote, setShowRemote] = useState(true);
+  const [query, setQuery] = useStored<string>("rgb.query", "", (v) => (typeof v === "string" ? v : ""));
+  const [filter, setFilter] = useStored<Filter>("rgb.filter", "all", normalizeFilter);
+  const [cols, setCols] = useStored<number>("rgb.cols", 2, (v) => ([1, 2, 3].includes(v as number) ? (v as number) : 2));
+  const [showRemote, setShowRemote] = useStored<boolean>("rgb.showRemote", true, (v) => v !== false);
+  const [coachSeen, setCoachSeen] = useStored<boolean>("rgb.coachSeen", false, (v) => v === true);
   const [maxed, setMaxed] = useState<string | null>(null);
   const [diff, setDiff] = useState<DiffRequest | null>(null);
+  const [sortMode, setSortMode] = useStored<SortMode>("rgb.sort", "recent", (v) => (v === "name" ? "name" : "recent"));
+  const [order, setOrder] = useState<string[]>([]);
+  const [changed, setChanged] = useState<string[]>([]);
+  const [status, setStatus] = useState("");
+  const [freshSnap, setFreshSnap] = useState<string[] | null>(null);
+  const [help, setHelp] = useState(false);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [identity, setIdentity] = useState<Identity | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [cursor, setCursor] = useState(-1);
+  const [density, setDensity] = useStored<Density>("rgb.density", "comfortable", normalizeDensity);
+  const [zoom, setZoom] = useStored<number>("rgb.zoom", 1, normalizeZoom);
+  // The tile the palette was opened from (maxed or holding focus), for "Finder에서 열기" and the like.
+  const [palette, setPalette] = useState<{ ctx: string | null; opener: HTMLElement | null } | null>(null);
+  const boardRef = useRef(board);
+  boardRef.current = board;
+  const updated = useRef(new Set<string>());
+  const statusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const statusClear = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [zoomNote, setZoomNote] = useState("");
+  const zoomClear = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const changedCursor = useRef(0);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const matchCache = useRef(new Map<string, { data: RepoLog | undefined; q: ParsedQuery; identity: Identity | null; clock: number; m: RepoMatch; s: TileSearch | null }>());
 
-  const nowS = Date.now() / 1000;
+  // The grid order is a snapshot: it only changes on a user sync, a sort change, or a finished folder scan, never on a live update.
+  useEffect(() => {
+    const b = boardRef.current;
+    setOrder(sortPaths(b.repos, (p) => b.logs[p]?.data?.commits[0]?.time ?? 0, sortMode));
+  }, [board.sortEpoch, sortMode]);
+
+  // A "new commits" filter restored from the last session freezes its tiles once the first sync has counted them.
+  // Later syncs keep that snapshot; only pressing the filter again retakes it.
+  useEffect(() => {
+    if (filter !== "fresh" || board.sortEpoch === 0) return;
+    const b = boardRef.current;
+    setFreshSnap((prev) => prev ?? b.repos.map((r) => r.path).filter((p) => b.freshCount(p) > 0));
+  }, [board.sortEpoch]);
+
+  useEffect(() => {
+    gitIdentity().then(setIdentity, () => setIdentity(null));
+  }, []);
+
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), MINUTE_MS);
+    return () => window.clearInterval(t);
+  }, []);
+
+  // Grid ↔ maxed and column changes morph through a View Transition where the engine has one.
+  const transition = useCallback((update: () => void) => withViewTransition(() => flushSync(update), { reduced: reduced() }), []);
+  const onToggleMax = useCallback((path: string) => transition(() => setMaxed((m) => (m === path ? null : path))), [transition]);
+  const pickCols = (n: number) => transition(() => setCols(n));
+  const unmax = () => transition(() => setMaxed(null));
+
+  useEffect(() => {
+    const cssZoom = () => document.documentElement.style.setProperty("zoom", zoom === 1 ? "" : String(zoom));
+    try {
+      getCurrentWebview().setZoom(zoom).catch(cssZoom);
+    } catch {
+      cssZoom();
+    }
+  }, [zoom]);
+  const { loadLog } = board;
+  const onRefresh = useCallback((path: string) => loadLog(path), [loadLog]);
+
+  const onTileChange = useCallback((path: string, offscreen: boolean) => {
+    if (offscreen) setChanged((c) => (c.includes(path) ? c : [...c, path]));
+    updated.current.add(path);
+    if (statusTimer.current) return;
+    statusTimer.current = setTimeout(() => {
+      const n = updated.current.size;
+      updated.current.clear();
+      statusTimer.current = undefined;
+      if (n < 2) return;
+      setStatus(`레포 ${n}개 업데이트됨`);
+      clearTimeout(statusClear.current);
+      statusClear.current = setTimeout(() => setStatus(""), STATUS_CLEAR_MS);
+    }, STATUS_BATCH_MS);
+  }, []);
+  const onTileSettled = useCallback((path: string) => setChanged((c) => c.filter((p) => p !== path)), []);
+  useEffect(() => () => {
+    clearTimeout(statusTimer.current);
+    clearTimeout(statusClear.current);
+    clearTimeout(zoomClear.current);
+    clearTimeout(toastTimer.current);
+  }, []);
+
+  const unwatched = useMemo(() => new Set(board.unwatched), [board.unwatched]);
+
+  const nowS = now / 1000;
   const passes = (path: string, f: Filter) => {
     if (f === "fresh") return board.freshCount(path) > 0;
     if (f === "week") return (board.logs[path]?.data?.commits[0]?.time ?? 0) > nowS - WEEK_S;
     return true;
   };
-  const lastTime = (path: string) => board.logs[path]?.data?.commits[0]?.time ?? 0;
-  const q = query.trim().toLowerCase();
+
+  const ordered = applyOrder(order, board.repos);
+  const freshRows = filter === "fresh" ? freshView(ordered.map((r) => r.path), freshSnap, board.freshCount) : [];
+  const seenInFilter = new Set(freshRows.filter((r) => r.seen).map((r) => r.path));
+  const inFresh = new Set(freshRows.map((r) => r.path));
   const visible = maxed
     ? board.repos.filter((r) => r.path === maxed)
-    : board.repos
-        .filter((r) => passes(r.path, filter) && (!q || r.name.toLowerCase().includes(q)))
-        .sort((a, b) => lastTime(b.path) - lastTime(a.path));
-  const gridCols = maxed ? 1 : cols;
+    : ordered.filter((r) => (filter === "fresh" ? inFresh.has(r.path) : passes(r.path, filter)));
 
-  const changeCols = (n: number) => {
-    setCols(n);
-    localStorage.setItem("rgb.cols", String(n));
+  const deferredQuery = useDeferredValue(query);
+  const parsed = useMemo(() => parseQuery(deferredQuery), [deferredQuery]);
+  const searching = !isEmptyQuery(parsed);
+
+  // Per repo, recomputed only when that repo's log or the query changed, so untouched tiles keep their memo.
+  // since: depends on the clock, so those results are redone on the minute tick; other queries ignore it.
+  const clock = parsed.sinceS !== null ? now : 0;
+  const matches = useMemo(() => {
+    const out = new Map<string, { m: RepoMatch; s: TileSearch | null }>();
+    if (!searching) {
+      matchCache.current.clear();
+      return out;
+    }
+    for (const r of board.repos) {
+      const data = board.logs[r.path]?.data;
+      const hit = matchCache.current.get(r.path);
+      if (hit && hit.data === data && hit.q === parsed && hit.identity === identity && hit.clock === clock) {
+        out.set(r.path, hit);
+        continue;
+      }
+      const commits = data?.commits ?? [];
+      const names = parsed.branches.length ? nameCommits(commits, findTrunk(commits)?.name ?? null) : undefined;
+      const m = matchRepo(r.name, commits, parsed, { nowS: (clock || Date.now()) / 1000, identity, names });
+      const s = m.shas.length ? { shas: new Set(m.shas), terms: parsed.text } : null;
+      const entry = { data, q: parsed, identity, clock, m, s };
+      matchCache.current.set(r.path, entry);
+      out.set(r.path, entry);
+    }
+    return out;
+  }, [searching, parsed, board.repos, board.logs, identity, clock]);
+
+  const targets = useMemo(
+    () => (searching ? matchTargets(visible.map((r) => r.path), new Map([...matches].map(([p, v]) => [p, v.m]))) : []),
+    // visible is rebuilt every render; its path list is what matters.
+    [searching, matches, visible.map((r) => r.path).join("\n")],
+  );
+  const matchedRepos = new Set(targets.map((t) => t.path)).size;
+  const activeTarget = cursor >= 0 ? targets[cursor] ?? null : null;
+
+  useEffect(() => setCursor(-1), [parsed]);
+
+  // Enter in the search box steps with focus kept in the box (so the next Enter steps again); ⌘G hands focus to the row.
+  const goToMatch = useCallback(
+    (dir: 1 | -1, focusRow = true) => {
+      if (!targets.length) return;
+      const next = stepIndex(cursor, targets.length, dir);
+      setCursor(next);
+      const t = targets[next];
+      const tile = tileEl(t.path);
+      if (!tile) return;
+      const behavior: ScrollBehavior = reduced() ? "auto" : "smooth";
+      const row = t.sha ? [...tile.querySelectorAll<HTMLElement>("[role=option]")].find((n) => n.dataset.sha === t.sha) : tile.querySelector<HTMLElement>("[role=option][tabindex='0']");
+      if (!row) return tile.scrollIntoView?.({ block: "nearest", behavior });
+      if (focusRow) row.focus({ preventScroll: true });
+      row.scrollIntoView?.({ block: "center", behavior });
+    },
+    [targets, cursor],
+  );
+
+  const focusSearch = () => {
+    searchRef.current?.focus();
+    searchRef.current?.select();
+  };
+
+  const focusTile = (dir: 1 | -1) => {
+    const tiles = [...document.querySelectorAll<HTMLElement>(".grid [data-path]")];
+    if (!tiles.length) return;
+    const cur = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-path]");
+    const i = cur ? tiles.indexOf(cur) : -1;
+    const next = tiles[i < 0 ? (dir === 1 ? 0 : tiles.length - 1) : Math.max(0, Math.min(tiles.length - 1, i + dir))];
+    const row = next.querySelector<HTMLElement>("[role=option][tabindex='0']");
+    (row ?? next).focus({ preventScroll: true });
+    next.scrollIntoView?.({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
+  };
+
+  // Shown, not announced: the live region is kept for bulk-change summaries and rewrite warnings.
+  const changeZoom = (next: number) => {
+    setZoom(next);
+    setZoomNote(`화면 크기 ${zoomLabel(next)}`);
+    clearTimeout(zoomClear.current);
+    zoomClear.current = setTimeout(() => setZoomNote(""), STATUS_CLEAR_MS);
+  };
+
+  const openPalette = () => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setPalette({ ctx: maxed ?? opener?.closest<HTMLElement>("[data-path]")?.dataset.path ?? null, opener });
+  };
+  const closePalette = () => {
+    const opener = palette?.opener;
+    setPalette(null);
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+      // ⌘K works everywhere; over the diff drawer it closes the drawer first, whose own keys (j/k, Tab) would otherwise eat the palette's typing.
+      if (mod && key === "k" && diff) {
+        setDiff(null);
+        openPalette();
+      } else if (diff) return;
+      else if (mod && key === "k") {
+        if (palette) closePalette();
+        else openPalette();
+      } else if (palette) return;
+      else if (mod && (key === "=" || key === "+")) changeZoom(stepZoom(zoom, 1));
+      else if (mod && key === "-") changeZoom(stepZoom(zoom, -1));
+      else if (mod && key === "0") changeZoom(1);
+      else if (mod && key === "f") focusSearch();
+      else if (mod && key === "r") boardRef.current.sync();
+      else if (mod && key === "g") goToMatch(e.shiftKey ? -1 : 1);
+      else if (e.key === "Escape" && help) setHelp(false);
+      else if (isTypingTarget(e.target) || mod || e.altKey) return;
+      else if (e.key === "/") focusSearch();
+      else if (e.key === "?") setHelp((h) => !h);
+      else if (e.key === "[") focusTile(-1);
+      else if (e.key === "]") focusTile(1);
+      else if (e.key === "Escape" && maxed) unmax();
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [diff, help, maxed, goToMatch, palette, zoom]);
+
+  const showToast = (t: Omit<Toast, "id">) => {
+    clearTimeout(toastTimer.current);
+    setToast({ ...t, id: Date.now() });
+    toastTimer.current = setTimeout(() => setToast(null), TOAST_MS);
+  };
+  const pauseToast = () => clearTimeout(toastTimer.current);
+  const resumeToast = () => {
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), TOAST_MS);
+  };
+
+  const removeRoot = (root: string) => {
+    const index = board.roots.indexOf(root);
+    board.removeRoot(root);
+    showToast({ text: `'${root.split("/").pop()}' 폴더를 목록에서 뺐습니다`, undo: () => board.restoreRoot(root, index) });
+  };
+
+  const fetchingAny = Object.keys(board.fetching).length > 0;
+  const shownChanged = visible.map((r) => r.path).filter((p) => changed.includes(p));
+  const freshTotal = board.repos.reduce((n, r) => n + board.freshCount(r.path), 0);
+
+  const jumpToChanged = () => {
+    if (!shownChanged.length) return;
+    const path = shownChanged[changedCursor.current++ % shownChanged.length];
+    tileEl(path)?.scrollIntoView({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
+  };
+  const fetchLabel = intervalLabel(board.fetchInterval);
+  const liveTitle = [
+    `로컬 커밋·브랜치 변경: 즉시 반영 · 원격 push: ${board.fetchInterval ? `${fetchLabel}마다 확인` : "자동 확인 꺼짐"}`,
+    `마지막 동기화 ${board.syncedAt ? formatAgo(board.syncedAt, now) : "아직 없음"}${board.fetchedAt ? ` · 원격 확인 ${formatAgo(board.fetchedAt, now)}` : ""}`,
+    ...(board.unwatched.length ? [`감시하지 못한 레포 (2분마다 확인): ${board.unwatched.join(", ")}`] : []),
+  ].join("\n");
+
+  const pickFilter = (id: Filter) => {
+    setFilter(id);
+    setMaxed(null);
+    // Entering (or pressing again) the new-commits filter takes a fresh snapshot, dropping tiles acknowledged meanwhile.
+    setFreshSnap(id === "fresh" ? board.repos.map((r) => r.path).filter((p) => board.freshCount(p) > 0) : null);
   };
 
   const chips: [Filter, string][] = [["all", "전체"], ["fresh", "새 커밋 있음"], ["week", "최근 7일"]];
+
+  const goToRepo = (path: string) => {
+    const hidden = !visible.some((r) => r.path === path);
+    if (hidden || (maxed && maxed !== path)) flushSync(() => (hidden ? pickFilter("all") : setMaxed(null)));
+    const tile = tileEl(path);
+    if (!tile) return;
+    tile.scrollIntoView?.({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
+    (tile.querySelector<HTMLElement>("[role=option][tabindex='0']") ?? tile).focus({ preventScroll: true });
+  };
+
+  const open = (path: string, target: "finder" | "terminal") =>
+    openIn(path, target).catch((e) => showToast({ text: `열지 못했습니다: ${String(e)}` }));
+
+  const buildCommands = (ctx: string | null): PaletteCommand[] => {
+    const repoName = (p: string) => board.repos.find((r) => r.path === p)?.name ?? p.split("/").pop() ?? p;
+    const list: PaletteCommand[] = [];
+    if (ctx) {
+      const n = repoName(ctx);
+      list.push(
+        { id: "ctx:finder", group: n, label: `Finder에서 열기`, keywords: [n, "폴더"], run: () => open(ctx, "finder") },
+        { id: "ctx:terminal", group: n, label: `터미널에서 열기`, keywords: [n, "terminal", "shell"], run: () => open(ctx, "terminal") },
+        { id: "ctx:fetch", group: n, label: `이 레포 fetch`, keywords: [n, "원격"], run: () => board.fetchOne(ctx) },
+        { id: "ctx:max", group: n, label: maxed === ctx ? "바둑판으로 돌아가기" : "크게 보기", keywords: [n], run: () => onToggleMax(ctx) },
+      );
+      if (board.pathFilters[ctx]) list.push({ id: "ctx:unfilter", group: n, label: "경로 필터 해제", keywords: [n, board.pathFilters[ctx]], run: () => board.setPathFilter(ctx, null) });
+    }
+    list.push(
+      { id: "sync", group: "동작", label: "동기화", hint: "⌘R", keywords: ["새로고침", "refresh", "sync"], run: () => board.sync() },
+      { id: "fetch", group: "동작", label: "모든 레포 fetch", keywords: ["원격", "fetch", "pull"], run: () => board.fetchAll() },
+      { id: "search", group: "동작", label: "커밋·레포 검색", hint: "/", keywords: ["찾기", "search"], run: focusSearch },
+      ...(freshTotal > 0 ? [{ id: "seen", group: "동작", label: "새 커밋 모두 확인", keywords: ["읽음"], run: board.markAllSeen }] : []),
+      ...chips.map(([id, label]): PaletteCommand => ({ id: `filter:${id}`, group: "필터", label: `필터: ${label}`, keywords: ["보기"], run: () => pickFilter(id) })),
+      ...[1, 2, 3].map((n): PaletteCommand => ({ id: `cols:${n}`, group: "보기", label: `${n}열로 보기`, keywords: ["열", "column", "레이아웃"], run: () => transition(() => { setMaxed(null); setCols(n); }) })),
+      { id: "remote", group: "보기", label: showRemote ? "원격 브랜치 숨기기" : "원격 브랜치 표시", keywords: ["remote", "origin"], run: () => setShowRemote(!showRemote) },
+      { id: "density", group: "보기", label: density === "compact" ? "행 간격: 편안하게" : "행 간격: 촘촘하게", keywords: ["밀도", "density", "compact"], run: () => setDensity(density === "compact" ? "comfortable" : "compact") },
+      { id: "zoom-in", group: "보기", label: "화면 확대", hint: "⌘+", keywords: ["zoom", "크게"], run: () => changeZoom(stepZoom(zoom, 1)) },
+      { id: "zoom-out", group: "보기", label: "화면 축소", hint: "⌘−", keywords: ["zoom", "작게"], run: () => changeZoom(stepZoom(zoom, -1)) },
+      { id: "zoom-reset", group: "보기", label: "화면 원래 크기", hint: "⌘0", keywords: ["zoom", "100%"], run: () => changeZoom(1) },
+      { id: "help", group: "보기", label: "키보드 단축키", hint: "?", keywords: ["도움말", "help"], run: () => setHelp(true) },
+      ...board.repos.map((r): PaletteCommand => ({ id: `repo:${r.path}`, group: "레포로 이동", label: r.name, keywords: [r.path], run: () => goToRepo(r.path) })),
+      ...board.repos.flatMap((r): PaletteCommand[] => r.path === ctx ? [] : [
+        { id: `finder:${r.path}`, group: "열기", label: `Finder에서 열기 · ${r.name}`, keywords: [r.path, "폴더"], searchOnly: true, run: () => open(r.path, "finder") },
+        { id: `terminal:${r.path}`, group: "열기", label: `터미널에서 열기 · ${r.name}`, keywords: [r.path, "terminal"], searchOnly: true, run: () => open(r.path, "terminal") },
+      ]),
+    );
+    return list;
+  };
+
+  const renderEmpty = () => {
+    if (board.roots.length === 0) {
+      return (
+        <div className="empty">
+          <p>레포가 들어 있는 폴더를 추가하면 그 안의 git 레포를 모두 찾아 바둑판으로 보여 줍니다.</p>
+          <button className="btn primary" onClick={() => board.addRoot()}><Icon name="plus" size={14} />폴더 추가</button>
+        </div>
+      );
+    }
+    if (board.syncing && !board.repos.length) return <div className="empty"><p>레포를 찾는 중입니다…</p></div>;
+    if (!board.repos.length) {
+      return (
+        <div className="empty">
+          <p>추가한 폴더에서 git 레포를 찾지 못했습니다. 레포가 두 단계 안쪽에 있는 폴더를 골라 주세요.</p>
+          <button className="btn primary" onClick={() => board.addRoot(true)}><Icon name="folder" size={14} />폴더 바꾸기</button>
+        </div>
+      );
+    }
+    return (
+      <div className="empty">
+        <p>{filter === "fresh" ? "새 커밋이 있는 레포가 없습니다." : "최근 7일 동안 커밋한 레포가 없습니다."}</p>
+        <button className="btn" onClick={() => pickFilter("all")}>전체 보기</button>
+      </div>
+    );
+  };
 
   return (
     <div className="app">
@@ -47,95 +418,193 @@ export default function App() {
           <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect width="26" height="26" rx="7" fill="#1F2A44" /><path d="M8 6v14M8 11c0 3 10 2 10 6" stroke="#7AA2FF" strokeWidth="2" fill="none" strokeLinecap="round" /><circle cx="8" cy="7" r="2.4" fill="#7AA2FF" /><circle cx="8" cy="19" r="2.4" fill="#7AA2FF" /><circle cx="18" cy="17" r="2.4" fill="#F2A65A" /></svg>
           <span>Repo Board</span>
         </div>
-        <nav aria-label="출처" className="nav-group">
-          <div className="nav-label">출처</div>
-          <button className="nav on"><span className="grow">로컬 clone</span><span className="count">{board.repos.length}</span></button>
-          <button className="nav" disabled><span className="grow">GitHub Watch</span><span className="count">준비 중</span></button>
-          <button className="nav" disabled><span className="grow">GitHub Star</span><span className="count">준비 중</span></button>
-        </nav>
         <nav aria-label="폴더" className="nav-group">
-          <div className="nav-label">스캔할 폴더</div>
+          <div className="nav-label">스캔할 폴더 · 레포 {board.repos.length}</div>
           {board.roots.map((root) => (
             <div key={root} className="root-item" title={root}>
               <Icon name="folder" size={14} />
               <span className="grow trunc">{root.split("/").pop()}</span>
-              <button className="icon-btn sm" aria-label={`${root} 제거`} onClick={() => board.removeRoot(root)}><Icon name="close" size={12} /></button>
+              <button className="icon-btn sm" aria-label={`${root} 제거`} onClick={() => removeRoot(root)}><Icon name="close" size={12} /></button>
             </div>
           ))}
-          <button className="nav dim" onClick={board.addRoot}><Icon name="plus" size={14} />폴더 추가</button>
+          <button className="nav dim" onClick={() => board.addRoot()}><Icon name="plus" size={14} />폴더 추가</button>
         </nav>
         {board.scanErrors.length > 0 && <div className="error small">{board.scanErrors.join("\n")}</div>}
+        <button className="nav dim push-bottom" onClick={() => setHelp(true)}><span className="kbd">?</span>단축키</button>
       </aside>
 
       <main className="main">
         <header className="toolbar">
           <div className="search">
-            <label htmlFor="q" className="sr">레포 검색</label>
+            <label htmlFor="q" className="sr">커밋·레포 검색</label>
             <Icon name="search" size={16} className="search-icon" />
-            <input id="q" type="search" placeholder="레포 이름으로 찾기" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <input
+              id="q" ref={searchRef} type="search" placeholder="커밋·레포 검색  (author: since:7d @me)" title={SEARCH_HELP}
+              value={query} onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  goToMatch(e.shiftKey ? -1 : 1, false);
+                } else if (e.key === "Escape" && query) {
+                  e.preventDefault();
+                  setQuery("");
+                }
+              }}
+            />
+            {searching && (
+              <span className="search-count" aria-live="polite">
+                {targets.length ? `${cursor >= 0 ? `${cursor + 1}/` : ""}${targets.length}` : "없음"}
+              </span>
+            )}
           </div>
           <div role="group" aria-label="필터" className="row gap6">
             {chips.map(([id, label]) => (
-              <button key={id} className={`chip${filter === id ? " on" : ""}`} aria-pressed={filter === id} onClick={() => { setFilter(id); setMaxed(null); }}>
+              <button key={id} className={`chip${filter === id ? " on" : ""}`} aria-pressed={filter === id} onClick={() => pickFilter(id)}>
                 {label}
                 <span className="count">{board.repos.filter((r) => passes(r.path, id)).length}</span>
               </button>
             ))}
+            {freshTotal > 0 && <button className="chip" onClick={board.markAllSeen} title="모든 레포의 새 커밋을 확인한 것으로 표시">모두 확인</button>}
           </div>
           <div className="row gap12 push">
+            {maxed && <button className="btn" onClick={unmax}>바둑판으로 돌아가기</button>}
             <label className="check">
               <input type="checkbox" checked={showRemote} onChange={(e) => setShowRemote(e.target.checked)} />
               원격 브랜치 표시
             </label>
             <div role="group" aria-label="열 수" className="seg-group">
               {[1, 2, 3].map((n) => (
-                <button key={n} className={`seg${cols === n && !maxed ? " on" : ""}`} aria-pressed={cols === n} disabled={!!maxed} onClick={() => changeCols(n)}>{n}열</button>
+                <button key={n} className={`seg${cols === n && !maxed ? " on" : ""}`} aria-pressed={cols === n} disabled={!!maxed} onClick={() => pickCols(n)}>{n}열</button>
               ))}
             </div>
-            <span className="dim small">{board.syncing ? "동기화 중…" : board.syncedAt ? `${formatAgo(board.syncedAt)} 동기화` : ""}</span>
-            <button className="btn" onClick={() => board.sync()} disabled={board.syncing}>
+            <div role="group" aria-label="행 간격" className="seg-group">
+              {(["comfortable", "compact"] as const).map((d) => (
+                <button key={d} className={`seg${density === d ? " on" : ""}`} aria-pressed={density === d} onClick={() => setDensity(d)}
+                  title={d === "compact" ? "행 높이 20px: 한 타일에 더 많은 커밋" : "행 높이 26px"}>
+                  {d === "compact" ? "촘촘함" : "편안함"}
+                </button>
+              ))}
+            </div>
+            <label className="check">
+              정렬
+              <select className="select" value={sortMode} onChange={(e) => setSortMode(e.target.value as SortMode)}>
+                <option value="recent">최근 활동순</option>
+                <option value="name">이름순</option>
+              </select>
+            </label>
+            <span className="live" title={liveTitle}>
+              <span className={`live-dot${board.unwatched.length ? " warn" : ""}`} />실시간
+            </span>
+            <label className="check" title="레포마다 0~30초씩 어긋나게 git fetch를 실행합니다">
+              자동 fetch
+              <select className="select" value={board.fetchInterval} onChange={(e) => board.setFetchInterval(Number(e.target.value))}>
+                {FETCH_INTERVALS.map((o) => <option key={o.ms} value={o.ms}>{o.label}</option>)}
+              </select>
+            </label>
+            {shownChanged.length > 0 && (
+              <button className="chip on" onClick={jumpToChanged} title="화면 밖에서 바뀐 레포로 이동">변경 {shownChanged.length}</button>
+            )}
+            <span className="dim small">
+              {board.scanProgress ? `레포 읽는 중 ${board.scanProgress.done}/${board.scanProgress.total}` : zoomNote || status || (fetchingAny ? "원격 확인 중…" : board.fetchedAt ? `${formatAgo(board.fetchedAt, now)} 원격 확인` : "")}
+            </span>
+            <span className="sr" role="status">{status}</span>
+            <button className="btn" onClick={board.fetchAll} disabled={fetchingAny} title="모든 레포에서 git fetch">
+              <Icon name="fetch" size={14} className={fetchingAny ? "pulse" : ""} />Fetch
+            </button>
+            <button className="btn" onClick={openPalette} title="명령 팔레트 (⌘K)" aria-label="명령 팔레트 (⌘K)">
+              <span className="kbd">⌘K</span>
+            </button>
+            <button className="btn" onClick={() => board.sync()} disabled={board.syncing} title="폴더를 다시 스캔하고 모든 그래프를 새로 읽습니다 (⌘R)">
               <Icon name="refresh" size={14} className={board.syncing ? "spin" : ""} />동기화
             </button>
           </div>
         </header>
 
-        <div className="hints">
-          <span><b>클릭</b> 커밋 상세</span>
-          <span><b>⌘ 클릭</b> 두 커밋 비교</span>
-          <span><b>우클릭</b> 커밋 메뉴</span>
-          <span><b>파일 클릭</b> diff 보기</span>
-          {maxed && <button className="btn push" onClick={() => setMaxed(null)}>바둑판으로 돌아가기</button>}
-        </div>
-
-        {board.roots.length === 0 ? (
-          <div className="empty">
-            <p>레포가 들어 있는 폴더를 추가하면 그 안의 git 레포를 모두 찾아 바둑판으로 보여 줍니다.</p>
-            <button className="btn primary" onClick={board.addRoot}><Icon name="plus" size={14} />폴더 추가</button>
+        {!coachSeen && (
+          <div className="coach" role="note">
+            <span><b>클릭</b> 커밋 상세 · <b>⌘ 클릭</b> 두 커밋 비교 · <b>⇧ 클릭</b> 범위 비교 · <b>우클릭</b> 메뉴 · 모든 명령은 <span className="kbd">⌘K</span> · 단축키는 <span className="kbd">?</span></span>
+            <button className="link-btn" onClick={() => setCoachSeen(true)}>알겠습니다</button>
           </div>
-        ) : visible.length === 0 ? (
-          <div className="empty"><p>{board.syncing ? "레포를 찾는 중입니다…" : "조건에 맞는 레포가 없습니다."}</p></div>
-        ) : (
-          <section className="grid" aria-label="레포 그래프" style={{ gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))` }}>
-            {visible.map((r) => (
-              <RepoTile
-                key={r.path}
-                repo={r}
-                log={board.logs[r.path]}
-                compact={gridCols >= 3}
-                maxed={maxed === r.path}
-                showRemote={showRemote}
-                freshCount={board.freshCount(r.path)}
-                onToggleMax={() => setMaxed(maxed === r.path ? null : r.path)}
-                onMarkSeen={() => board.markSeen(r.path)}
-                onRefresh={() => board.loadLog(r.path)}
-                onOpenDiff={setDiff}
-              />
-            ))}
+        )}
+
+        {searching && targets.length === 0 && visible.length > 0 && (
+          <div className="search-empty">
+            <span>‘{deferredQuery.trim()}’와 일치하는 커밋이나 레포가 없습니다.</span>
+            <button className="link-btn" onClick={() => setQuery("")}>검색 지우기</button>
+          </div>
+        )}
+        {searching && targets.length > 0 && (
+          <div className="sr" aria-live="polite">레포 {matchedRepos}개에서 {targets.length}건 일치</div>
+        )}
+
+        {visible.length === 0 ? renderEmpty() : (
+          <section className="grid" aria-label="레포 그래프" style={{ gridTemplateColumns: `repeat(${maxed ? 1 : cols}, minmax(0, 1fr))` }}>
+            {visible.map((r) => {
+              const m = matches.get(r.path);
+              return (
+                <RepoTile
+                  key={r.path}
+                  repo={r}
+                  log={board.logs[r.path]}
+                  compact={!maxed && cols >= 3}
+                  maxed={maxed === r.path}
+                  showRemote={showRemote}
+                  freshCount={board.freshCount(r.path)}
+                  periodic={unwatched.has(r.path)}
+                  now={now}
+                  search={m?.s ?? null}
+                  activeMatch={activeTarget?.path === r.path ? activeTarget.sha : null}
+                  dimmed={searching && !m?.m.shas.length && !m?.m.nameHit}
+                  seen={seenInFilter.has(r.path)}
+                  rowH={ROW_HEIGHT[density]}
+                  onPathFilter={board.setPathFilter}
+                  onToggleMax={onToggleMax}
+                  onMarkSeen={board.markSeen}
+                  onRefresh={onRefresh}
+                  fetching={!!board.fetching[r.path]}
+                  fetchError={board.fetchErrors[r.path]}
+                  onFetch={board.fetchOne}
+                  onOpenDiff={setDiff}
+                  onVisible={board.markVisible}
+                  onChange={onTileChange}
+                  onSettled={onTileSettled}
+                />
+              );
+            })}
           </section>
         )}
       </main>
 
       {diff && <DiffDrawer req={diff} onClose={() => setDiff(null)} />}
+
+      {palette && <CommandPalette commands={buildCommands(palette.ctx)} onClose={closePalette} />}
+
+      {help && (
+        <>
+          <button className="scrim" aria-label="도움말 닫기" tabIndex={-1} onClick={() => setHelp(false)} />
+          <div className="help" role="dialog" aria-modal="true" aria-labelledby="help-title">
+            <div className="row">
+              <h2 id="help-title" className="help-title grow">키보드 단축키</h2>
+              <button className="icon-btn" aria-label="닫기" autoFocus onClick={() => setHelp(false)}><Icon name="close" size={16} /></button>
+            </div>
+            <dl className="help-list">
+              {SHORTCUTS.map(([k, v]) => (
+                <div key={k} className="help-row"><dt className="kbd">{k}</dt><dd>{v}</dd></div>
+              ))}
+            </dl>
+            <p className="hint">검색: {SEARCH_HELP}</p>
+          </div>
+        </>
+      )}
+
+      {toast && (
+        <div className="toast" role="status" key={toast.id} onMouseEnter={pauseToast} onMouseLeave={resumeToast} onFocus={pauseToast} onBlur={resumeToast}>
+          <span>{toast.text}</span>
+          {toast.undo && (
+            <button className="link-btn" onClick={() => { toast.undo?.(); clearTimeout(toastTimer.current); setToast(null); }}>되돌리기</button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

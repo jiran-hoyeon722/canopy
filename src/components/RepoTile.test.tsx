@@ -1,0 +1,632 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { RepoTile } from "./RepoTile";
+import type { FileChange, RepoLog } from "../lib/git";
+import type { LogState } from "../hooks/useBoard";
+import { commit, repoLog } from "../lib/fixtures";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+
+const invokeMock = vi.mocked(invoke);
+
+const file = (path: string): FileChange => ({
+  path, oldPath: null, status: "M", additions: 2, deletions: 1, binary: false, truncated: false, patch: "@@ -1 +1 @@\n-a\n+b\n",
+});
+
+const main = { name: "main", kind: "local" as const, isHead: true };
+const base = repoLog([
+  commit("ccccccc1", ["bbbbbbb1"], 300, [main], "세 번째 커밋"),
+  commit("bbbbbbb1", ["aaaaaaa1"], 200, [], "두 번째 커밋"),
+  commit("aaaaaaa1", [], 100, [], "첫 커밋"),
+]);
+
+const state = (data: RepoLog): LogState => ({ data, loading: false });
+
+function setup(log: LogState | undefined = state(base)) {
+  const props = {
+    repo: { path: "/w/sample", name: "sample" },
+    compact: false,
+    maxed: false,
+    showRemote: true,
+    freshCount: 0,
+    fetching: false,
+    onToggleMax: vi.fn(),
+    onMarkSeen: vi.fn(),
+    onRefresh: vi.fn(),
+    onFetch: vi.fn(),
+    onOpenDiff: vi.fn(),
+  };
+  const view = render(<RepoTile {...props} log={log} />);
+  const rerender = (next: LogState) => view.rerender(<RepoTile {...props} log={next} />);
+  return { props, view, rerender };
+}
+
+const row = (subject: string) => screen.getByRole("option", { name: new RegExp(subject) });
+const body = (container: HTMLElement) => container.querySelector(".tile-body") as HTMLDivElement;
+
+beforeEach(() => {
+  invokeMock.mockReset();
+  invokeMock.mockImplementation(async (cmd: string) => {
+    if (cmd === "commit_diff") return [file("src/app.ts"), file("README.md")];
+    throw new Error(`unexpected ${cmd}`);
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe("RepoTile interactions", () => {
+  it("expands a row on click and collapses it on a second click", async () => {
+    setup();
+    fireEvent.click(row("두 번째 커밋"));
+    expect(row("두 번째 커밋").getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByText("app.ts")).toBeTruthy();
+    expect(invokeMock).toHaveBeenCalledWith("commit_diff", { path: "/w/sample", sha: "bbbbbbb1", compareTo: null });
+
+    fireEvent.click(row("두 번째 커밋"));
+    expect(row("두 번째 커밋").getAttribute("aria-selected")).toBe("false");
+    await waitFor(() => expect(screen.queryByText("app.ts")).toBeNull());
+  });
+
+  it("compares two commits with a Cmd-click", async () => {
+    setup();
+    fireEvent.click(row("세 번째 커밋"));
+    fireEvent.click(row("첫 커밋"), { metaKey: true });
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("commit_diff", { path: "/w/sample", sha: "ccccccc1", compareTo: "aaaaaaa1" }),
+    );
+    expect(row("첫 커밋").className).toContain("cmp");
+    expect(screen.getByText(/ccccccc ↔ aaaaaaa 비교/)).toBeTruthy();
+  });
+
+  it("opens the context menu on right-click and keeps it inside the window", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 400 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 300 });
+    setup();
+    fireEvent.contextMenu(row("두 번째 커밋"), { clientX: 390, clientY: 40 });
+    const menu = screen.getByRole("menu");
+    expect(menu.style.left).toBe("170px");
+    expect(menu.style.top).toBe("40px");
+    expect(screen.getByRole("menuitem", { name: "커밋 해시 복사" })).toBeTruthy();
+    expect((screen.getByRole("menuitem", { name: "선택한 커밋과 비교" }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "메뉴 닫기" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("compares through the context menu once a commit is selected", async () => {
+    setup();
+    fireEvent.click(row("세 번째 커밋"));
+    fireEvent.contextMenu(row("첫 커밋"), { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "선택한 커밋과 비교" }));
+    expect(row("첫 커밋").className).toContain("cmp");
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("commit_diff", { path: "/w/sample", sha: "ccccccc1", compareTo: "aaaaaaa1" }),
+    );
+  });
+
+  it("asks the board to open the diff drawer when a file is clicked", async () => {
+    const { props } = setup();
+    fireEvent.click(row("두 번째 커밋"));
+    fireEvent.click(await screen.findByRole("button", { name: /README\.md/ }));
+    expect(props.onOpenDiff).toHaveBeenCalledWith(
+      expect.objectContaining({ repoName: "sample", path: "README.md", range: "bbbbbbb ↔ 부모 aaaaaaa" }),
+    );
+    expect(props.onOpenDiff.mock.calls[0][0].files).toHaveLength(2);
+  });
+});
+
+describe("RepoTile live updates", () => {
+  const withNew = repoLog([commit("ddddddd1", ["ccccccc1"], 400, [main], "추가된 커밋"), ...base.commits.map((c) => ({ ...c, refs: [] }))]);
+
+  it("keeps the expanded row and the compare pick when a new log arrives", async () => {
+    const { rerender } = setup();
+    fireEvent.click(row("세 번째 커밋"));
+    fireEvent.click(row("첫 커밋"), { metaKey: true });
+    rerender(state(withNew));
+    expect(row("추가된 커밋")).toBeTruthy();
+    expect(row("세 번째 커밋").getAttribute("aria-selected")).toBe("true");
+    expect(row("첫 커밋").className).toContain("cmp");
+    expect(screen.queryByText("선택한 커밋이 히스토리에서 사라졌습니다")).toBeNull();
+    await screen.findByText("app.ts");
+  });
+
+  it("drops the selection and says so when the commit left the history", () => {
+    const { rerender } = setup();
+    fireEvent.click(row("세 번째 커밋"));
+    const amended = repoLog([commit("eeeeeee1", ["bbbbbbb1"], 300, [main], "고친 커밋"), ...base.commits.slice(1)]);
+    rerender(state(amended));
+    expect(screen.getByText("선택한 커밋이 히스토리에서 사라졌습니다")).toBeTruthy();
+    expect(screen.getByText("히스토리가 다시 쓰였습니다")).toBeTruthy();
+    expect(screen.getAllByRole("option").filter((b) => b.getAttribute("aria-selected") === "true")).toHaveLength(0);
+  });
+
+  it("holds the scroll position and shows a new-commit pill when scrolled down", () => {
+    const { view, rerender } = setup();
+    const el = body(view.container);
+    el.scrollTop = 52;
+    rerender(state(withNew));
+    expect(el.scrollTop).toBe(78);
+    fireEvent.click(screen.getByRole("button", { name: "↑ 새 커밋 1" }));
+    expect(screen.queryByRole("button", { name: /↑ 새 커밋/ })).toBeNull();
+  });
+
+  it("highlights rows from the pill only after the smooth scroll ends, without sliding them in again", () => {
+    vi.useFakeTimers();
+    const { view, rerender } = setup();
+    const el = body(view.container);
+    el.scrollTop = 52;
+    const scrollTo = vi.fn();
+    el.scrollTo = scrollTo as unknown as typeof el.scrollTo;
+    rerender(state(withNew));
+    fireEvent.click(screen.getByRole("button", { name: "↑ 새 커밋 1" }));
+    expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+    expect(row("추가된 커밋").className).not.toMatch(/row-(hi|new)/);
+    act(() => {
+      el.dispatchEvent(new Event("scrollend"));
+    });
+    expect(row("추가된 커밋").className).toContain("row-hi");
+    expect(row("추가된 커밋").className).not.toContain("row-new");
+  });
+
+  it("falls back to a timer when the webview never fires scrollend", () => {
+    vi.useFakeTimers();
+    const { view, rerender } = setup();
+    const el = body(view.container);
+    el.scrollTop = 52;
+    el.scrollTo = vi.fn() as unknown as typeof el.scrollTo;
+    rerender(state(withNew));
+    fireEvent.click(screen.getByRole("button", { name: "↑ 새 커밋 1" }));
+    act(() => vi.advanceTimersByTime(500));
+    expect(row("추가된 커밋").className).toContain("row-hi");
+  });
+
+  it("inserts new commits at the top with a highlight when the tile is at the top", () => {
+    const { view, rerender } = setup();
+    rerender(state(withNew));
+    expect(body(view.container).scrollTop).toBe(0);
+    expect(row("추가된 커밋").className).toContain("row-new");
+    expect(screen.queryByRole("button", { name: /↑ 새 커밋/ })).toBeNull();
+  });
+
+  it("shows the previous branch next to the chip after a checkout", () => {
+    const { rerender } = setup();
+    rerender(state(repoLog(base.commits, { branch: "feat" })));
+    expect(screen.getByText("feat")).toBeTruthy();
+    expect(screen.getByText("← main")).toBeTruthy();
+  });
+
+  it("clears the previous-branch note when the user types into the tile", () => {
+    const { view, rerender } = setup();
+    rerender(state(repoLog(base.commits, { branch: "feat" })));
+    expect(screen.getByText("← main")).toBeTruthy();
+    fireEvent.keyDown(view.container.querySelector(".rows") as HTMLElement, { key: "j" });
+    expect(screen.queryByText("← main")).toBeNull();
+  });
+
+  it("under reduced motion keeps the new-row bar until a keyboard acknowledge", () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ matches: q.includes("reduce"), media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+    try {
+      const { view, rerender } = setup();
+      rerender(state(withNew));
+      expect(row("추가된 커밋").className).toContain("row-new");
+      fireEvent.keyDown(view.container.querySelector(".rows") as HTMLElement, { key: "j" });
+      expect(row("추가된 커밋").className).not.toContain("row-new");
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it("crossfades the branch chip: the old label fades out over the new one", () => {
+    vi.useFakeTimers();
+    const { view, rerender } = setup();
+    rerender(state(repoLog(base.commits, { branch: "feat" })));
+    const out = view.container.querySelector(".chip-out");
+    expect(out?.textContent).toBe("main");
+    expect(out?.getAttribute("aria-hidden")).toBe("true");
+    act(() => vi.advanceTimersByTime(150));
+    expect(view.container.querySelector(".chip-out")).toBeNull();
+  });
+});
+
+describe("RepoTile loading and errors", () => {
+  it("shows a skeleton only when the first load takes over 300ms", () => {
+    vi.useFakeTimers();
+    const { view } = setup({ loading: false });
+    expect(view.container.querySelector(".skeleton")).toBeNull();
+    act(() => vi.advanceTimersByTime(300));
+    expect(view.container.querySelector(".skeleton")).not.toBeNull();
+  });
+
+  it("keeps the last graph and moves a refresh error into the header", () => {
+    setup({ data: base, error: "git 실행 실패", loading: false });
+    expect(row("세 번째 커밋")).toBeTruthy();
+    expect(screen.getByRole("img", { name: "갱신 실패" }).getAttribute("title")).toContain("git 실행 실패");
+  });
+
+  it("puts the error in the body when nothing ever loaded", () => {
+    setup({ error: "git 레포가 아닙니다", loading: false });
+    expect(screen.getByText("git 레포가 아닙니다")).toBeTruthy();
+  });
+
+  it("calls back with the repo path so the board can pass stable handlers", () => {
+    const { props } = setup();
+    fireEvent.click(screen.getByRole("button", { name: "새로고침" }));
+    fireEvent.click(screen.getByRole("button", { name: "git fetch" }));
+    fireEvent.click(screen.getByRole("button", { name: "크게 보기" }));
+    expect(props.onRefresh).toHaveBeenCalledWith("/w/sample");
+    expect(props.onFetch).toHaveBeenCalledWith("/w/sample");
+    expect(props.onToggleMax).toHaveBeenCalledWith("/w/sample");
+  });
+});
+
+describe("RepoTile keyboard", () => {
+  const key = (el: Element, k: string, extra: Record<string, unknown> = {}) => fireEvent.keyDown(el, { key: k, ...extra });
+
+  it("is one tab stop and moves focus with arrows and j/k", () => {
+    setup();
+    const tabbable = screen.getAllByRole("option").filter((o) => o.tabIndex === 0);
+    expect(tabbable).toHaveLength(1);
+    row("세 번째 커밋").focus();
+    key(row("세 번째 커밋"), "ArrowDown");
+    expect(document.activeElement).toBe(row("두 번째 커밋"));
+    key(row("두 번째 커밋"), "j");
+    expect(document.activeElement).toBe(row("첫 커밋"));
+    key(row("첫 커밋"), "k");
+    expect(document.activeElement).toBe(row("두 번째 커밋"));
+    expect(row("두 번째 커밋").tabIndex).toBe(0);
+  });
+
+  it("opens with Enter, lets the detail follow the cursor, and closes with Esc", async () => {
+    setup();
+    row("세 번째 커밋").focus();
+    key(row("세 번째 커밋"), "Enter");
+    expect(row("세 번째 커밋").getAttribute("aria-selected")).toBe("true");
+    key(row("세 번째 커밋"), "ArrowDown");
+    expect(row("두 번째 커밋").getAttribute("aria-selected")).toBe("true");
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("commit_diff", { path: "/w/sample", sha: "bbbbbbb1", compareTo: null }));
+    key(row("두 번째 커밋"), "Escape");
+    expect(row("두 번째 커밋").getAttribute("aria-selected")).toBe("false");
+    expect(document.activeElement).toBe(row("두 번째 커밋"));
+  });
+
+  it("jumps to the first parent with ⌘↓ and marks a comparison with x", () => {
+    setup();
+    row("세 번째 커밋").focus();
+    key(row("세 번째 커밋"), "x");
+    key(row("세 번째 커밋"), "ArrowDown", { metaKey: true });
+    expect(document.activeElement).toBe(row("두 번째 커밋"));
+    key(row("두 번째 커밋"), "ArrowDown");
+    key(row("첫 커밋"), "x");
+    expect(row("세 번째 커밋").className).toContain("on");
+    expect(row("첫 커밋").className).toContain("cmp");
+  });
+
+  it("goes to the HEAD row with h", () => {
+    setup(state(repoLog(base.commits, { head: "bbbbbbb1" })));
+    row("세 번째 커밋").focus();
+    key(row("세 번째 커밋"), "h");
+    expect(document.activeElement).toBe(row("두 번째 커밋"));
+  });
+});
+
+describe("RepoTile context menu", () => {
+  it("opens from the keyboard, focuses the first item, and returns focus on Esc", () => {
+    setup();
+    row("두 번째 커밋").focus();
+    fireEvent.keyDown(row("두 번째 커밋"), { key: "F10", shiftKey: true });
+    const copy = screen.getByRole("menuitem", { name: "커밋 해시 복사" });
+    expect(document.activeElement).toBe(copy);
+    fireEvent.keyDown(copy, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(row("두 번째 커밋"));
+  });
+
+  it("explains why comparing is disabled", () => {
+    setup();
+    fireEvent.contextMenu(row("두 번째 커밋"), { clientX: 10, clientY: 10 });
+    const cmp = screen.getByRole("menuitem", { name: "선택한 커밋과 비교" });
+    expect(document.getElementById(cmp.getAttribute("aria-describedby")!)?.textContent).toBe("먼저 다른 커밋을 선택하세요");
+  });
+
+  it("confirms a copy in place for 800ms before closing", () => {
+    vi.useFakeTimers();
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    setup();
+    fireEvent.contextMenu(row("두 번째 커밋"), { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "커밋 해시 복사" }));
+    expect(writeText).toHaveBeenCalledWith("bbbbbbb1");
+    expect(screen.getByRole("menuitem", { name: "복사됨 ✓" })).toBeTruthy();
+    act(() => vi.advanceTimersByTime(800));
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+});
+
+describe("RepoTile header, pills and search", () => {
+  it("shows ahead/behind, uncommitted count and the last commit age", () => {
+    setup(state(repoLog(base.commits, { ahead: 2, behind: 1, uncommitted: 3 })));
+    expect(screen.getByText("↑2")).toBeTruthy();
+    expect(screen.getByText("↓1")).toBeTruthy();
+    expect(screen.getByText("● 3")).toBeTruthy();
+  });
+
+  it("folds a local branch and its remote twin into one pill and collapses extras into +N", () => {
+    const refs = [
+      { name: "main", kind: "local" as const, isHead: true },
+      { name: "origin/main", kind: "remote" as const, isHead: false },
+      { name: "a", kind: "local" as const, isHead: false },
+      { name: "b", kind: "local" as const, isHead: false },
+      { name: "c", kind: "local" as const, isHead: false },
+    ];
+    const { view } = setup(state(repoLog([commit("ccccccc1", [], 1, refs, "많은 ref")])));
+    const pills = [...view.container.querySelectorAll(".commit-row .pill")].map((p) => p.textContent);
+    expect(pills).toEqual(["main⇅", "a", "+2"]);
+    expect(screen.getByLabelText("외 2개: b, c")).toBeTruthy();
+  });
+
+  it("highlights matching rows without hiding the others", () => {
+    const { view } = setup();
+    view.rerender(
+      <RepoTile repo={{ path: "/w/sample", name: "sample" }} log={state(base)} compact={false} maxed={false} showRemote freshCount={0} fetching={false}
+        search={{ shas: new Set(["bbbbbbb1"]), terms: ["두 번째"] }}
+        onToggleMax={vi.fn()} onMarkSeen={vi.fn()} onRefresh={vi.fn()} onFetch={vi.fn()} onOpenDiff={vi.fn()} />,
+    );
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(row("두 번째 커밋").className).toContain("match");
+    expect(row("세 번째 커밋").className).not.toContain("match");
+    expect(row("두 번째 커밋").querySelector("mark")?.textContent).toBe("두 번째");
+  });
+
+  it("acknowledges new commits when a fresh row is opened or the badge is pressed", () => {
+    const { view, props } = setup();
+    view.rerender(<RepoTile {...props} log={state(base)} freshCount={1} />);
+    fireEvent.click(screen.getByRole("button", { name: "새 커밋 1" }));
+    expect(props.onMarkSeen).toHaveBeenCalledWith("/w/sample");
+    props.onMarkSeen.mockClear();
+    fireEvent.click(row("세 번째 커밋"));
+    expect(props.onMarkSeen).toHaveBeenCalledWith("/w/sample");
+  });
+});
+
+describe("RepoTile review fixes", () => {
+  it("pins an already open row with x so the next pick becomes B", () => {
+    setup();
+    row("세 번째 커밋").focus();
+    fireEvent.keyDown(row("세 번째 커밋"), { key: "Enter" });
+    fireEvent.keyDown(row("세 번째 커밋"), { key: "x" });
+    fireEvent.keyDown(row("세 번째 커밋"), { key: "ArrowDown" });
+    expect(row("세 번째 커밋").className).toContain("on");
+    fireEvent.keyDown(row("두 번째 커밋"), { key: "x" });
+    expect(row("세 번째 커밋").className).toContain("on");
+    expect(row("두 번째 커밋").className).toContain("cmp");
+  });
+
+  it("does not scroll when the grown body will hold the opened row and its detail", () => {
+    const many = repoLog(Array.from({ length: 16 }, (_, i) => commit(`s${String(15 - i).padStart(7, "0")}`, i < 15 ? [`s${String(14 - i).padStart(7, "0")}`] : [], 1000 - i, [], `커밋 ${i}번`)));
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      cb(0);
+      return 0;
+    });
+    const { view } = setup(state(many));
+    const el = body(view.container);
+    Object.defineProperty(el, "clientHeight", { configurable: true, get: () => 320 });
+    const scrollTo = vi.fn();
+    el.scrollTo = scrollTo as unknown as typeof el.scrollTo;
+    fireEvent.click(row("커밋 10번"));
+    expect(scrollTo).not.toHaveBeenCalled();
+    fireEvent.click(row("커밋 10번"));
+    fireEvent.click(row("커밋 15번"));
+    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 15 * 26 + 26 + 220 - (12 * 26 + 220 + 8) }));
+    raf.mockRestore();
+  });
+
+  it("closes a menu with no enabled item on Esc", () => {
+    setup(state(repoLog(base.commits, { uncommitted: 2 })));
+    fireEvent.contextMenu(row("작업 중 변경"), { clientX: 10, clientY: 10 });
+    const menu = screen.getByRole("menu");
+    expect(document.activeElement).toBe(menu);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("keeps the open detail and its file buttons out of the listbox", async () => {
+    setup();
+    fireEvent.click(row("두 번째 커밋"));
+    await screen.findByRole("button", { name: /app\.ts/ });
+    const listbox = screen.getByRole("listbox");
+    const owned = listbox.getAttribute("aria-owns")!.split(" ");
+    expect(screen.getAllByRole("option").map((o) => o.id)).toEqual(owned);
+    expect(listbox.contains(screen.getByRole("region", { name: "커밋 상세" }))).toBe(false);
+  });
+
+  it("takes the newest IntersectionObserver entry when several arrive at once", () => {
+    let fire: (entries: { isIntersecting: boolean }[]) => void = () => {};
+    const IO = vi.fn(function (this: unknown, cb: typeof fire) {
+      fire = cb;
+      return { observe: vi.fn(), disconnect: vi.fn() };
+    });
+    vi.stubGlobal("IntersectionObserver", IO);
+    const onVisible = vi.fn();
+    const props = {
+      repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(), onVisible,
+    };
+    render(<RepoTile {...props} log={state(base)} />);
+    act(() => fire([{ isIntersecting: true }, { isIntersecting: false }]));
+    expect(onVisible).toHaveBeenLastCalledWith("/w/sample", false);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("RepoTile P2 interactions", () => {
+  it("diffs a Shift-click range from the older end's parent to the newer end", async () => {
+    setup();
+    fireEvent.click(row("세 번째 커밋"));
+    fireEvent.click(row("두 번째 커밋"), { shiftKey: true });
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("commit_diff", { path: "/w/sample", sha: "aaaaaaa1", compareTo: "ccccccc1" }),
+    );
+    expect(screen.getByText(/범위 bbbbbbb … ccccccc · 커밋 2개/)).toBeTruthy();
+    expect(row("두 번째 커밋").className).toContain("cmp");
+  });
+
+  it("starts a range at a root commit from the empty tree", async () => {
+    setup();
+    fireEvent.click(row("첫 커밋"));
+    fireEvent.click(row("세 번째 커밋"), { shiftKey: true });
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("commit_diff", { path: "/w/sample", sha: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", compareTo: "ccccccc1" }),
+    );
+    expect(row("두 번째 커밋").className).toContain("rng");
+  });
+
+  it("compares a commit with the working tree from the menu, even with nothing uncommitted", async () => {
+    setup();
+    fireEvent.contextMenu(row("첫 커밋"), { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "작업 트리와 비교" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("commit_diff", { path: "/w/sample", sha: "aaaaaaa1", compareTo: "WORKTREE" }),
+    );
+    expect(row("첫 커밋").getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("이 커밋 이후 작업 디렉터리까지의 변경입니다.")).toBeTruthy();
+  });
+
+  it("thickens the selected commit's history and fades commits HEAD cannot reach", () => {
+    const side = { name: "side", kind: "local" as const, isHead: false };
+    const log = repoLog([commit("eeeeeee1", ["aaaaaaa1"], 400, [side], "옆 브랜치"), ...base.commits], { head: "ccccccc1" });
+    const { view } = setup(state(log));
+    expect(row("옆 브랜치").className).toContain("faint");
+    expect(row("세 번째 커밋").className).not.toContain("faint");
+    expect(view.container.querySelectorAll("path[stroke-width='4']").length).toBe(0);
+    fireEvent.click(row("세 번째 커밋"));
+    expect(view.container.querySelectorAll("path[stroke-width='4']").length).toBeGreaterThan(0);
+  });
+
+  it("applies and clears a path filter from the tile", () => {
+    const onPathFilter = vi.fn();
+    const props = {
+      repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(), onPathFilter,
+    };
+    const view = render(<RepoTile {...props} log={state(base)} />);
+    fireEvent.click(screen.getByRole("button", { name: "경로 필터" }));
+    fireEvent.change(screen.getByLabelText("경로 필터", { selector: "input" }), { target: { value: " src/lib " } });
+    fireEvent.click(screen.getByRole("button", { name: "적용" }));
+    expect(onPathFilter).toHaveBeenCalledWith("/w/sample", "src/lib");
+
+    view.rerender(<RepoTile {...props} log={{ ...state(repoLog(base.commits.slice(1))), filter: "src/lib" }} />);
+    expect(screen.getByText(/를 바꾼 커밋만 표시 중/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "필터 해제" }));
+    expect(onPathFilter).toHaveBeenLastCalledWith("/w/sample", null);
+  });
+
+  it("drops a selection the path filter hid without the 'disappeared' banner or new-commit flashes", () => {
+    const props = {
+      repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(), onPathFilter: vi.fn(),
+    };
+    const view = render(<RepoTile {...props} log={state(base)} />);
+    fireEvent.click(row("세 번째 커밋"));
+    view.rerender(<RepoTile {...props} log={{ ...state(repoLog([commit("bbbbbbb1", [], 200, [], "두 번째 커밋")])), filter: "b.txt" }} />);
+    expect(screen.queryByText("선택한 커밋이 히스토리에서 사라졌습니다")).toBeNull();
+    expect(screen.queryByText("히스토리가 다시 쓰였습니다")).toBeNull();
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+  });
+
+  it("offers 'only this path' next to each changed file", async () => {
+    const onPathFilter = vi.fn();
+    const props = {
+      repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(), onPathFilter,
+    };
+    render(<RepoTile {...props} log={state(base)} />);
+    fireEvent.click(row("두 번째 커밋"));
+    fireEvent.click(await screen.findByRole("button", { name: "이 경로만 보기: src/app.ts" }));
+    expect(onPathFilter).toHaveBeenCalledWith("/w/sample", "src/app.ts");
+  });
+
+  it("sets the row height from the density and names the tile for view transitions", () => {
+    const props = {
+      repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
+    };
+    const view = render(<RepoTile {...props} rowH={20} log={state(base)} />);
+    const tile = view.container.querySelector("article")!;
+    expect(tile.style.getPropertyValue("--row-h")).toBe("20px");
+    expect(tile.className).toContain("dense");
+  });
+});
+
+describe("RepoTile P2 review fixes", () => {
+  const props = () => ({
+    repo: { path: "/w/sample", name: "sample" }, compact: false, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+    onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
+  });
+  const side = { name: "side", kind: "local" as const, isHead: false };
+  const withSide = repoLog([commit("eeeeeee1", ["aaaaaaa1"], 400, [side], "옆 브랜치"), ...base.commits], { head: "ccccccc1" });
+
+  it("anchors a live update with the row height on screen after a density switch", () => {
+    const p = props();
+    const view = render(<RepoTile {...p} rowH={26} log={state(base)} />);
+    view.rerender(<RepoTile {...p} rowH={20} log={state(base)} />);
+    const el = body(view.container);
+    el.scrollTop = 40;
+    const withNew = repoLog([commit("ddddddd1", ["ccccccc1"], 400, [main], "추가된 커밋"), ...base.commits.map((c) => ({ ...c, refs: [] }))]);
+    view.rerender(<RepoTile {...p} rowH={20} log={state(withNew)} />);
+    expect(el.scrollTop).toBe(60);
+  });
+
+  it("keeps a working-tree comparison's file list on screen while the status refreshes", async () => {
+    const p = props();
+    const view = render(<RepoTile {...p} log={state(base)} />);
+    fireEvent.contextMenu(row("첫 커밋"), { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "작업 트리와 비교" }));
+    await screen.findByText("app.ts");
+    invokeMock.mockImplementation(() => new Promise(() => {}));
+    view.rerender(<RepoTile {...p} log={state({ ...base, uncommitted: 2 })} />);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("app.ts")).toBeTruthy();
+    expect(screen.queryByLabelText("파일 목록 불러오는 중")).toBeNull();
+  });
+
+  it("fades a row and its dot together, never a search hit, a range row or a merge HEAD", () => {
+    const p = props();
+    const view = render(<RepoTile {...p} log={state(withSide)} search={{ shas: new Set(["eeeeeee1"]), terms: [] }} />);
+    const dot = (i: number) => view.container.querySelectorAll("circle.dot")[i];
+    expect(row("옆 브랜치").className).not.toContain("faint");
+    expect(dot(0).getAttribute("opacity")).toBeNull();
+    view.rerender(<RepoTile {...p} log={state(withSide)} />);
+    expect(row("옆 브랜치").className).toContain("faint");
+    expect(dot(0).getAttribute("opacity")).toBe("0.55");
+
+    const merge = repoLog([commit("mmmmmmm1", ["ccccccc1", "eeeeeee1"], 500, [main], "병합"), ...withSide.commits.map((c) => ({ ...c, refs: [] }))]);
+    view.rerender(<RepoTile {...p} log={state(merge)} />);
+    expect(row("병합").className).not.toContain("faint");
+  });
+
+  it("falls back to a two-point compare when Shift-clicked commits are on different branches", async () => {
+    setup(state(withSide));
+    fireEvent.click(row("옆 브랜치"));
+    fireEvent.click(row("두 번째 커밋"), { shiftKey: true });
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("commit_diff", { path: "/w/sample", sha: "eeeeeee1", compareTo: "bbbbbbb1" }),
+    );
+    expect(screen.getByText("두 커밋이 같은 줄기에 있지 않아 두 지점 비교로 표시합니다.")).toBeTruthy();
+    expect(screen.queryByText(/범위 /)).toBeNull();
+  });
+
+  it("labels the working-changes row as the plan words it, and as repo-wide under a path filter", () => {
+    const p = props();
+    const view = render(<RepoTile {...p} log={state({ ...base, uncommitted: 2 })} />);
+    expect(row("작업 중 변경 2개").textContent).not.toContain("레포 전체");
+    view.rerender(<RepoTile {...p} log={{ ...state({ ...base, uncommitted: 2 }), filter: "src" }} />);
+    expect(row("작업 중 변경 2개 \\(레포 전체\\)")).toBeTruthy();
+  });
+});
