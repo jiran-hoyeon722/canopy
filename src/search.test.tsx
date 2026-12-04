@@ -109,6 +109,23 @@ describe("header search", () => {
     expect(body.scrollTop).toBe(400);
   });
 
+  it("puts the tiles a search hid back in their slots before giving the board its scroll back", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    const box = await setup();
+    const main = document.querySelector<HTMLElement>(".main")!;
+    const slot = () => tile("/w/gamma").style.getPropertyValue("--pack-row");
+    const full = slot();
+    fireEvent.change(box, { target: { value: "gamma" } });
+    await waitFor(() => expect(shown()).toEqual(["/w/gamma"]));
+    expect(slot()).not.toBe(full);
+    // Scroll anchoring follows whatever moves after the restore, so the board must already be packed as it was.
+    let at: string | null = null;
+    Object.defineProperty(main, "scrollTop", { configurable: true, get: () => 0, set: () => (at ??= slot()) });
+    fireEvent.change(box, { target: { value: "" } });
+    await waitFor(() => expect(shown()).toHaveLength(3));
+    expect(at).toBe(full);
+  });
+
   it("doesn't take typing-time board scrolls as the place to come back to", async () => {
     const box = await setup();
     const main = document.querySelector<HTMLElement>(".main")!;

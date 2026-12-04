@@ -612,7 +612,7 @@ function RepoTileImpl({
         if (entries[entries.length - 1].isIntersecting) return setNear(true);
         // A tile set aside while another is maxed keeps its rows for when the board comes back.
         if (holdRows.current || searchHiddenRef.current || el.parentElement?.classList.contains("has-max") || el.contains(document.activeElement)) return;
-        keptScroll.current = bodyRef.current?.scrollTop ?? 0;
+        keptScroll.current = scrolledTo.current;
         setNear(false);
       },
       { root: el.closest(".main"), rootMargin: NEAR_MARGIN },
@@ -661,20 +661,34 @@ function RepoTileImpl({
     return () => ro.disconnect();
   }, [measureCols, syncView]);
 
-  // Rows rebuilt after the tile comes back near pick up the scroll position they were dropped at.
+  // Rows rebuilt after the tile comes back near pick up the scroll position they were dropped at. Only a restored
+  // position moves the row window: reading it for every tile a search or a scroll brings near forced a layout of all
+  // their new rows in the middle of the commit.
   useLayoutEffect(() => {
-    if (near && keptScroll.current && bodyRef.current) bodyRef.current.scrollTop = keptScroll.current;
+    const restore = near && keptScroll.current && bodyRef.current;
+    if (restore) bodyRef.current!.scrollTop = keptScroll.current;
     keptScroll.current = 0;
-  }, [near]);
+    if (restore) syncView();
+  }, [near, syncView]);
 
+  // Set when what the row window depends on changed while the tile was hidden: the restored scroll may then be clamped
+  // without a scroll event, so the window is read again on reveal.
+  const viewStale = useRef(false);
   useLayoutEffect(() => {
     if (searchHidden) return;
     if (hiddenScroll.current && bodyRef.current) bodyRef.current.scrollTop = hiddenScroll.current;
     hiddenScroll.current = null;
-  }, [searchHidden]);
+    if (viewStale.current) {
+      viewStale.current = false;
+      syncView();
+    }
+  }, [searchHidden, syncView]);
 
   // A scroll set from code (live-update anchoring, a restored position) moves the row window before paint, not a frame later.
-  useLayoutEffect(syncView, [data, near, ROW, maxed, syncView]);
+  useLayoutEffect(() => {
+    if (searchHiddenRef.current) viewStale.current = true;
+    else syncView();
+  }, [data, ROW, maxed, syncView]);
 
   useEffect(() => {
     const el = articleRef.current;

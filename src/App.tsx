@@ -6,6 +6,7 @@ import { HEAD_EVENT, RepoTile, REVEAL_EVENT, type DiffRequest, type TileSearch }
 import { DiffDrawer } from "./components/DiffDrawer";
 import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
+import { SearchField } from "./components/SearchField";
 import { ThemePanel } from "./components/ThemePanel";
 import { TooltipLayer } from "./components/Tooltip";
 import { APP_NAMES, BUILTIN_THEMES, diffFontHint, ensureEditors, normalizeChoice, refreshEditors, setFollowFont, setThemeChoice, useDiffAppearance } from "./lib/editorTheme";
@@ -519,8 +520,6 @@ export default function App() {
   // The position is tracked while browsing, since by the time the search commits, hiding tiles has already clamped it.
   const boardScroll = useRef(0);
   const searchingRef = useRef(searching);
-  const typedRef = useRef(query);
-  typedRef.current = query;
   const pendingRepo = useRef<string | null>(null);
   const flushBoardScroll = useRef(() => {});
   useEffect(() => {
@@ -530,20 +529,20 @@ export default function App() {
     // pass every frame while rows were being built for tiles scrolling in.
     let frame = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const record = () => {
+    const record = (typing = !!searchRef.current?.value && document.activeElement === searchRef.current) => {
       frame = 0;
       // Typing in the sticky search box can scroll the board (caret reveal against scroll-padding); that is not a place to return to.
-      if (!searchingRef.current && !(typedRef.current && document.activeElement === searchRef.current)) boardScroll.current = main.scrollTop;
+      if (!searchingRef.current && !typing) boardScroll.current = main.scrollTop;
     };
     const onScroll = () => {
-      if (!frame) frame = requestAnimationFrame(() => (timer = setTimeout(record, 0)));
+      if (!frame) frame = requestAnimationFrame(() => (timer = setTimeout(() => record(), 0)));
     };
     // A search typed within a frame of scrolling takes the position the scroll left, before its results clamp it.
     flushBoardScroll.current = () => {
       if (!frame) return;
       cancelAnimationFrame(frame);
       clearTimeout(timer);
-      record();
+      record(false);
     };
     main.addEventListener("scroll", onScroll, { passive: true });
     return () => {
@@ -561,6 +560,9 @@ export default function App() {
       main.scrollTop = 0;
       return;
     }
+    // The tiles the search hid take their slots back first; packed after the restore, they would push the board down
+    // under it and scroll anchoring would carry the position along.
+    if (gridEl.current) repackNow(gridEl.current);
     main.scrollTop = boardScroll.current;
     const tile = pendingRepo.current ? tileEl(pendingRepo.current) : undefined;
     pendingRepo.current = null;
@@ -1026,21 +1028,10 @@ export default function App() {
           <div className={`search${searching ? " searching" : ""}`}>
             <label htmlFor="q" className="sr">커밋·레포 검색</label>
             <Icon name="search" size={16} className="search-icon" />
-            <input
-              id="q" ref={searchRef} type="search" placeholder="커밋·레포 검색  (author: since:7d @me)" data-tip={`${SEARCH_HELP} (/ 또는 ⌘F)`}
-              value={query} onChange={(e) => {
-                if (!query) flushBoardScroll.current();
-                setQuery(e.target.value);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  goToMatch(e.shiftKey ? -1 : 1, false);
-                } else if (e.key === "Escape" && query) {
-                  e.preventDefault();
-                  setQuery("");
-                }
-              }}
+            <SearchField
+              inputRef={searchRef} placeholder="커밋·레포 검색  (author: since:7d @me)" tip={`${SEARCH_HELP} (/ 또는 ⌘F)`}
+              value={query} onValue={setQuery} onStart={() => flushBoardScroll.current()}
+              onEnter={(back) => goToMatch(back ? -1 : 1, false)}
             />
             {searching && (
               <span className="search-count" aria-live="polite">
