@@ -76,6 +76,39 @@ describe("focus and keyboard", () => {
     expect(document.activeElement).toBe(tile("beta").querySelector("[aria-label='크게 보기']"));
   });
 
+  it("환경설정 takes over the window and hands the board back as it was", async () => {
+    await boot();
+    const main = document.querySelector<HTMLElement>(".main")!;
+    main.scrollTop = 480;
+    const row = tile("beta").querySelector<HTMLElement>("[role=option][tabindex='0']")!;
+    row.focus();
+    fireEvent.keyDown(row, { key: ",", metaKey: true });
+    const page = screen.getByRole("region", { name: "환경설정" });
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "설정 검색" }));
+    expect(main.hasAttribute("inert")).toBe(true);
+    expect(document.querySelector(".sidebar")!.hasAttribute("inert")).toBe(true);
+    // Board shortcuts are off while the page is up.
+    fireEvent.keyDown(document.body, { key: "?" });
+    expect(screen.queryByRole("dialog", { name: "키보드 단축키" })).toBeNull();
+    // Settings changed on the page reach the board and are saved.
+    fireEvent.click(screen.getByRole("button", { name: "그래프" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "머지 커밋 흐리게" }));
+    expect(localStorage.getItem("rgb.muteMerges")).toBe("true");
+
+    fireEvent.keyDown(page, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "환경설정" })).toBeNull();
+    expect(main.hasAttribute("inert")).toBe(false);
+    expect(main.scrollTop).toBe(480);
+    expect(document.activeElement).toBe(row);
+
+    // ⌘, toggles it.
+    fireEvent.keyDown(row, { key: ",", metaKey: true });
+    expect(screen.getByRole("region", { name: "환경설정" })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement!, { key: ",", metaKey: true });
+    expect(screen.queryByRole("region", { name: "환경설정" })).toBeNull();
+    expect(document.activeElement).toBe(row);
+  });
+
   it("keeps Tab inside the help dialog and returns focus on close", async () => {
     await boot();
     const search = screen.getByRole("searchbox");

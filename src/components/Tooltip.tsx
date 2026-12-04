@@ -103,8 +103,8 @@ export function TooltipLayer() {
     const onKey = (e: KeyboardEvent) => {
       pointerFocus = false;
       if (e.key === "Escape" && current) {
-        // On a dialog or the maximized tile's restore button the same Esc does what the tip says; elsewhere it only dismisses the tip.
-        if (current.closest("[role=dialog], [data-max-toggle]")) return hide();
+        // On a dialog, the settings page or the maximized tile's restore button the same Esc does what the tip says; elsewhere it only dismisses the tip.
+        if (current.closest("[role=dialog], [data-max-toggle], .settings-page")) return hide();
         e.preventDefault();
         e.stopImmediatePropagation();
         return hide();

@@ -6,7 +6,7 @@ const css: string = readFileSync("src/styles.css", "utf8");
 const rule = (sel: string) => css.match(new RegExp(`^\\${sel} \\{([^}]*)\\}`, "m"))?.[1] ?? "";
 
 describe("overlay sizing under the CSS-zoom fallback", () => {
-  it.each([".palette", ".help", ".settings"])("%s divides every viewport unit by --zoom", (sel) => {
+  it.each([".palette", ".help"])("%s divides every viewport unit by --zoom", (sel) => {
     const body = rule(sel);
     expect(body).not.toBe("");
     const units = body.match(/[\d.]+v[wh]\b[^;]*/g) ?? [];
