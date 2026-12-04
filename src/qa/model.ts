@@ -1,3 +1,4 @@
+import { BIG_FILE, SAMPLES, unifiedPatch } from "./samples";
 import { WORKTREE, type Commit, type FileChange, type GitRef, type RefKind, type RepoFingerprint, type RepoInfo, type RepoLog } from "../lib/git";
 
 export type RawCommit = Omit<Commit, "refs">;
@@ -228,15 +229,13 @@ export function fetchUpdate(repo: MockRepo, now: number, count = 2) {
   return { remote: remote.name, sha: remote.sha };
 }
 
-const FILE_POOL = ["src/App.tsx", "src/components/Board.tsx", "src/lib/api.ts", "README.md", "src/styles/한글-파일명.css", "package.json", "docs/아키텍처.md", "src/hooks/useLive.ts"];
+const FILE_POOL = ["src/App.tsx", "src/components/Board.tsx", "src/lib/api.ts", "README.md", "src/styles/한글-파일명.css", "package.json", "docs/아키텍처.md", "src/hooks/useLive.ts", "src-tauri/src/main.rs", BIG_FILE];
 
-function patchFor(path: string, key: string, adds: number, dels: number) {
-  const lines = [`diff --git a/${path} b/${path}`, `index ${key.slice(0, 7)}..${key.slice(7, 14)} 100644`, `--- a/${path}`, `+++ b/${path}`, `@@ -10,${dels + 4} +10,${adds + 4} @@ export function example() {`];
-  lines.push("   const board = useBoard();", "   const [open, setOpen] = useState(false);");
-  for (let i = 0; i < dels; i++) lines.push(`-  oldLine${i}(); // 지워진 줄 ${i + 1}`);
-  for (let i = 0; i < adds; i++) lines.push(`+  newLine${i}(); // 새로 추가된 줄 ${i + 1}, ${"아주 긴 줄을 확인합니다 ".repeat(i % 3 === 2 ? 8 : 0)}`.trimEnd());
-  lines.push("   return board;", " }");
-  return lines.join("\n") + "\n";
+/** The old and new text behind a mock diff entry (what `diff_sides` returns). */
+export function sidesFor(file: FileChange): { old: string | null; new: string | null } {
+  const sample = SAMPLES[file.path];
+  if (!sample || file.binary) return { old: null, new: null };
+  return { old: file.status === "A" ? null : sample.old, new: file.status === "D" ? null : sample.new };
 }
 
 export function diffFor(repo: MockRepo, sha: string, compareTo?: string | null): FileChange[] {
@@ -255,13 +254,12 @@ export function diffFor(repo: MockRepo, sha: string, compareTo?: string | null):
       files.push({ path: "assets/logo.png", oldPath: null, status: "M", additions: null, deletions: null, binary: true, truncated: false, patch: "diff --git a/assets/logo.png b/assets/logo.png\nBinary files a/assets/logo.png and b/assets/logo.png differ\n" });
       continue;
     }
-    const adds = 1 + (r % 9);
-    const dels = r % 4;
     const renamed = r % 13 === 1;
-    files.push({
-      path, oldPath: renamed ? `old/${path}` : null, status: renamed ? "R" : r % 7 === 0 ? "A" : "M",
-      additions: adds, deletions: dels, binary: false, truncated: false, patch: patchFor(path, key, adds, dels),
-    });
+    const sample = SAMPLES[path];
+    const added = !renamed && (r % 7 === 0 || sample.old === null);
+    const oldPath = renamed ? `old/${path}` : null;
+    const { patch, additions, deletions } = unifiedPatch(path, added ? { old: null, new: sample.new } : sample, oldPath);
+    files.push({ path, oldPath, status: renamed ? "R" : added ? "A" : "M", additions, deletions, binary: false, truncated: false, patch });
   }
   return files.sort((a, b) => a.path.localeCompare(b.path));
 }

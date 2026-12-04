@@ -77,3 +77,28 @@ export const watchRepos = (paths: string[]) => invoke<string[] | null>("watch_re
 export const openIn = (path: string, target: "finder" | "terminal") => invoke<void>("open_in", { path, target });
 
 export const shortSha = (sha: string) => (sha === WORKTREE ? "—" : sha.slice(0, 7));
+
+export interface DiffSides {
+  old: string | null;
+  new: string | null;
+}
+
+// Same `sha`/`compareTo` as commitDiff; `file` must be one of the paths that diff returned.
+export const diffSides = (path: string, sha: string, compareTo: string | null, file: string) =>
+  invoke<DiffSides>("diff_sides", { path, sha, compareTo, file });
+
+export type EditorApp = "code" | "cursor";
+
+export interface EditorTheme {
+  app: EditorApp;
+  installed: boolean;
+  setting: string | null;
+  label: string | null;
+  theme: Record<string, unknown> | null;
+  problem: string | null;
+  fontFamily: string | null;
+  fontSize: number | null;
+  fontLigatures: boolean | string | null;
+}
+
+export const editorTheme = (app: EditorApp, dark: boolean) => invoke<EditorTheme>("editor_theme", { app, dark });

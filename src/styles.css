@@ -417,6 +417,10 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 .ln.hunk { background: #161b26; }
 .ln.hunk .code { color: #8fa6d6; }
 .ln.meta .code { color: var(--dim); font-style: italic; }
+.diff.hl .ln:is(.add, .del, .ctx) .code { color: var(--code-fg); }
+.diff.editor-font .ln { font-family: var(--code-font); }
+.diff.editor-font .ln .code { font-feature-settings: var(--code-feat); }
+.diff.editor-size .ln { font-size: calc(var(--code-size) * var(--fs)); line-height: calc(var(--code-lh) * var(--fs)); }
 
 .palette { position: fixed; z-index: 31; left: 50%; top: calc(14vh / var(--zoom, 1)); transform: translateX(-50%); width: min(560px, calc(92vw / var(--zoom, 1))); max-height: calc(70vh / var(--zoom, 1)); display: flex; flex-direction: column; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-3); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5); animation: palette-in var(--dur-fast) var(--ease-out); overflow: hidden; }
 @keyframes palette-in { from { opacity: 0; transform: translate(-50%, -6px); } }

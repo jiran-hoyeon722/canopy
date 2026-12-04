@@ -1,6 +1,7 @@
 import type { Channel } from "@tauri-apps/api/core";
 import type { TermEvent } from "../lib/terminal";
-import { buildLog, diffFor, fingerprint, QA_IDENTITY, type MockRepo } from "./model";
+import { buildLog, diffFor, fingerprint, QA_IDENTITY, sidesFor, type MockRepo } from "./model";
+import { QA_THEME } from "./theme";
 
 export interface World {
   kind: "synthetic" | "real";
@@ -99,6 +100,22 @@ export function createHandlers(world: World): Record<string, Handler> {
     commit_diff: async ({ path, sha, compareTo }) => {
       await jitter(30, 120);
       return diffFor(repoAt(world, path), String(sha), compareTo as string | null);
+    },
+    diff_sides: async ({ path, sha, compareTo, file }) => {
+      await jitter(10, 60);
+      const entry = diffFor(repoAt(world, path), String(sha), compareTo as string | null).find((f) => f.path === file);
+      if (!entry) throw `diff에 없는 파일입니다: ${String(file)}`;
+      return sidesFor(entry);
+    },
+    // VS Code "installed" with Dark Modern and D2Coding; Cursor missing, so its option shows the fallback note.
+    editor_theme: async ({ app }) => {
+      await jitter(10, 40);
+      const code = app === "code";
+      return {
+        app, installed: code, setting: code ? "Default Dark Modern" : null, label: code ? "Dark Modern" : null, theme: code ? QA_THEME : null,
+        problem: code ? null : "기본 테마 파일을 찾지 못했습니다",
+        fontFamily: code ? "D2Coding ligature, Menlo, Monaco, 'Courier New', monospace" : null, fontSize: null, fontLigatures: code ? true : null,
+      };
     },
     fetch_repo: async ({ path }) => {
       const repo = repoAt(world, path);

@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 pub const WORKTREE: &str = "WORKTREE";
 const MAX_PATCH_BYTES: usize = 200 * 1024;
+const MAX_SIDE_BYTES: usize = 1024 * 1024;
+const MAX_SIDE_LINES: usize = 20_000;
 const SKIP_DIRS: [&str; 6] = ["node_modules", "target", "dist", "build", "Library", "vendor"];
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -322,23 +324,34 @@ pub fn fingerprint(path: &str) -> Result<RepoFingerprint, String> {
     Ok(RepoFingerprint { refs: refs_fingerprint(&repo, &st), uncommitted: st.uncommitted })
 }
 
-pub fn diff(path: &str, sha: &str, compare_to: Option<&str>) -> Result<Vec<FileChange>, String> {
-    let repo = repo_path(path)?;
-    // Always base -> target: `sha` is the base, `compare_to` the target; WORKTREE alone means HEAD -> working tree.
-    let range: Vec<String> = match (sha, compare_to) {
-        (WORKTREE, None) => vec!["HEAD".into()],
-        (WORKTREE, Some(WORKTREE)) => return Ok(Vec::new()),
-        (WORKTREE, Some(b)) => { check_rev(b)?; vec!["-R".into(), b.into()] }
-        (a, Some(WORKTREE)) => { check_rev(a)?; vec![a.into()] }
-        (a, Some(b)) => { check_rev(a)?; check_rev(b)?; vec![a.into(), b.into()] }
+#[derive(Debug, PartialEq)]
+enum Side {
+    Rev(String),
+    Worktree,
+}
+
+// Always base -> target: `sha` is the base, `compare_to` the target; WORKTREE alone means HEAD -> working tree.
+// Returns the `git diff` arguments and what each side of the diff is read from; None when there is nothing to compare.
+fn diff_range(repo: &Path, sha: &str, compare_to: Option<&str>) -> Result<Option<(Vec<String>, Side, Side)>, String> {
+    Ok(Some(match (sha, compare_to) {
+        (WORKTREE, None) => (vec!["HEAD".into()], Side::Rev("HEAD".into()), Side::Worktree),
+        (WORKTREE, Some(WORKTREE)) => return Ok(None),
+        (WORKTREE, Some(b)) => { check_rev(b)?; (vec!["-R".into(), b.into()], Side::Worktree, Side::Rev(b.into())) }
+        (a, Some(WORKTREE)) => { check_rev(a)?; (vec![a.into()], Side::Rev(a.into()), Side::Worktree) }
+        (a, Some(b)) => { check_rev(a)?; check_rev(b)?; (vec![a.into(), b.into()], Side::Rev(a.into()), Side::Rev(b.into())) }
         (a, None) => {
             check_rev(a)?;
-            let parent = git(&repo, &["rev-parse", "--verify", "-q", &format!("{a}^1")])
+            let parent = git(repo, &["rev-parse", "--verify", "-q", &format!("{a}^1")])
                 .map(|s| s.trim().to_string())
                 .unwrap_or_else(|_| EMPTY_TREE.to_string());
-            vec![parent, a.into()]
+            (vec![parent.clone(), a.into()], Side::Rev(parent), Side::Rev(a.into()))
         }
-    };
+    }))
+}
+
+pub fn diff(path: &str, sha: &str, compare_to: Option<&str>) -> Result<Vec<FileChange>, String> {
+    let repo = repo_path(path)?;
+    let Some((range, _, _)) = diff_range(&repo, sha, compare_to)? else { return Ok(Vec::new()) };
     let range: Vec<&str> = range.iter().map(String::as_str).collect();
 
     let run = |extra: &[&str]| {
@@ -402,6 +415,75 @@ pub fn diff(path: &str, sha: &str, compare_to: Option<&str>) -> Result<Vec<FileC
         .collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffSides {
+    pub old: Option<String>,
+    pub new: Option<String>,
+}
+
+// A side that is missing, binary, or too big comes back as None; the viewer then colors the patch lines on their own.
+fn side_text(bytes: Vec<u8>) -> Option<String> {
+    if bytes.len() > MAX_SIDE_BYTES || bytes.contains(&0) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if text.lines().count() > MAX_SIDE_LINES { None } else { Some(text) }
+}
+
+fn read_side(repo: &Path, side: &Side, file: &str) -> Option<String> {
+    match side {
+        Side::Rev(rev) if rev == EMPTY_TREE => None,
+        Side::Rev(rev) => {
+            let spec = format!("{rev}:{file}");
+            let size: usize = git(repo, &["cat-file", "-s", &spec]).ok()?.trim().parse().ok()?;
+            if size > MAX_SIDE_BYTES {
+                return None;
+            }
+            let out = git_cmd(repo).args(["cat-file", "blob", &spec]).output().ok()?;
+            if !out.status.success() { None } else { side_text(out.stdout) }
+        }
+        Side::Worktree => {
+            let target = repo.join(file);
+            let real_repo = repo.canonicalize().ok()?;
+            let real_dir = target.parent()?.canonicalize().ok()?;
+            // A symlinked file would be followed outside the repo; git shows the link text instead, so leave it uncolored.
+            let meta = fs::symlink_metadata(&target).ok()?;
+            if !real_dir.starts_with(&real_repo) || !meta.is_file() || meta.len() as usize > MAX_SIDE_BYTES {
+                return None;
+            }
+            side_text(fs::read(&target).ok()?)
+        }
+    }
+}
+
+/// Full old and new contents of one file in a diff, so syntax coloring sees each hunk in its real context.
+/// Only a path that the same diff lists is read, and only from that diff's two sides.
+pub fn diff_sides(path: &str, sha: &str, compare_to: Option<&str>, file: &str) -> Result<DiffSides, String> {
+    let repo = repo_path(path)?;
+    let bad = Path::new(file).components().any(|c| !matches!(c, std::path::Component::Normal(_)));
+    if file.is_empty() || bad {
+        return Err(format!("잘못된 파일 경로: {file}"));
+    }
+    let Some((range, base, target)) = diff_range(&repo, sha, compare_to)? else { return Err(format!("diff에 없는 파일입니다: {file}")) };
+    let mut args = vec!["diff", "-M", "--no-ext-diff", "--name-status"];
+    args.extend(range.iter().map(String::as_str));
+    let listed = git(&repo, &args)?;
+    let entry = listed.lines().find_map(|line| {
+        let cols: Vec<&str> = line.split('\t').collect();
+        match cols.as_slice() {
+            [st, old, new] if *new == file => Some((st.chars().next()?, *old)),
+            [st, p] if *p == file => Some((st.chars().next()?, *p)),
+            _ => None,
+        }
+    });
+    let Some((status, old_path)) = entry else { return Err(format!("diff에 없는 파일입니다: {file}")) };
+    Ok(DiffSides {
+        old: if status == 'A' { None } else { read_side(&repo, &base, old_path) },
+        new: if status == 'D' { None } else { read_side(&repo, &target, file) },
+    })
 }
 
 /// Opens the repo folder in Finder or a Terminal window. Only paths that are git repos are accepted.
@@ -865,6 +947,54 @@ mod tests {
         let detached = parse_status("# branch.oid abc123\n# branch.head (detached)\n");
         assert_eq!((detached.head.as_deref(), detached.branch), (Some("abc123"), None));
         assert_eq!(parse_status("# branch.oid a\n# branch.head m\n# branch.ab +? -?\n").ahead_behind, None, "ahead/behind not computed");
+    }
+
+    #[test]
+    fn reads_both_sides_of_a_file_in_a_diff() {
+        let repo = fixture();
+        let path = repo.to_str().unwrap();
+        let commits = log(path, 50, None).unwrap().commits;
+        let by = |s: &str| commits.iter().find(|c| c.subject == s).unwrap().sha.clone();
+
+        let rename = diff_sides(path, &by("rename"), None, "renamed 한글.txt").unwrap();
+        assert_eq!(rename.old.as_deref(), Some("one\ntwo\n"), "the old side is read at the old path");
+        assert_eq!(rename.new.as_deref(), Some("one\ntwo\n"));
+
+        let first = diff_sides(path, &by("first"), None, "a.txt").unwrap();
+        assert_eq!(first.old, None, "an added file has no old side");
+        assert_eq!(first.new.as_deref(), Some("one\n"));
+
+        let wt = diff_sides(path, WORKTREE, None, "b.txt").unwrap();
+        assert_eq!(wt.old.as_deref(), Some("feature\n"));
+        assert_eq!(wt.new.as_deref(), Some("feature\nchanged\n"));
+        let back = diff_sides(path, WORKTREE, Some(&by("main work")), "b.txt").unwrap();
+        assert_eq!(back.old.as_deref(), Some("feature\nchanged\n"), "working tree -> commit");
+        assert_eq!(back.new, None, "b.txt did not exist yet on main");
+
+        let compare = diff_sides(path, &by("first"), Some(&by("add spaced")), "my file.txt").unwrap();
+        assert_eq!(compare.new.as_deref(), Some("spaced\n"));
+
+        fs::write(repo.join("big.txt"), "x\n".repeat(MAX_SIDE_LINES + 1)).unwrap();
+        fs::write(repo.join("bin.dat"), [0u8, 1, 2]).unwrap();
+        sh(&repo, &["add", "big.txt", "bin.dat"]);
+        let big = diff_sides(path, WORKTREE, None, "big.txt").unwrap();
+        assert_eq!(big.new, None, "too many lines");
+        assert_eq!(diff_sides(path, WORKTREE, None, "bin.dat").unwrap().new, None, "binary");
+    }
+
+    #[test]
+    fn reads_only_files_the_diff_lists() {
+        let repo = fixture();
+        let path = repo.to_str().unwrap();
+        let top = log(path, 50, None).unwrap().commits[0].sha.clone();
+        fs::write(repo.parent().unwrap().join("outside.txt"), "secret\n").unwrap();
+        for bad in ["../outside.txt", "/etc/passwd", "./b.txt", "", "b.txt/../a.txt"] {
+            assert!(diff_sides(path, WORKTREE, None, bad).is_err(), "{bad}");
+        }
+        assert!(diff_sides(path, WORKTREE, None, "a.txt").is_err(), "a file this diff does not touch");
+        assert!(diff_sides(path, &top, None, "b.txt").is_err(), "a file another diff touches");
+        assert!(diff_sides(path, "--output=/tmp/x", None, "b.txt").is_err());
+        assert!(diff_sides(path, WORKTREE, Some(WORKTREE), "b.txt").is_err());
     }
 
     #[test]
