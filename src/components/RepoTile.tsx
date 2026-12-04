@@ -20,6 +20,7 @@ import { highlightRanges } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
 import type { LogState } from "../hooks/useBoard";
 import { Icon } from "./Icon";
+import { EASE_STD, FLIP_MS } from "../lib/flip";
 
 const BASE_ROW = ROW_PX;
 const DETAIL_H = 220;
@@ -147,7 +148,8 @@ function identityBadge({ kind, linkedTo }: RepoInfo): { label: string; tip: stri
 
 const selKey = (a: string, b: string | null, range?: boolean) => `${a}|${b ?? ""}${range ? "|range" : ""}`;
 
-function Skeleton({ cols }: { cols: string }) {
+// Memoized: a far tile shows it through every live update of its log.
+const Skeleton = memo(function Skeleton({ cols }: { cols: string }) {
   return (
     <div className="skeleton" aria-hidden="true">
       {Array.from({ length: VISIBLE_ROWS }, (_, i) => (
@@ -159,7 +161,72 @@ function Skeleton({ cols }: { cols: string }) {
       ))}
     </div>
   );
+});
+
+const NO_TERMS: string[] = [];
+const NO_FLASH = new Set<string>();
+
+interface RowContentProps {
+  c: Commit;
+  isWt: boolean;
+  showRemote: boolean;
+  detached: boolean;
+  fit: RowColumns;
+  color: string;
+  flashRefs: Set<string>;
+  terms: string[];
+  shaHit: boolean;
+  nowMs: number;
+  onMore: (sha: string, pills: Pill[], color: string, el: Element) => void;
+  onLess: (sha: string) => void;
 }
+
+const sameRefs = (a: Commit["refs"], b: Commit["refs"]) =>
+  a === b || (a.length === b.length && a.every((r, i) => r.name === b[i].name && r.kind === b[i].kind && r.isHead === b[i].isHead));
+const sameCommit = (a: Commit, b: Commit) =>
+  a === b || (a.sha === b.sha && a.subject === b.subject && a.author === b.author && a.time === b.time && sameRefs(a.refs, b.refs));
+
+// What a row shows, apart from where it sits in the list: a new log brings new commit objects and shifts every index,
+// and only the rows whose own content changed should be built again.
+const RowContent = memo(function RowContent({ c, isWt, showRemote, detached, fit, color, flashRefs, terms, shaHit, nowMs, onMore, onLess }: RowContentProps) {
+  const { shown, hidden } = splitPills(toPills(c.refs, showRemote, detached), fit.pills);
+  const pillStyle = (p: Pill) => (p.kind === "tag" ? undefined : { ["--c" as string]: color });
+  return (
+    <>
+      <span />
+      <span className="desc">
+        {shown.map((p) => (
+          <span key={p.key} title={p.key === HEAD_PILL ? "분리된 HEAD: 지금 체크아웃된 커밋" : p.remote && showRemote ? `${p.label} · ${josa(p.remote, "와/과")} 같은 커밋` : p.label}
+            className={`pill pill-${p.kind}${p.isHead ? " head" : ""}${p.label.length <= SHORT_PILL ? " short" : ""}${pillMoved(p, flashRefs) ? " pill-flash" : ""}`} style={pillStyle(p)}>
+            <span className="pill-label">{p.label}</span>
+            {p.remote && showRemote && <span className="pill-sync" aria-label={`${josa(p.remote, "와/과")} 같은 커밋`}>⇅</span>}
+          </span>
+        ))}
+        {hidden.length > 0 && (
+          <span className={`pill pill-more${hidden.some((p) => pillMoved(p, flashRefs)) ? " pill-flash" : ""}`}
+            aria-label={`외 ${hidden.length}개: ${hidden.map((p) => p.label).join(", ")}`}
+            onMouseEnter={(e) => onMore(c.sha, hidden, color, e.currentTarget)}
+            onMouseLeave={() => onLess(c.sha)}>
+            +{hidden.length}
+          </span>
+        )}
+        <span className={`subject trunc${isWt ? " wt" : ""}`}><Highlight text={c.subject} terms={terms} /></span>
+      </span>
+      {fit.date && <span className="dim small trunc">{isWt ? "" : formatCommitAgo(c.time, nowMs)}</span>}
+      {fit.author && <span className="trunc muted">{c.author}</span>}
+      {fit.sha && (
+        <span className="mono dim small">
+          {shaHit ? <mark className="hit">{shortSha(c.sha)}</mark> : shortSha(c.sha)}
+        </span>
+      )}
+    </>
+  );
+}, (a, b) => {
+  for (const k of Object.keys(a) as (keyof RowContentProps)[]) {
+    if (k === "c" ? !sameCommit(a.c, b.c) : k === "terms" ? a.terms.join("\0") !== b.terms.join("\0") : !Object.is(a[k], b[k])) return false;
+  }
+  return true;
+});
 
 function Highlight({ text, terms }: { text: string; terms: string[] }) {
   const ranges = terms.length ? highlightRanges(text, terms) : [];
@@ -224,6 +291,8 @@ function RepoTileImpl({
   const bodyRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
+  const rowsRef = useRef<HTMLDivElement>(null);
+  const slideRef = useRef<Animation | null>(null);
   const visibleRef = useRef(true);
   const offscreenRef = useRef(false);
   const prevDataRef = useRef<RepoLog | undefined>(undefined);
@@ -387,6 +456,24 @@ function RepoTileImpl({
     return rows ? rows.offsetTop + rows.offsetHeight + BODY_PAD : body.scrollHeight - slackRef.current;
   };
 
+  // Rows pushed down by commits landing on top slide there from where they were, as one layer with their graph.
+  // Capped to the overscan: rows further down are not built, and would show as a blank band while it plays.
+  const slideRows = (dy: number) => {
+    const rows = rowsRef.current;
+    const body = bodyRef.current;
+    const run = slideRef.current;
+    slideRef.current = null;
+    let from = 0;
+    if (rows && body && run && run.playState === "running") {
+      from = rows.getBoundingClientRect().top - body.getBoundingClientRect().top - body.clientTop - rows.offsetTop + body.scrollTop;
+    }
+    run?.cancel();
+    if (!rows || typeof rows.animate !== "function" || reducedMotion()) return;
+    const start = Math.max(-OVERSCAN * ROW, Math.min(OVERSCAN * ROW, from - dy));
+    if (Math.abs(start) < 1) return;
+    slideRef.current = rows.animate([{ transform: `translateY(${start}px)` }, { transform: "none" }], { duration: FLIP_MS, easing: EASE_STD });
+  };
+
   // Closing the detail ends the anchoring the slack was for; a pill for rows already on screen would only cover them.
   useLayoutEffect(() => {
     if (sel.a) return;
@@ -425,7 +512,7 @@ function RepoTileImpl({
       const want = (sel.a ? rowAnchoredScrollTop(prev, next, body.scrollTop, body.clientHeight, sel.a) : null) ?? anchoredScrollTop(prev, next, body.scrollTop);
       setSlack(anchorSlack(want, contentH(body), body.clientHeight, slackRef.current));
       body.scrollTop = want;
-    }
+    } else if (visibleRef.current) slideRows(anchoredScrollTop(prev, next, body.scrollTop) - body.scrollTop);
     // Only rows that landed above the viewport get the "↑ 새 커밋" pill; the rest are on screen (or below) and just flash.
     const top = body.scrollTop;
     const above = (sha: string) => {
@@ -882,10 +969,11 @@ function RepoTileImpl({
     if (sel.a && !sel.b && !sel.pinned) select({ a: next, b: null });
   };
 
-  const showMore = (sha: string, pills: Pill[], color: string, el: Element) => {
+  const showMore = useCallback((sha: string, pills: Pill[], color: string, el: Element) => {
     const r = el.getBoundingClientRect();
     setMorePop({ sha, pills, color, left: r.left, top: r.bottom + 4 });
-  };
+  }, []);
+  const hideMore = useCallback((sha: string) => setMorePop((m) => (m?.sha === sha ? null : m)), []);
 
   const lx = (lane: number) => PAD + lane * LANE_W;
   const fit = fitCols;
@@ -1000,11 +1088,10 @@ function RepoTileImpl({
     const flashRow = flashRows[c.sha];
     const delay = flashRow?.delay;
     const hit = !!search?.shas.has(c.sha);
-    const terms = hit ? search!.terms : [];
+    const terms = hit ? search!.terms : NO_TERMS;
     const shaHit = hit && terms.some((t) => c.sha.toLowerCase().startsWith(t));
     const color = laneColor(graph.rows[i].color);
-    const { shown, hidden } = splitPills(toPills(c.refs, showRemote, !isWt && !!data && !data.branch && c.sha === data.head), fit.pills);
-    const pillStyle = (p: Pill) => (p.kind === "tag" ? undefined : { ["--c" as string]: color });
+    const detached = !isWt && !!data && !data.branch && c.sha === data.head;
     return (
       <div
         key={c.sha}
@@ -1033,36 +1120,12 @@ function RepoTileImpl({
           } catch {
             keyboard = false;
           }
-          if (more && keyboard) showMore(c.sha, hidden, color, more);
+          if (more && keyboard) showMore(c.sha, splitPills(toPills(c.refs, showRemote, detached), fit.pills).hidden, color, more);
         }}
-        onBlur={() => setMorePop((m) => (m?.sha === c.sha ? null : m))}
+        onBlur={() => hideMore(c.sha)}
       >
-        <span />
-        <span className="desc">
-          {shown.map((p) => (
-            <span key={p.key} title={p.key === HEAD_PILL ? "분리된 HEAD: 지금 체크아웃된 커밋" : p.remote && showRemote ? `${p.label} · ${josa(p.remote, "와/과")} 같은 커밋` : p.label}
-              className={`pill pill-${p.kind}${p.isHead ? " head" : ""}${p.label.length <= SHORT_PILL ? " short" : ""}${pillMoved(p, flashRefs) ? " pill-flash" : ""}`} style={pillStyle(p)}>
-              <span className="pill-label">{p.label}</span>
-              {p.remote && showRemote && <span className="pill-sync" aria-label={`${josa(p.remote, "와/과")} 같은 커밋`}>⇅</span>}
-            </span>
-          ))}
-          {hidden.length > 0 && (
-            <span className={`pill pill-more${hidden.some((p) => pillMoved(p, flashRefs)) ? " pill-flash" : ""}`}
-              aria-label={`외 ${hidden.length}개: ${hidden.map((p) => p.label).join(", ")}`}
-              onMouseEnter={(e) => showMore(c.sha, hidden, color, e.currentTarget)}
-              onMouseLeave={() => setMorePop((m) => (m?.sha === c.sha ? null : m))}>
-              +{hidden.length}
-            </span>
-          )}
-          <span className={`subject trunc${isWt ? " wt" : ""}`}><Highlight text={c.subject} terms={terms} /></span>
-        </span>
-        {fit.date && <span className="dim small trunc">{isWt ? "" : formatCommitAgo(c.time, nowMs)}</span>}
-        {fit.author && <span className="trunc muted">{c.author}</span>}
-        {fit.sha && (
-          <span className="mono dim small">
-            {shaHit ? <mark className="hit">{shortSha(c.sha)}</mark> : shortSha(c.sha)}
-          </span>
-        )}
+        <RowContent c={c} isWt={isWt} showRemote={showRemote} detached={detached} fit={fit} color={color} flashRefs={c.refs.length ? flashRefs : NO_FLASH}
+          terms={terms} shaHit={shaHit} nowMs={fit.date ? nowMs : 0} onMore={showMore} onLess={hideMore} />
       </div>
     );
   };
@@ -1396,7 +1459,7 @@ function RepoTileImpl({
           <>
             {/* The listbox owns the rows by id: in the DOM they share a parent with the detail, whose file buttons a listbox may not contain. */}
             <div role="listbox" aria-label={`${repo.name} 커밋`} aria-owns={built.flatMap(([a, b]) => items.slice(a, b + 1).map((c) => rowId(c.sha))).join(" ")} />
-            <div className="rows" onKeyDown={onListKey}>
+            <div ref={rowsRef} className="rows" onKeyDown={onListKey}>
               {segments.flatMap(([s, e], k) => [...renderSegment(s, e), ...(k === 0 ? [renderDetailWrap()] : [])])}
             </div>
           </>
@@ -1493,5 +1556,4 @@ function RepoTileImpl({
     </article>
   );
 }
-
 export const RepoTile = memo(RepoTileImpl);

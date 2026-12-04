@@ -7,9 +7,15 @@ import type { FileChange, RepoLog } from "../lib/git";
 import type { LogState } from "../hooks/useBoard";
 import { commit, repoLog } from "../lib/fixtures";
 import { GRID_GAP, packSpan, TILE_CHROME } from "../lib/layout";
+import { EASE_STD, FLIP_MS } from "../lib/flip";
+import { formatCommitAgo } from "../lib/time";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("../lib/time", async (load) => {
+  const real = await load<typeof import("../lib/time")>();
+  return { ...real, formatCommitAgo: vi.fn(real.formatCommitAgo) };
+});
 
 const invokeMock = vi.mocked(invoke);
 
@@ -1431,5 +1437,73 @@ describe("RepoTile identity badge", () => {
 
   it("shows nothing for a plain repo", () => {
     expect(renderAs({ path: "/w/sample", name: "sample", kind: "repo", linkedTo: null }).querySelector(".repo-kind")).toBeNull();
+  });
+});
+
+describe("RepoTile rows pushed down by a live update", () => {
+  const withNew = repoLog([commit("ddddddd1", ["ccccccc1"], 400, [main], "추가된 커밋"), ...base.commits.map((c) => ({ ...c, refs: [] }))]);
+  let animate: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    animate = vi.fn(() => ({ playState: "running", cancel: vi.fn() }));
+    (HTMLElement.prototype as unknown as { animate: unknown }).animate = animate;
+  });
+  afterEach(() => {
+    delete (HTMLElement.prototype as unknown as { animate?: unknown }).animate;
+  });
+
+  it("slides the rows and their graph down as one layer from where they were", () => {
+    const { view, rerender } = setup();
+    rerender(state(withNew));
+    expect(animate).toHaveBeenCalledTimes(1);
+    const [frames, opts] = animate.mock.calls[0];
+    expect(animate.mock.contexts[0]).toBe(view.container.querySelector(".rows"));
+    expect(view.container.querySelector(".rows .graph")).toBeTruthy();
+    expect(frames).toEqual([{ transform: "translateY(-26px)" }, { transform: "none" }]);
+    expect(opts).toEqual({ duration: FLIP_MS, easing: EASE_STD });
+  });
+
+  it("continues from the offset on screen when more commits land mid-slide", () => {
+    const { view, rerender } = setup();
+    rerender(state(withNew));
+    // 10px of the 26px slide still to go.
+    (view.container.querySelector(".rows") as HTMLElement).getBoundingClientRect = () => ({ top: -10 }) as DOMRect;
+    const first = animate.mock.results[0].value as { cancel: ReturnType<typeof vi.fn> };
+    rerender(state(repoLog([commit("eeeeeee1", ["ddddddd1"], 500, [main], "또 추가된 커밋"), ...withNew.commits.map((c) => ({ ...c, refs: [] }))])));
+    expect(first.cancel).toHaveBeenCalled();
+    expect(animate.mock.calls[1][0][0]).toEqual({ transform: "translateY(-36px)" });
+  });
+
+  it("keeps a scrolled tile's content still and does not slide it", () => {
+    const { view, rerender } = setup();
+    const el = body(view.container);
+    el.scrollTop = 52;
+    rerender(state(withNew));
+    expect(el.scrollTop).toBe(78);
+    expect(animate).not.toHaveBeenCalled();
+  });
+
+  it("does not slide under reduced motion", () => {
+    vi.useFakeTimers({ now: Date.now() + 120_000 });
+    const original = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ matches: q.includes("reduce"), media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+    try {
+      const { rerender } = setup();
+      rerender(state(withNew));
+      expect(animate).not.toHaveBeenCalled();
+      expect(row("추가된 커밋").className).toContain("row-new");
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it("rebuilds only the rows whose content changed, not the ones pushed down", () => {
+    const { rerender } = setup();
+    rerender(state(withNew));
+    const ago = vi.mocked(formatCommitAgo);
+    ago.mockClear();
+    rerender(state(repoLog([commit("eeeeeee1", ["ddddddd1"], 500, [main], "또 추가된 커밋"), ...withNew.commits.map((c) => ({ ...c, refs: [] }))])));
+    // 500 is the new row (and the header's last-commit age); 400 lost its branch pill. The rows below are untouched.
+    expect(new Set(ago.mock.calls.map(([t]) => t))).toEqual(new Set([400, 500]));
   });
 });
