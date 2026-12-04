@@ -67,3 +67,15 @@ describe("observeIntersection", () => {
     expect(seen).not.toHaveBeenCalled();
   });
 });
+
+describe("observeIntersection across constructor swaps", () => {
+  it("disconnects observers made from an earlier constructor", () => {
+    const first = stub();
+    observeIntersection(el(), () => {});
+    const second = stub();
+    const stop = observeIntersection(el(), () => {});
+    expect(first[0].disconnect).toHaveBeenCalled();
+    expect(second).toHaveLength(1);
+    stop();
+  });
+});

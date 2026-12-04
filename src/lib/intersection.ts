@@ -8,7 +8,7 @@ interface Shared {
 }
 
 let pools = new Map<Element | null, Map<string, Shared>>();
-// Tests swap the global constructor per case; observers made from an earlier one are dropped.
+// Tests swap the global constructor per case; observers made from an earlier one are disconnected and dropped.
 let poolCtor: typeof IntersectionObserver | undefined;
 
 export interface SharedIntersectionOptions {
@@ -21,6 +21,7 @@ export interface SharedIntersectionOptions {
 export function observeIntersection(el: Element, listener: Listener, { root = null, rootMargin }: SharedIntersectionOptions = {}): () => void {
   if (typeof IntersectionObserver === "undefined") return () => {};
   if (poolCtor !== IntersectionObserver) {
+    for (const byMargin of pools.values()) for (const s of byMargin.values()) s.io.disconnect();
     pools = new Map();
     poolCtor = IntersectionObserver;
   }

@@ -40,3 +40,21 @@ describe("board scrolling", () => {
     expect(rule(".tile")).toMatch(/view-transition-name: match-element;/);
   });
 });
+
+describe("skeleton shimmer", () => {
+  const reducedAt = css.indexOf("@media (prefers-reduced-motion: reduce)", css.indexOf("Last so it wins"));
+  const reducedBlock = css.slice(reducedAt, css.indexOf("\n}", reducedAt));
+
+  it("animates only under .shimmer, by transform, and the bar itself stays still", () => {
+    const animated = css.match(/^\.shimmer \.sk-bar::after \{([^}]*)\}/m)?.[1] ?? "";
+    expect(animated).toContain("animation: shimmer");
+    expect(css).toMatch(/@keyframes shimmer \{ to \{ transform: translateX\(100%\); \} \}/);
+    expect(rule(".sk-bar")).not.toContain("animation");
+  });
+
+  it("is stopped under reduced motion by a selector as specific as the animated one, placed after it", () => {
+    expect(reducedAt).toBeGreaterThan(css.indexOf(".shimmer .sk-bar::after {"));
+    const stopRule = reducedBlock.match(/^\s*([^{]+)\{ animation: none; \}/m)?.[1] ?? "";
+    expect(stopRule.split(/,\s*/).map((x) => x.trim())).toContain(".shimmer .sk-bar::after");
+  });
+});

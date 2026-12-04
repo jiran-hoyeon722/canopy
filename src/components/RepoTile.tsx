@@ -1117,7 +1117,7 @@ function RepoTileImpl({
             </div>
           )}
           {!ready && !cur?.error && (
-            <div className="files-skeleton" aria-label="파일 목록 불러오는 중">
+            <div className="files-skeleton shimmer" aria-label="파일 목록 불러오는 중">
               {[70, 45, 60].map((w) => <span key={w} className="sk-bar" style={{ width: `${w}%` }} />)}
             </div>
           )}

@@ -775,6 +775,14 @@ describe("RepoTile P2 review fixes", () => {
     expect(screen.queryByLabelText("파일 목록 불러오는 중")).toBeNull();
   });
 
+  it("shimmers the file list placeholder while the files load", async () => {
+    invokeMock.mockImplementation(() => new Promise(() => {}));
+    render(<RepoTile {...props()} log={state(base)} />);
+    fireEvent.contextMenu(row("첫 커밋"), { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "작업 트리와 비교" }));
+    expect((await screen.findByLabelText("파일 목록 불러오는 중")).classList.contains("shimmer")).toBe(true);
+  });
+
   it("fades a row but never its dot, and never a search hit, a range row or a merge HEAD", () => {
     const p = props();
     const view = render(<RepoTile {...p} muteMerges muteNonAncestors log={state(withSide)} search={{ shas: new Set(["eeeeeee1"]), terms: [] }} />);
