@@ -7,12 +7,10 @@ import { cached, remember, tokenize, type Highlighted } from "../lib/highlight";
 import { hashText, langFor, placeTokens, planSide, unpackLine, type PackedTokens, type Token } from "../lib/tokens";
 import type { DiffRequest } from "./RepoTile";
 import { Icon } from "./Icon";
+import { useOverlayFocus, type Presence } from "../hooks/usePresence";
 
-const CLOSE_MS = 200;
 // The editor settings are usually read long before a diff opens; this only bounds a slow first read.
 const FONT_WAIT_MS = 300;
-
-const reducedMotion = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const FOCUSABLE = "button:not(:disabled), [href], input, select, textarea, [tabindex]:not([tabindex='-1'])";
 
@@ -102,31 +100,18 @@ const fontVars = (font: EditorFont | null): CSSProperties | undefined =>
     } as CSSProperties)
     : undefined;
 
-export function DiffDrawer({ req, onClose }: { req: DiffRequest; onClose: () => void }) {
+// `closing` and `exitProps` come from the parent's usePresence: onClose only asks to close, the exit plays out there.
+export function DiffDrawer({ req, onClose, closing = false, exitProps }: { req: DiffRequest; onClose: () => void; closing?: boolean; exitProps?: Presence<unknown>["exitProps"] }) {
   const [path, setPath] = useState(req.path);
-  const [closing, setClosing] = useState(false);
   const [full, setFull] = useStored<boolean>("rgb.diffFullscreen", false, (v) => v === true);
   const [wrap, setWrap] = useStored<boolean>("rgb.diffWrap", false, (v) => v === true);
   const drawerRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
-  const returnTo = useRef<HTMLElement | null>(null);
   useEffect(() => setPath(req.path), [req]);
 
-  // Focus moves into the drawer on open and goes back to what opened it on close.
-  useEffect(() => {
-    returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeRef.current?.focus();
-    return () => {
-      const back = returnTo.current;
-      if (back?.isConnected) back.focus({ preventScroll: true });
-    };
-  }, []);
-
+  useOverlayFocus(closing, drawerRef, () => closeRef.current?.focus());
   const close = () => {
-    if (closing) return;
-    if (reducedMotion()) return onClose();
-    setClosing(true);
-    setTimeout(onClose, CLOSE_MS);
+    if (!closing) onClose();
   };
 
   const idx = Math.max(0, req.files.findIndex((f) => f.path === path));
@@ -145,6 +130,7 @@ export function DiffDrawer({ req, onClose }: { req: DiffRequest; onClose: () => 
   const upto = useProgress(hl, lines.length);
 
   const onKey = (e: KeyboardEvent) => {
+    if (closing) return;
     const mod = e.metaKey || e.ctrlKey || e.altKey;
     const drawer = drawerRef.current;
     if (e.key === "Escape") close();
@@ -179,8 +165,9 @@ export function DiffDrawer({ req, onClose }: { req: DiffRequest; onClose: () => 
 
   return (
     <>
-      <button className={`scrim${closing ? " closing" : ""}`} aria-label="diff 닫기" tabIndex={-1} onClick={close} />
-      <aside ref={drawerRef} className={`drawer${full ? " full" : ""}${closing ? " closing" : ""}`} role="dialog" aria-modal="true" aria-label={`${req.repoName} diff`} tabIndex={-1}>
+      <button className={`scrim${closing ? " closing" : ""}`} aria-label="diff 닫기" tabIndex={-1} inert={closing} onClick={close} />
+      <aside ref={drawerRef} className={`drawer${full ? " full" : ""}${closing ? " closing" : ""}`} role="dialog" aria-modal="true" aria-label={`${req.repoName} diff`} tabIndex={-1}
+        inert={closing} aria-hidden={closing || undefined} {...exitProps}>
         <header className="drawer-head">
           <div className="grow min0">
             <div className="tile-sub">{req.repoName} · {req.range}</div>

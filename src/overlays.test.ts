@@ -14,3 +14,18 @@ describe("overlay sizing under the CSS-zoom fallback", () => {
     for (const u of units) expect(u).toMatch(/\/ var\(--zoom, 1\)/);
   });
 });
+
+describe("overlay enter/exit motion", () => {
+  it.each([".scrim", ".drawer", ".palette", ".help", ".toast", ".settings-page"])("%s enters from @starting-style and leaves with --ease-in on opacity/transform", (sel) => {
+    expect(css).toMatch(new RegExp(`@starting-style \\{ \\${sel} \\{`));
+    const leave = css.match(new RegExp(`^\\${sel}\\.closing \\{([^}]*)\\}`, "m"))?.[1] ?? "";
+    expect(leave).toContain("var(--ease-in)");
+    const props = [...leave.matchAll(/([a-z-]+):/g)].map((m) => m[1]).filter((p) => !p.startsWith("transition"));
+    for (const p of props) expect(["opacity", "transform", "pointer-events"]).toContain(p);
+  });
+
+  it("uses motion tokens rather than literal millisecond durations", () => {
+    const literal = css.replace(/^\s*--dur-[a-z]+: \d+ms;$/gm, "").match(/\d+ms\b/g) ?? [];
+    expect(literal).toEqual([]);
+  });
+});

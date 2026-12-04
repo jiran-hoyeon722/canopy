@@ -1,16 +1,28 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { rankCommands, type PaletteCommand } from "../lib/palette";
+import { useOverlayFocus, type Presence } from "../hooks/usePresence";
 
 interface Props {
   commands: PaletteCommand[];
   onClose: () => void;
+  closing?: boolean;
+  exitProps?: Presence<unknown>["exitProps"];
 }
 
-export function CommandPalette({ commands, onClose }: Props) {
+export function CommandPalette({ commands, onClose, closing = false, exitProps }: Props) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listId = useId();
   const listRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const reopened = useRef(false);
+  // The opener gets focus back from the board (closePalette); reopening mid-exit starts over empty.
+  useOverlayFocus(closing, rootRef, () => {
+    if (reopened.current) setQuery("");
+    reopened.current = true;
+    inputRef.current?.focus();
+  }, false);
   const results = useMemo(() => rankCommands(commands, query), [commands, query]);
   const cur = Math.min(active, results.length - 1);
 
@@ -48,10 +60,11 @@ export function CommandPalette({ commands, onClose }: Props) {
 
   return (
     <>
-      <button className="scrim" aria-label="명령 팔레트 닫기" tabIndex={-1} onClick={onClose} />
-      <div className="palette" role="dialog" aria-modal="true" aria-label="명령 팔레트">
+      <button className={`scrim${closing ? " closing" : ""}`} aria-label="명령 팔레트 닫기" tabIndex={-1} inert={closing} onClick={onClose} />
+      <div ref={rootRef} className={`palette${closing ? " closing" : ""}`} role="dialog" aria-modal="true" aria-label="명령 팔레트"
+        inert={closing} aria-hidden={closing || undefined} {...exitProps}>
         <input
-          className="palette-input" autoFocus placeholder="명령 또는 레포 이름 입력…" value={query}
+          ref={inputRef} className="palette-input" autoFocus placeholder="명령 또는 레포 이름 입력…" value={query}
           role="combobox" aria-expanded="true" aria-controls={listId} aria-autocomplete="list"
           aria-activedescendant={results.length ? optionId(cur) : undefined}
           onChange={(e) => setQuery(e.target.value)} onKeyDown={onKey}

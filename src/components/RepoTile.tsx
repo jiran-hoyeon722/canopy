@@ -10,6 +10,7 @@ import { childRow, clampRow, isTypingTarget, parentRow } from "../lib/nav";
 import { HEAD_PILL, pillMoved, splitPills, toPills, type Pill } from "../lib/pills";
 import { rangeDiff } from "../lib/range";
 import { createStagger } from "../lib/schedule";
+import { FAST_MS } from "../lib/flip";
 import { minuteClock, useClockWhile } from "../lib/clock";
 import { anchorSlack, anchoredScrollTop, centerScrollTop, clampMenu, glideFrom, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
@@ -32,7 +33,8 @@ const REF_FLASH_MS = 3_000;
 const SKELETON_DELAY_MS = 300;
 const SETTLE_MS = 2_000;
 const CHIP_FADE_MS = 150;
-const DETAIL_CLOSE_MS = 140;
+// .detail-wrap.closing runs --dur-fast.
+const DETAIL_CLOSE_MS = FAST_MS;
 const COPIED_MS = 800;
 const HEAD_NOTE_MS = 4_000;
 // WebKit has no scrollend event; a smooth scroll of one tile body is over well within this.
