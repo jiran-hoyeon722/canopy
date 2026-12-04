@@ -1,8 +1,21 @@
 import { useCallback, useEffect, useRef } from "react";
 import { GRID_GAP, packSpan, packTiles, restackTiles, type PackItem, type PackSlot } from "../lib/layout";
+import { flipArmed, measure, playFlip } from "../lib/flip";
 
 const isTile = (n: Node): n is HTMLElement => n instanceof HTMLElement && !!n.dataset.path;
 const px = (el: HTMLElement, name: string) => parseFloat(el.style.getPropertyValue(name)) || 0;
+
+const previews = new WeakMap<HTMLElement, string[]>();
+const repackers = new WeakMap<HTMLElement, () => void>();
+
+// Packs the grid as if its tiles were in this order (a drag in progress) without React or the saved order hearing of
+// it; null goes back to the DOM order. `repack: false` leaves the tiles where they are, for a commit that is about to
+// put the DOM in the same order.
+export function previewOrder(grid: HTMLElement, order: string[] | null, repack = true) {
+  if (order) previews.set(grid, order);
+  else previews.delete(grid);
+  if (repack) repackers.get(grid)?.();
+}
 
 // Places the tiles of a `.grid.packed` on its PACK_UNIT rows through --pack-col / --pack-row / --row-span, written straight
 // to the elements so React never re-renders for it.
@@ -19,7 +32,14 @@ export function usePackedGrid() {
     if (!grid || typeof ResizeObserver === "undefined") return;
     let slots = new Map<HTMLElement, PackItem & PackSlot>();
     let shape = "";
-    const tiles = () => [...grid.children].filter(isTile);
+    const tiles = () => {
+      const list = [...grid.children].filter(isTile);
+      const order = previews.get(grid);
+      if (!order) return list;
+      const at = new Map(order.map((p, i) => [p, i]));
+      const rank = (el: HTMLElement) => at.get(el.dataset.path!) ?? order.length;
+      return list.map((el, i) => ({ el, i })).sort((a, b) => rank(a.el) - rank(b.el) || a.i - b.i).map((x) => x.el);
+    };
     const gap = () => {
       const g = parseFloat(getComputedStyle(grid).columnGap);
       return Number.isFinite(g) ? g : GRID_GAP;
@@ -34,11 +54,13 @@ export function usePackedGrid() {
       const g = gap();
       const spans = list.map((el) => packSpan(el.offsetHeight, g));
       const at = list.map((el) => slots.get(el)!);
+      const first = flipArmed() ? measure(list) : null;
       restackTiles(at, spans).forEach((top, i) => {
         write(list[i], "--pack-col", at[i].x + 1);
         write(list[i], "--pack-row", top + 1);
         write(list[i], "--row-span", spans[i]);
       });
+      if (first) playFlip(list, first);
       // Our own writes are not a reason to pack again.
       mo.takeRecords();
     };
@@ -77,9 +99,12 @@ export function usePackedGrid() {
     mo.observe(grid, { childList: true, attributes: true, attributeFilter: ["class", "data-tracks"] });
     tiles().forEach(watch);
     pack();
+    repackers.set(grid, pack);
     stop.current = () => {
       mo.disconnect();
       ro.disconnect();
+      repackers.delete(grid);
+      previews.delete(grid);
     };
   }, []);
 }

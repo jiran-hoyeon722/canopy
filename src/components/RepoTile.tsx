@@ -117,8 +117,6 @@ interface Props {
   minColSpan?: number;
   customW?: boolean;
   customH?: boolean;
-  // Where a dragged tile would land relative to this one, or "source" on the tile being dragged.
-  drop?: DropMark | null;
   onDragStart?: (path: string, e: ReactPointerEvent) => void;
   onMove?: (path: string, dir: 1 | -1) => void;
   onResize?: (path: string, size: TileSize) => void;
@@ -127,7 +125,6 @@ interface Props {
   onTerminal?: (path: string) => void;
 }
 
-export type DropMark = "source" | "left" | "right" | "top" | "bottom";
 
 interface Selection {
   a: string | null;
@@ -174,7 +171,7 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
 function RepoTileImpl({
   repo, label, onLabel, log, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, hidden: searchHidden = false, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
-  size = "normal", colSpan = SUB_COLS, bodyH: givenBodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, minColSpan = MIN_SPAN, customW, customH, drop, onDragStart, onMove, onResize,
+  size = "normal", colSpan = SUB_COLS, bodyH: givenBodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, minColSpan = MIN_SPAN, customW, customH, onDragStart, onMove, onResize,
   onResizeStart, onResizeFree, onTerminal,
 }: Props) {
   const [sel, setSel] = useState<Selection>({ a: null, b: null });
@@ -1193,7 +1190,7 @@ function RepoTileImpl({
           containIntrinsicSize: `auto ${bodyH + chromeH - 2}px`,
         }),
       }}
-      className={`tile size-${size}${customH ? " sized" : ""}${drop ? ` drop-${drop}` : ""}${ROW < baseRow ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${seen ? " seen" : ""}`}
+      className={`tile size-${size}${customH ? " sized" : ""}${ROW < baseRow ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${seen ? " seen" : ""}`}
       onPointerDown={acknowledge} onKeyDownCapture={acknowledge} onKeyDown={onTileKey}>
       <header className="tile-head">
         <div ref={lineRef} className={`tile-line${headWrap ? " wrap" : ""}`}>

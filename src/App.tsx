@@ -2,7 +2,7 @@ import { lazy, Suspense, type CSSProperties, useCallback, useDeferredValue, useE
 import { flushSync } from "react-dom";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useBoard, useStored } from "./hooks/useBoard";
-import { HEAD_EVENT, RepoTile, REVEAL_EVENT, type DiffRequest, type DropMark, type TileSearch } from "./components/RepoTile";
+import { HEAD_EVENT, RepoTile, REVEAL_EVENT, type DiffRequest, type TileSearch } from "./components/RepoTile";
 import { DiffDrawer } from "./components/DiffDrawer";
 import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
@@ -24,6 +24,7 @@ import { freshView, normalizeFilter, type Filter } from "./lib/filter";
 import { gitIdentity, openIn, type Identity, type RepoLog } from "./lib/git";
 import type { PaletteCommand } from "./lib/palette";
 import { withViewTransition } from "./lib/transition";
+import { armFlip } from "./lib/flip";
 import { normalizeDensity, normalizeZoom, stepZoom, zoomLabel, type Density } from "./lib/zoom";
 import { FONT_MAX, FONT_MIN, fontScale, rowHeight } from "./lib/font";
 import { useFontSize } from "./hooks/useFontSize";
@@ -320,13 +321,17 @@ export default function App() {
     if (terms.shown) leaveTerminal();
     setTerms(togglePanel);
   };
+  // Reorders and resizes slide the tiles to their new slots (usePackedGrid) rather than going through a View Transition,
+  // which freezes the board into a snapshot for its length.
   const saveOrder = useCallback((next: string[], after?: () => void) => {
     if (sameOrder(next, paths.current.ordered)) return;
-    transition(() => {
+    armFlip();
+    flushSync(() => {
       setCustomOrder((prev) => mergeOrder(prev, next));
       setSortMode("custom");
-    }, after);
-  }, [transition]);
+    });
+    after?.();
+  }, []);
   const dropTile = useCallback((path: string, target: string, side: DropSide) => saveOrder(moveTo(paths.current.ordered, path, target, side)), [saveOrder]);
   const moveTile = useCallback((path: string, dir: 1 | -1) => {
     saveOrder(moveBy(paths.current.ordered, paths.current.visible, path, dir), () => {
@@ -337,17 +342,20 @@ export default function App() {
     });
   }, [saveOrder, announce]);
   // A preset replaces any size dragged by hand.
-  const resizeTile = useCallback((path: string, size: TileSize) =>
-    transition(() => {
-      setSizes((prev) => {
-        const next = { ...prev };
-        if (size === "normal") delete next[path];
-        else next[path] = size;
-        return next;
-      });
-      setCustom((prev) => withCustom(prev, path, { w: null, h: null }));
-    }), [transition]);
-  const resizeFree = useCallback((path: string, patch: CustomPatch) => setCustom((prev) => withCustom(prev, path, patch)), [setCustom]);
+  const resizeTile = useCallback((path: string, size: TileSize) => {
+    armFlip();
+    setSizes((prev) => {
+      const next = { ...prev };
+      if (size === "normal") delete next[path];
+      else next[path] = size;
+      return next;
+    });
+    setCustom((prev) => withCustom(prev, path, { w: null, h: null }));
+  }, [setSizes, setCustom]);
+  const resizeFree = useCallback((path: string, patch: CustomPatch) => {
+    armFlip();
+    setCustom((prev) => withCustom(prev, path, patch));
+  }, [setCustom]);
   const startResize = useTileResize(resizeFree);
   // The narrowest a tile may get, in tracks of the grid as it is now wide; keyboard, palette and saved widths all honour it.
   const [minW, setMinW] = useState(MIN_SPAN);
@@ -372,22 +380,16 @@ export default function App() {
     gridRo.current.observe(el);
   }, [measureGrid, packGrid]);
   useLayoutEffect(measureGrid, [cols, measureGrid]);
-  const resetSizes = (size?: TileSize) => transition(() => {
+  const resetSizes = (size?: TileSize) => {
+    armFlip();
     setSizes(size ? Object.fromEntries(board.repos.map((r) => [r.path, size])) : {});
     setCustom({});
-  });
+  };
   const pickSort = (mode: SortMode) => {
     if (mode === "custom" && !customOrder.length) setCustomOrder(orderedPaths);
     setSortMode(mode);
   };
-  const { drag, start: startDrag } = useTileDrag(dropTile);
-  const dropMark = (path: string): DropMark | null => {
-    if (!drag) return null;
-    if (drag.path === path) return "source";
-    if (drag.over !== path) return null;
-    if (drag.fullRow) return drag.side === "before" ? "top" : "bottom";
-    return drag.side === "before" ? "left" : "right";
-  };
+  const { start: startDrag } = useTileDrag(dropTile);
 
   const deferredQuery = useDeferredValue(query);
   const parsed = useMemo(() => parseQuery(deferredQuery), [deferredQuery]);
@@ -1051,7 +1053,6 @@ export default function App() {
                   minColSpan={minW}
                   customW={span.customW}
                   customH={span.customH}
-                  drop={dropMark(r.path)}
                   onDragStart={startDrag}
                   onMove={moveTile}
                   onResize={resizeTile}
