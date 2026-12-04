@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 // Every button a first-time user can reach must say what it does: an accessible name, plus a tooltip (data-tip)
 // unless the button already shows a text label.
+// @ts-expect-error type error without @types/node package
+import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
@@ -126,5 +128,63 @@ describe("buttons", () => {
     for (const name of ["git fetch", "별칭·이모지 편집", "새로고침", "이 경로만 보기: src/app.ts", "줄바꿈", "전체 화면", "글자 크게", "화면 확대", "GitHub에서 보기", "보드로 돌아가기", "검색어 지우기", "명령 팔레트 (⌘K)", "커밋 해시 복사"]) {
       expect(seen, name).toContain(name);
     }
+  });
+});
+
+describe("button and chip feedback", () => {
+  const css: string = readFileSync("src/styles.css", "utf8");
+  const reducedAt = css.indexOf("@media (prefers-reduced-motion: reduce)");
+  // Innermost `selector { body }` pairs with their source offset; @media blocks contribute their inner rules.
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
+    sel: m[1].replace(/\/\*[\s\S]*?\*\//g, "").trim(), body: m[2], at: m.index!,
+  }));
+  const rule = (sel: string) => rules.find((r) => r.sel === sel);
+  const reduced = (r: { at: number }) => [...css.matchAll(/@media \(prefers-reduced-motion: reduce\) \{/g)]
+    .some((m) => r.at > m.index! && r.at < css.indexOf("\n}", m.index!));
+  const press = rules.filter((r) => /scale: 0\.97/.test(r.body) && !reduced(r));
+
+  it.each([".icon-btn", ".chip", ".btn", ".seg", ".set-nav-item", ".chip-jump > .branch-chip", ".commit-row", ".palette-item", ".size-btn", ".link-btn", ".term-tab"])(
+    "%s eases colour in --dur-instant and never transitions all or a layout property",
+    (sel) => {
+      const transition = rule(sel)?.body.match(/transition: ([^;]*);/)?.[1] ?? "";
+      expect(transition).toContain("background-color var(--dur-instant) var(--ease-std)");
+      for (const part of transition.split(/,\s*/)) {
+        expect(["transform", "scale", "opacity", "background-color", "color", "border-color"]).toContain(part.split(" ")[0]);
+      }
+    },
+  );
+
+  it("snaps controls down with scale on :active, skipping disabled ones, drag handles and non-button .seg", () => {
+    expect(reducedAt).toBeGreaterThan(-1);
+    expect(press).toHaveLength(1);
+    const sel = press[0].sel;
+    expect(press[0].body).toContain("transition-duration: 0s");
+    for (const s of [".icon-btn", ".chip", ".btn", "button.seg", ".set-nav-item", ".size-btn", ".link-btn", ".chip-jump:active > .branch-chip", ".term-tab"]) expect(sel).toContain(s);
+    expect(sel).toContain(":active:not(:disabled)");
+    expect(sel).toContain(".icon-btn:not(.drag-handle)");
+    expect(sel).not.toMatch(/(^|[\s,(])\.seg\b/);
+    expect(rule("button.seg:hover:not(:disabled):not(.on)")?.body).toMatch(/background:/);
+  });
+
+  it("presses rows and palette items with colour only, and the row press shows over every row state", () => {
+    const row = rules.find((r) => r.sel.split(/,\s*/).includes(".commit-row:active"))!;
+    expect(row.body).toMatch(/background-image:/);
+    expect(row.sel).toContain(".commit-row.match.on:active");
+    for (const state of [".commit-row.on", ".commit-row.cmp", ".commit-row.fresh", ".commit-row.match", ".commit-row.rng"]) {
+      expect(rule(state)!.at).toBeLessThan(row.at);
+    }
+    expect(rule(".palette-item:active")?.body).toMatch(/background:/);
+    for (const r of [row, rule(".palette-item:active")!]) expect(r.body).not.toMatch(/scale|transform/);
+  });
+
+  it("drops the press scale under reduced motion", () => {
+    const off = rules.find((r) => r.sel === press[0].sel && reduced(r));
+    expect(off?.body).toMatch(/scale: none/);
+  });
+
+  it("fades the tooltip out on opacity with --dur-instant and --ease-in", () => {
+    const body = rule(".tooltip.leaving")?.body ?? "";
+    expect(body).toMatch(/opacity: 0/);
+    expect(body).toContain("transition: opacity var(--dur-instant) var(--ease-in)");
   });
 });

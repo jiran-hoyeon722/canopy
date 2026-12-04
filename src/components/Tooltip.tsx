@@ -1,8 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { clippedOut, placeTip, unzoom, withDescribedBy, type Box, type TipPlacement } from "../lib/tooltip";
+import { INSTANT_MS, reducedMotion } from "../lib/flip";
+import { clippedOut, placeTip, TIP_SCROLL_QUIET_MS, TIP_WARM_MS, unzoom, withDescribedBy, type Box, type TipPlacement } from "../lib/tooltip";
 
-export const TIP_DELAY_MS = 500;
+export const TIP_DELAY_MS = 400;
 
 const tipTarget = (t: EventTarget | null) => (t instanceof Element ? t.closest<HTMLElement>("[data-tip]") : null);
 
@@ -36,10 +37,14 @@ export function TooltipLayer() {
   const [shown, setShown] = useState<{ el: HTMLElement; text: string } | null>(null);
   const [place, setPlace] = useState<TipPlacement | null>(null);
   const [tick, setTick] = useState(0);
+  const [leaving, setLeaving] = useState(false);
   const tipRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let leaveTimer: ReturnType<typeof setTimeout> | undefined;
+    let warmUntil = 0;
+    let scrolledAt = -Infinity;
     let current: HTMLElement | null = null;
     let hovered: HTMLElement | null = null;
     // Focus that follows a click shows nothing; only keyboard focus does, like :focus-visible.
@@ -50,18 +55,34 @@ export function TooltipLayer() {
       if (current) show(current);
     });
     let checkTimer: ReturnType<typeof setTimeout> | undefined;
+    let quietTimer: ReturnType<typeof setTimeout> | undefined;
 
-    const hide = () => {
+    // Fades out over --dur-instant unless `now`; the tip is already gone for assistive tech and the next show cancels the fade.
+    const hide = (now = false) => {
       clearTimeout(timer);
       watch.disconnect();
+      const wasOpen = current !== null;
       if (current) describe(current, id, false);
       current = null;
-      setShown(null);
+      clearTimeout(leaveTimer);
+      if (!wasOpen || now || reducedMotion()) {
+        setLeaving(false);
+        setShown(null);
+        return;
+      }
+      setLeaving(true);
+      leaveTimer = setTimeout(() => {
+        setLeaving(false);
+        setShown(null);
+      }, INSTANT_MS);
     };
+    const scrolling = () => Date.now() - scrolledAt < TIP_SCROLL_QUIET_MS;
     const show = (el: HTMLElement) => {
       clearTimeout(timer);
       const text = el.dataset.tip?.trim();
       if (!text || !el.isConnected) return hide();
+      clearTimeout(leaveTimer);
+      setLeaving(false);
       if (current !== el) {
         if (current) describe(current, id, false);
         watch.disconnect();
@@ -79,18 +100,25 @@ export function TooltipLayer() {
       if (el === hovered) return;
       hovered = el;
       clearTimeout(timer);
-      if (current && !current.isConnected) hide();
-      if (!el) return hide();
+      if (current && !current.isConnected) hide(true);
+      if (!el) return leave();
       if (el === current || e.buttons) return;
-      timer = setTimeout(() => show(el), current ? 0 : TIP_DELAY_MS);
+      const warm = !scrolling() && (current !== null || Date.now() < warmUntil);
+      timer = setTimeout(() => show(el), warm ? 0 : TIP_DELAY_MS);
+    };
+    // The pointer left every tip: close, and let the next one within TIP_WARM_MS open without the delay.
+    const leave = () => {
+      if (current) warmUntil = Date.now() + TIP_WARM_MS;
+      hide();
     };
     const onOut = (e: PointerEvent) => {
       if (e.relatedTarget) return;
       hovered = null;
-      hide();
+      leave();
     };
     const onDown = () => {
       pointerFocus = true;
+      warmUntil = 0;
       hide();
     };
     const onFocusIn = (e: FocusEvent) => {
@@ -116,9 +144,28 @@ export function TooltipLayer() {
         else if (current) setTick((t) => t + 1);
       }, 0);
     };
-    const onScroll = () => {
+    // Once the board stops scrolling, a pointer resting on a control gets its tip without having to move.
+    const rearm = () => {
+      if (hovered || current) return;
+      const el = tipTarget([...document.querySelectorAll(":hover")].pop() ?? null);
+      if (!el) return;
+      hovered = el;
+      timer = setTimeout(() => show(el), TIP_DELAY_MS);
+    };
+    const onScroll = (e: Event) => {
+      // Only the board and tile bodies scroll rows under a still pointer; a terminal or a programmatic scroll elsewhere leaves pending tips alone.
+      const board = e.type === "scroll" && e.target instanceof Element && e.target.matches(".main, .tile-body");
+      if (board) {
+        scrolledAt = Date.now();
+        warmUntil = 0;
+        clearTimeout(timer);
+        hovered = null;
+        clearTimeout(quietTimer);
+        quietTimer = setTimeout(rearm, TIP_SCROLL_QUIET_MS);
+      }
       if (current && current === document.activeElement) setTick((t) => t + 1);
-      else if (current) hide();
+      // On the board this also drops a tip already fading because the rows moved out from under the pointer.
+      else if (current || board) hide(true);
     };
 
     const opts = { capture: true } as const;
@@ -128,12 +175,15 @@ export function TooltipLayer() {
     document.addEventListener("focusin", onFocusIn, opts);
     document.addEventListener("focusout", onFocusOut, opts);
     window.addEventListener("keydown", onKey, opts);
-    document.addEventListener("input", hide, opts);
+    const onInput = () => hide();
+    document.addEventListener("input", onInput, opts);
     window.addEventListener("scroll", onScroll, opts);
     window.addEventListener("resize", onScroll);
     return () => {
       clearTimeout(timer);
       clearTimeout(checkTimer);
+      clearTimeout(leaveTimer);
+      clearTimeout(quietTimer);
       watch.disconnect();
       if (current) describe(current, id, false);
       document.removeEventListener("pointerover", onOver, opts);
@@ -142,7 +192,7 @@ export function TooltipLayer() {
       document.removeEventListener("focusin", onFocusIn, opts);
       document.removeEventListener("focusout", onFocusOut, opts);
       window.removeEventListener("keydown", onKey, opts);
-      document.removeEventListener("input", hide, opts);
+      document.removeEventListener("input", onInput, opts);
       window.removeEventListener("scroll", onScroll, opts);
       window.removeEventListener("resize", onScroll);
     };
@@ -198,7 +248,8 @@ export function TooltipLayer() {
 
   // Always mounted, so an aria-describedby pointing here never names a missing element.
   return createPortal(
-    <div ref={tipRef} id={id} role="tooltip" className="tooltip" data-side={place?.side} hidden={!shown}
+    <div ref={tipRef} id={id} role="tooltip" className={`tooltip${leaving ? " leaving" : ""}`} data-side={place?.side} hidden={!shown}
+      aria-hidden={leaving || undefined}
       style={place ? { left: place.left, top: place.top } : { left: 0, top: 0, visibility: "hidden" }}>
       {shown?.text}
     </div>,

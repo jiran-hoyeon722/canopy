@@ -12,6 +12,10 @@ export interface TipPlacement {
 }
 
 export const TIP_GAP = 6;
+// After a tip closes, the next one within this window opens at once (moving along a toolbar across the gaps between buttons).
+export const TIP_WARM_MS = 300;
+// Hover tips wait this long after the last scroll, so rows sliding under a still pointer do not flash tips.
+export const TIP_SCROLL_QUIET_MS = 150;
 export const TIP_MARGIN = 8;
 
 // Below the anchor by default; above when it would run off the bottom and fits (or fits better) above. Always kept inside the viewport.
