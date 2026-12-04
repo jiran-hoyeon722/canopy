@@ -21,6 +21,7 @@ import { highlightRanges } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
 import type { LogState } from "../hooks/useBoard";
 import { Icon } from "./Icon";
+import { EASE_STD, FLIP_MS, SETTLE_MS as FLIP_SETTLE_MS } from "../lib/flip";
 
 const BASE_ROW = ROW_PX;
 const DETAIL_H = 220;
@@ -163,6 +164,82 @@ function Skeleton({ cols }: { cols: string }) {
   );
 }
 
+const NO_TERMS: string[] = [];
+const NO_FLASH = new Set<string>();
+
+interface RowContentProps {
+  c: Commit;
+  isWt: boolean;
+  showRemote: boolean;
+  detached: boolean;
+  fit: RowColumns;
+  color: string;
+  flashRefs: Set<string>;
+  terms: string[];
+  shaHit: boolean;
+  nowMs: number;
+  onMore: (sha: string, pills: Pill[], color: string, el: Element) => void;
+  onLess: (sha: string) => void;
+}
+
+const sameRefs = (a: Commit["refs"], b: Commit["refs"]) =>
+  a === b || (a.length === b.length && a.every((r, i) => r.name === b[i].name && r.kind === b[i].kind && r.isHead === b[i].isHead));
+const sameCommit = (a: Commit, b: Commit) =>
+  a === b || (a.sha === b.sha && a.subject === b.subject && a.author === b.author && a.time === b.time && sameRefs(a.refs, b.refs));
+
+// What a row shows, apart from where it sits in the list: a new log brings new commit objects and shifts every index,
+// and only the rows whose own content changed should be built again.
+const RowContent = memo(function RowContent({ c, isWt, showRemote, detached, fit, color, flashRefs, terms, shaHit, nowMs, onMore, onLess }: RowContentProps) {
+  const { shown, hidden } = splitPills(toPills(c.refs, showRemote, detached), fit.pills);
+  const pillStyle = (p: Pill) => (p.kind === "tag" ? undefined : { ["--c" as string]: color });
+  return (
+    <>
+      <span />
+      <span className="desc">
+        {shown.map((p) => (
+          <span key={p.key} title={p.key === HEAD_PILL ? "분리된 HEAD: 지금 체크아웃된 커밋" : p.remote && showRemote ? `${p.label} · ${josa(p.remote, "와/과")} 같은 커밋` : p.label}
+            className={`pill pill-${p.kind}${p.isHead ? " head" : ""}${p.label.length <= SHORT_PILL ? " short" : ""}${pillMoved(p, flashRefs) ? " pill-flash" : ""}`} style={pillStyle(p)}>
+            <span className="pill-label">{p.label}</span>
+            {p.remote && showRemote && <span className="pill-sync" aria-label={`${josa(p.remote, "와/과")} 같은 커밋`}>⇅</span>}
+          </span>
+        ))}
+        {hidden.length > 0 && (
+          <span className={`pill pill-more${hidden.some((p) => pillMoved(p, flashRefs)) ? " pill-flash" : ""}`}
+            aria-label={`외 ${hidden.length}개: ${hidden.map((p) => p.label).join(", ")}`}
+            onMouseEnter={(e) => onMore(c.sha, hidden, color, e.currentTarget)}
+            onMouseLeave={() => onLess(c.sha)}>
+            +{hidden.length}
+          </span>
+        )}
+        <span className={`subject trunc${isWt ? " wt" : ""}`}><Highlight text={c.subject} terms={terms} /></span>
+      </span>
+      {fit.date && <span className="dim small trunc">{isWt ? "" : formatCommitAgo(c.time, nowMs)}</span>}
+      {fit.author && <span className="trunc muted">{c.author}</span>}
+      {fit.sha && (
+        <span className="mono dim small">
+          {shaHit ? <mark className="hit">{shortSha(c.sha)}</mark> : shortSha(c.sha)}
+        </span>
+      )}
+    </>
+  );
+}, (a, b) => {
+  for (const k of Object.keys(a) as (keyof RowContentProps)[]) {
+    if (k === "c" ? !sameCommit(a.c, b.c) : k === "terms" ? a.terms.join("\0") !== b.terms.join("\0") : !Object.is(a[k], b[k])) return false;
+  }
+  return true;
+});
+
+// How far the first commit kept from the old list moved; the working-tree row on top is not a commit and does not
+// move when one lands under it, but its coming and going moves every commit.
+function slideDistance(prev: RowLayout, next: RowLayout): number {
+  for (let k = 0; k < prev.shas.length; k++) {
+    if (prev.shas[k] === WORKTREE) continue;
+    const j = next.shas.indexOf(prev.shas[k]);
+    if (j >= 0) return rowTop(next, j) - rowTop(prev, k);
+  }
+  return 0;
+}
+
 function Highlight({ text, terms }: { text: string; terms: string[] }) {
   const ranges = terms.length ? highlightRanges(text, terms) : [];
   if (!ranges.length) return <>{text}</>;
@@ -226,6 +303,9 @@ function RepoTileImpl({
   const bodyRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
+  const rowsRef = useRef<HTMLDivElement>(null);
+  const graphCache = useRef(new Map<number, { deps: unknown[]; svg: ReactNode }>());
+  const slideRef = useRef<Animation[]>([]);
   const visibleRef = useRef(true);
   const offscreenRef = useRef(false);
   const prevDataRef = useRef<RepoLog | undefined>(undefined);
@@ -389,6 +469,40 @@ function RepoTileImpl({
     return rows ? rows.offsetTop + rows.offsetHeight + BODY_PAD : body.scrollHeight - slackRef.current;
   };
 
+  // Rows pushed down by commits landing on top slide there from where they were, as one layer with their graph.
+  // Capped to the overscan: rows further down are not built, and would show as a blank band while it plays.
+  // A working-tree row that stays on top is held in place against the layer, its dot and connector with it.
+  // One that goes away leaves its slot open a moment first: a commit clears it and fills it again in two separate
+  // updates, and closing the slot in between would bounce every row up and back down.
+  const slideRows = (dy: number, holdWt: boolean, waitForFill: boolean) => {
+    const rows = rowsRef.current;
+    const body = bodyRef.current;
+    const runs = slideRef.current;
+    slideRef.current = [];
+    let from = 0;
+    let held = 0;
+    if (rows && body && runs.some((a) => a.playState === "running")) {
+      const rowsTop = rows.getBoundingClientRect().top;
+      from = rowsTop - body.getBoundingClientRect().top - body.clientTop - rows.offsetTop + body.scrollTop;
+      const wt = rowRefs.current.get(WORKTREE);
+      if (wt) held = wt.getBoundingClientRect().top - rowsTop - wt.offsetTop;
+    }
+    for (const a of runs) a.cancel();
+    if (!rows || typeof rows.animate !== "function" || reducedMotion()) return;
+    const start = Math.max(-OVERSCAN * ROW, Math.min(OVERSCAN * ROW, from - dy));
+    if (Math.abs(start) < 1) return;
+    const timing: KeyframeAnimationOptions = waitForFill && start > 0
+      ? { duration: FLIP_MS, easing: EASE_STD, delay: FLIP_SETTLE_MS, fill: "backwards" }
+      : { duration: FLIP_MS, easing: EASE_STD };
+    const slide = (el: Element, y: number) => slideRef.current.push(el.animate([{ transform: `translateY(${y}px)` }, { transform: "none" }], timing));
+    slide(rows, start);
+    if (!holdWt) return;
+    // Same timing, so layer + held cancel to wherever the row already was on screen, every frame.
+    const back = from + held - start;
+    if (Math.abs(back) < 1) return;
+    for (const el of rows.querySelectorAll("[data-wt]")) slide(el, back);
+  };
+
   // Closing the detail ends the anchoring the slack was for; a pill for rows already on screen would only cover them.
   useLayoutEffect(() => {
     if (sel.a) return;
@@ -421,12 +535,17 @@ function RepoTileImpl({
       return;
     }
 
+    // Less than a row down still reads as the top: the new row slides in there instead of hiding behind a pill.
     const atTop = body.scrollTop < ROW;
     const calm = atTop && !sel.a && !menu;
     if (!calm) {
       const want = (sel.a ? rowAnchoredScrollTop(prev, next, body.scrollTop, body.clientHeight, sel.a) : null) ?? anchoredScrollTop(prev, next, body.scrollTop);
       setSlack(anchorSlack(want, contentH(body), body.clientHeight, slackRef.current));
       body.scrollTop = want;
+    } else if (visibleRef.current) {
+      const wtWas = prev.shas[0] === WORKTREE;
+      const wtIs = next.shas[0] === WORKTREE;
+      slideRows(slideDistance(prev, next), wtWas && wtIs, wtWas && !wtIs);
     }
     // Only rows that landed above the viewport get the "↑ 새 커밋" pill; the rest are on screen (or below) and just flash.
     const top = body.scrollTop;
@@ -824,6 +943,9 @@ function RepoTileImpl({
     setMenu({ sha, x: e.clientX, y: e.clientY });
   };
 
+  const dotActions = useRef({ pick, openMenu });
+  dotActions.current = { pick, openMenu };
+
   const closeMenu = (refocus = true) => {
     const sha = menu?.sha;
     setMenu(null);
@@ -884,10 +1006,11 @@ function RepoTileImpl({
     if (sel.a && !sel.b && !sel.pinned) select({ a: next, b: null });
   };
 
-  const showMore = (sha: string, pills: Pill[], color: string, el: Element) => {
+  const showMore = useCallback((sha: string, pills: Pill[], color: string, el: Element) => {
     const r = el.getBoundingClientRect();
     setMorePop({ sha, pills, color, left: r.left, top: r.bottom + 4 });
-  };
+  }, []);
+  const hideMore = useCallback((sha: string) => setMorePop((m) => (m?.sha === sha ? null : m)), []);
 
   const lx = (lane: number) => PAD + lane * LANE_W;
   const fit = fitCols;
@@ -1002,14 +1125,14 @@ function RepoTileImpl({
     const flashRow = flashRows[c.sha];
     const delay = flashRow?.delay;
     const hit = !!search?.shas.has(c.sha);
-    const terms = hit ? search!.terms : [];
+    const terms = hit ? search!.terms : NO_TERMS;
     const shaHit = hit && terms.some((t) => c.sha.toLowerCase().startsWith(t));
     const color = laneColor(graph.rows[i].color);
-    const { shown, hidden } = splitPills(toPills(c.refs, showRemote, !isWt && !!data && !data.branch && c.sha === data.head), fit.pills);
-    const pillStyle = (p: Pill) => (p.kind === "tag" ? undefined : { ["--c" as string]: color });
+    const detached = !isWt && !!data && !data.branch && c.sha === data.head;
     return (
       <div
         key={c.sha}
+        data-wt={isWt ? "" : undefined}
         ref={(el) => {
           if (el) rowRefs.current.set(c.sha, el);
           else rowRefs.current.delete(c.sha);
@@ -1035,36 +1158,12 @@ function RepoTileImpl({
           } catch {
             keyboard = false;
           }
-          if (more && keyboard) showMore(c.sha, hidden, color, more);
+          if (more && keyboard) showMore(c.sha, splitPills(toPills(c.refs, showRemote, detached), fit.pills).hidden, color, more);
         }}
-        onBlur={() => setMorePop((m) => (m?.sha === c.sha ? null : m))}
+        onBlur={() => hideMore(c.sha)}
       >
-        <span />
-        <span className="desc">
-          {shown.map((p) => (
-            <span key={p.key} title={p.key === HEAD_PILL ? "분리된 HEAD: 지금 체크아웃된 커밋" : p.remote && showRemote ? `${p.label} · ${josa(p.remote, "와/과")} 같은 커밋` : p.label}
-              className={`pill pill-${p.kind}${p.isHead ? " head" : ""}${p.label.length <= SHORT_PILL ? " short" : ""}${pillMoved(p, flashRefs) ? " pill-flash" : ""}`} style={pillStyle(p)}>
-              <span className="pill-label">{p.label}</span>
-              {p.remote && showRemote && <span className="pill-sync" aria-label={`${josa(p.remote, "와/과")} 같은 커밋`}>⇅</span>}
-            </span>
-          ))}
-          {hidden.length > 0 && (
-            <span className={`pill pill-more${hidden.some((p) => pillMoved(p, flashRefs)) ? " pill-flash" : ""}`}
-              aria-label={`외 ${hidden.length}개: ${hidden.map((p) => p.label).join(", ")}`}
-              onMouseEnter={(e) => showMore(c.sha, hidden, color, e.currentTarget)}
-              onMouseLeave={() => setMorePop((m) => (m?.sha === c.sha ? null : m))}>
-              +{hidden.length}
-            </span>
-          )}
-          <span className={`subject trunc${isWt ? " wt" : ""}`}><Highlight text={c.subject} terms={terms} /></span>
-        </span>
-        {fit.date && <span className="dim small trunc">{isWt ? "" : formatCommitAgo(c.time, nowMs)}</span>}
-        {fit.author && <span className="trunc muted">{c.author}</span>}
-        {fit.sha && (
-          <span className="mono dim small">
-            {shaHit ? <mark className="hit">{shortSha(c.sha)}</mark> : shortSha(c.sha)}
-          </span>
-        )}
+        <RowContent c={c} isWt={isWt} showRemote={showRemote} detached={detached} fit={fit} color={color} flashRefs={c.refs.length ? flashRefs : NO_FLASH}
+          terms={terms} shaHit={shaHit} nowMs={fit.date ? nowMs : 0} onMore={showMore} onLess={hideMore} />
       </div>
     );
   };
@@ -1083,37 +1182,35 @@ function RepoTileImpl({
     const ly = (row: number) => (row - s) * ROW + ROW / 2;
     const spans = built.flatMap(([a, b]): [number, number][] => (a > e || b < s ? [] : [[Math.max(a, s), Math.min(b, e)]]));
     const isBuilt = (row: number) => spans.some(([a, b]) => row >= a && row <= b);
-    const inSegment = graph.edges.flatMap((ed, k) => {
-      const inFromDetail = crosses(ed) && ed.toRow === s;
-      // Every edge joins row r to r + 1; draw the ones that touch a built row.
-      const skip = !inFromDetail && (ed.fromRow < s || ed.fromRow > e || !(isBuilt(ed.fromRow) || isBuilt(ed.toRow)));
-      return skip ? [] : [{ ed, k, inFromDetail }];
-    });
-    // Dashed edges stay apart: joined, their dash pattern would no longer restart at each row.
-    const runs = straightRuns(inSegment, (t) => t.ed, ({ ed, k, inFromDetail }) =>
-      inFromDetail || crosses(ed) || ed.dashed ? null : `${ed.color}|${ed.name ?? ""}|${hot?.has(k) ? 1 : 0}`);
-    const paths = runs.map(({ first: { ed, k, inFromDetail }, toRow }) => {
-      const x1 = lx(ed.fromLane);
-      const x2 = lx(ed.toLane);
-      let d: string;
-      if (inFromDetail) d = `M${x1} 0C${x1} ${ROW / 4} ${x2} ${ROW / 4} ${x2} ${ROW / 2}`;
-      else if (crosses(ed)) d = `M${x1} ${ly(ed.fromRow)}V${h}`;
-      else {
-        const y1 = ly(ed.fromRow);
-        const y2 = toRow <= e ? ly(toRow) : h;
-        const bend = Math.min(y2, y1 + ROW);
-        d = x1 === x2 ? `M${x1} ${y1}V${y2}` : `M${x1} ${y1}C${x1} ${(y1 + bend) / 2} ${x2} ${(y1 + bend) / 2} ${x2} ${bend}V${y2}`;
-      }
+    const buildGraph = () => {
+      const inSegment = graph.edges.flatMap((ed, k) => {
+        const inFromDetail = crosses(ed) && ed.toRow === s;
+        // Every edge joins row r to r + 1; draw the ones that touch a built row.
+        const skip = !inFromDetail && (ed.fromRow < s || ed.fromRow > e || !(isBuilt(ed.fromRow) || isBuilt(ed.toRow)));
+        return skip ? [] : [{ ed, k, inFromDetail }];
+      });
+      // Dashed edges stay apart: joined, their dash pattern would no longer restart at each row.
+      const runs = straightRuns(inSegment, (t) => t.ed, ({ ed, k, inFromDetail }) =>
+        inFromDetail || crosses(ed) || ed.dashed ? null : `${ed.color}|${ed.name ?? ""}|${hot?.has(k) ? 1 : 0}`);
+      const paths = runs.map(({ first: { ed, k, inFromDetail }, toRow }) => {
+        const x1 = lx(ed.fromLane);
+        const x2 = lx(ed.toLane);
+        let d: string;
+        if (inFromDetail) d = `M${x1} 0C${x1} ${ROW / 4} ${x2} ${ROW / 4} ${x2} ${ROW / 2}`;
+        else if (crosses(ed)) d = `M${x1} ${ly(ed.fromRow)}V${h}`;
+        else {
+          const y1 = ly(ed.fromRow);
+          const y2 = toRow <= e ? ly(toRow) : h;
+          const bend = Math.min(y2, y1 + ROW);
+          d = x1 === x2 ? `M${x1} ${y1}V${y2}` : `M${x1} ${y1}C${x1} ${(y1 + bend) / 2} ${x2} ${(y1 + bend) / 2} ${x2} ${bend}V${y2}`;
+        }
+        return (
+          <path key={k} data-wt={ed.fromRow === 0 && items[0]?.sha === WORKTREE ? "" : undefined} d={d} className={ed.name ? "lane-path" : undefined} style={{ stroke: ed.dashed ? VIRTUAL_COLOR : laneColor(ed.color) }} strokeWidth={hot?.has(k) ? 4 : 2} fill="none" strokeDasharray={ed.dashed ? "3 3" : undefined}>
+            {ed.name && <title>{ed.name}</title>}
+          </path>
+        );
+      });
       return (
-        <path key={k} d={d} className={ed.name ? "lane-path" : undefined} style={{ stroke: ed.dashed ? VIRTUAL_COLOR : laneColor(ed.color) }} strokeWidth={hot?.has(k) ? 4 : 2} fill="none" strokeDasharray={ed.dashed ? "3 3" : undefined}>
-          {ed.name && <title>{ed.name}</title>}
-        </path>
-      );
-    });
-    // Rows stay flat siblings across segments so opening a detail never remounts (and unfocuses) a row;
-    // each segment's graph hangs from a zero-height anchor placed before its first row.
-    return [
-      <div className="seg-anchor" key={`anchor-${s === 0 ? 0 : 1}`} aria-hidden="true">
         <svg className="graph" width={graphW} height={h}>
           {paths}
           {graph.rows.slice(s, e + 1).map((r, k) => {
@@ -1124,15 +1221,27 @@ function RepoTileImpl({
             const on = c.sha === sel.a || c.sha === sel.b;
             const col = isWt ? VIRTUAL_COLOR : laneColor(r.color);
             return (
-              <circle key={c.sha} className="dot" cx={lx(r.lane)} cy={ly(i)} r={on ? 5 : 4} opacity={isFaint(c.sha) ? 0.55 : undefined}
+              <circle key={c.sha} data-wt={isWt ? "" : undefined} className="dot" cx={lx(r.lane)} cy={ly(i)} r={on ? 5 : 4} opacity={isFaint(c.sha) ? 0.55 : undefined}
                 style={{ fill: isWt || r.isMerge ? "#171A20" : col, stroke: col }} strokeWidth={2}
                 strokeDasharray={isWt ? "2 2" : undefined}
-                onClick={pick(c.sha)} onContextMenu={openMenu(c.sha)}>
+                onClick={(ev) => dotActions.current.pick(c.sha)(ev)} onContextMenu={(ev) => dotActions.current.openMenu(c.sha)(ev)}>
                 {r.name && <title>{r.name}</title>}
               </circle>
             );
           })}
         </svg>
+      );
+    };
+    // A live update re-renders the tile a few times over (flashes, pills); the graph only changes with what it draws.
+    const deps = [graph, items, spans.flat().join(), detailIdx, hot, ROW, sel.a, sel.b, faint, range, search, graphW, e];
+    const cached = graphCache.current.get(s);
+    const svg = cached && cached.deps.every((d, k) => Object.is(d, deps[k])) ? cached.svg : buildGraph();
+    graphCache.current.set(s, { deps, svg });
+    // Rows stay flat siblings across segments so opening a detail never remounts (and unfocuses) a row;
+    // each segment's graph hangs from a zero-height anchor placed before its first row.
+    return [
+      <div className="seg-anchor" key={`anchor-${s === 0 ? 0 : 1}`} aria-hidden="true">
+        {svg}
       </div>,
       ...spans.flatMap(([a, b], k) => {
         const from = k ? spans[k - 1][1] + 1 : s;
@@ -1398,7 +1507,7 @@ function RepoTileImpl({
           <>
             {/* The listbox owns the rows by id: in the DOM they share a parent with the detail, whose file buttons a listbox may not contain. */}
             <div role="listbox" aria-label={`${repo.name} 커밋`} aria-owns={built.flatMap(([a, b]) => items.slice(a, b + 1).map((c) => rowId(c.sha))).join(" ")} />
-            <div className="rows" onKeyDown={onListKey}>
+            <div ref={rowsRef} className="rows" onKeyDown={onListKey}>
               {segments.flatMap(([s, e], k) => [...renderSegment(s, e), ...(k === 0 ? [renderDetailWrap()] : [])])}
             </div>
           </>

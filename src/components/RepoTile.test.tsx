@@ -7,9 +7,15 @@ import type { FileChange, RepoLog } from "../lib/git";
 import type { LogState } from "../hooks/useBoard";
 import { commit, repoLog } from "../lib/fixtures";
 import { GRID_GAP, packSpan, TILE_CHROME } from "../lib/layout";
+import { EASE_STD, FLIP_MS, SETTLE_MS } from "../lib/flip";
+import { formatCommitAgo } from "../lib/time";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("../lib/time", async (load) => {
+  const real = await load<typeof import("../lib/time")>();
+  return { ...real, formatCommitAgo: vi.fn(real.formatCommitAgo) };
+});
 
 const invokeMock = vi.mocked(invoke);
 
@@ -1431,5 +1437,127 @@ describe("RepoTile identity badge", () => {
 
   it("shows nothing for a plain repo", () => {
     expect(renderAs({ path: "/w/sample", name: "sample", kind: "repo", linkedTo: null }).querySelector(".repo-kind")).toBeNull();
+  });
+});
+
+describe("RepoTile rows pushed down by a live update", () => {
+  const withNew = repoLog([commit("ddddddd1", ["ccccccc1"], 400, [main], "추가된 커밋"), ...base.commits.map((c) => ({ ...c, refs: [] }))]);
+  let animate: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    animate = vi.fn(() => ({ playState: "running", cancel: vi.fn() }));
+    (Element.prototype as unknown as { animate: unknown }).animate = animate;
+  });
+  afterEach(() => {
+    delete (Element.prototype as unknown as { animate?: unknown }).animate;
+  });
+
+  it("slides the rows and their graph down as one layer from where they were", () => {
+    const { view, rerender } = setup();
+    rerender(state(withNew));
+    expect(animate).toHaveBeenCalledTimes(1);
+    const [frames, opts] = animate.mock.calls[0];
+    expect(animate.mock.contexts[0]).toBe(view.container.querySelector(".rows"));
+    expect(view.container.querySelector(".rows .graph")).toBeTruthy();
+    expect(frames).toEqual([{ transform: "translateY(-26px)" }, { transform: "none" }]);
+    expect(opts).toEqual({ duration: FLIP_MS, easing: EASE_STD });
+  });
+
+  it("continues from the offset on screen when more commits land mid-slide", () => {
+    const { view, rerender } = setup();
+    rerender(state(withNew));
+    // 10px of the 26px slide still to go.
+    (view.container.querySelector(".rows") as HTMLElement).getBoundingClientRect = () => ({ top: -10 }) as DOMRect;
+    const first = animate.mock.results[0].value as { cancel: ReturnType<typeof vi.fn> };
+    rerender(state(repoLog([commit("eeeeeee1", ["ddddddd1"], 500, [main], "또 추가된 커밋"), ...withNew.commits.map((c) => ({ ...c, refs: [] }))])));
+    expect(first.cancel).toHaveBeenCalled();
+    expect(animate.mock.calls[1][0][0]).toEqual({ transform: "translateY(-36px)" });
+  });
+
+  it("keeps a scrolled tile's content still and does not slide it", () => {
+    const { view, rerender } = setup();
+    const el = body(view.container);
+    el.scrollTop = 52;
+    rerender(state(withNew));
+    expect(el.scrollTop).toBe(78);
+    expect(animate).not.toHaveBeenCalled();
+  });
+
+  it("holds a working-tree row on top in place while the commits under it slide", () => {
+    const { view, rerender } = setup(state({ ...base, uncommitted: 2 }));
+    rerender(state({ ...withNew, uncommitted: 2 }));
+    const targets = animate.mock.contexts as Element[];
+    expect(targets[0]).toBe(view.container.querySelector(".rows"));
+    expect(animate.mock.calls[0][0][0]).toEqual({ transform: "translateY(-26px)" });
+    const held = targets.slice(1);
+    // The row, its dot and the dashed connector down to the new commit.
+    expect(held.map((el) => el.tagName.toLowerCase()).sort()).toEqual(["circle", "div", "path"]);
+    expect(held.every((el) => el.hasAttribute("data-wt"))).toBe(true);
+    for (const [frames, opts] of animate.mock.calls.slice(1)) {
+      expect(frames).toEqual([{ transform: "translateY(26px)" }, { transform: "none" }]);
+      expect(opts).toEqual({ duration: FLIP_MS, easing: EASE_STD });
+    }
+  });
+
+  it("closes the slot of a working-tree row that went away, after leaving it open a moment", () => {
+    const { rerender } = setup(state({ ...base, uncommitted: 2 }));
+    rerender(state(base));
+    expect(animate).toHaveBeenCalledTimes(1);
+    expect(animate.mock.calls[0][0][0]).toEqual({ transform: "translateY(26px)" });
+    expect(animate.mock.calls[0][1]).toEqual({ duration: FLIP_MS, easing: EASE_STD, delay: SETTLE_MS, fill: "backwards" });
+  });
+
+  it("leaves the rows still when the commit that cleared the working tree lands in its slot", () => {
+    const { view, rerender } = setup(state({ ...base, uncommitted: 2 }));
+    // The status update comes first: the slot is still held open on screen when the log brings the commit.
+    rerender(state(base));
+    (view.container.querySelector(".rows") as HTMLElement).getBoundingClientRect = () => ({ top: 26 }) as DOMRect;
+    const first = animate.mock.results[0].value as { cancel: ReturnType<typeof vi.fn> };
+    rerender(state(withNew));
+    expect(first.cancel).toHaveBeenCalled();
+    expect(animate).toHaveBeenCalledTimes(1);
+  });
+
+  it("still slides a tile scrolled less than a row, which reads as the top", () => {
+    const { view, rerender } = setup();
+    const el = body(view.container);
+    el.scrollTop = 10;
+    rerender(state(withNew));
+    expect(el.scrollTop).toBe(10);
+    expect(animate).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not slide under reduced motion", () => {
+    vi.useFakeTimers({ now: Date.now() + 120_000 });
+    const original = window.matchMedia;
+    window.matchMedia = ((q: string) => ({ matches: q.includes("reduce"), media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+    try {
+      const { rerender } = setup();
+      rerender(state(withNew));
+      expect(animate).not.toHaveBeenCalled();
+      expect(row("추가된 커밋").className).toContain("row-new");
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it("redraws a graph it kept from the last render once the selection changes, and its dots still pick", () => {
+    const { view, rerender } = setup();
+    rerender(state(withNew));
+    const dots = () => [...view.container.querySelectorAll(".graph .dot")];
+    fireEvent.click(dots()[2]);
+    expect(row("두 번째 커밋").className).toContain("on");
+    expect(dots()[2].getAttribute("r")).toBe("5");
+    expect(dots()[1].getAttribute("r")).toBe("4");
+  });
+
+  it("rebuilds only the rows whose content changed, not the ones pushed down", () => {
+    const { rerender } = setup();
+    rerender(state(withNew));
+    const ago = vi.mocked(formatCommitAgo);
+    ago.mockClear();
+    rerender(state(repoLog([commit("eeeeeee1", ["ddddddd1"], 500, [main], "또 추가된 커밋"), ...withNew.commits.map((c) => ({ ...c, refs: [] }))])));
+    // 500 is the new row (and the header's last-commit age); 400 lost its branch pill. The rows below are untouched.
+    expect(new Set(ago.mock.calls.map(([t]) => t))).toEqual(new Set([400, 500]));
   });
 });
