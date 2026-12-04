@@ -89,6 +89,37 @@ describe("in-app terminal and global shortcuts", () => {
     expect(labels.some((l) => l?.includes("터미널 패널 토글"))).toBe(true);
   });
 
+  it("dragging the panel edge moves --term-h every frame but saves the height once, on release", async () => {
+    Object.defineProperty(window, "innerHeight", { value: 900, configurable: true });
+    render(<App />);
+    await act(async () => {});
+    toggle();
+    const panel = await screen.findByRole("region", { name: "터미널" });
+    const app = document.querySelector<HTMLElement>(".app")!;
+    const start = parseInt(panel.style.height);
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
+    try {
+      const handle = screen.getByRole("separator", { name: "터미널 높이 조절" });
+      fireEvent.pointerDown(handle, { button: 0, clientY: 600, pointerId: 1 });
+      for (let y = 596; y >= 500; y -= 4) {
+        fireEvent.pointerMove(handle, { clientY: y, pointerId: 1 });
+        frames.splice(0).forEach((f) => f(0));
+      }
+      expect(panel.style.height).toBe(`${start + 100}px`);
+      expect(app.style.getPropertyValue("--term-h")).toBe(`${start + 100}px`);
+      expect(setItem.mock.calls.filter(([k]) => k === "rgb.termHeight")).toEqual([]);
+      fireEvent.pointerUp(handle, { pointerId: 1 });
+      expect(setItem.mock.calls.filter(([k]) => k === "rgb.termHeight")).toEqual([["rgb.termHeight", String(start + 100)]]);
+      expect(panel.style.height).toBe(`${start + 100}px`);
+      expect(app.style.getPropertyValue("--term-h")).toBe(`${start + 100}px`);
+    } finally {
+      raf.mockRestore();
+      setItem.mockRestore();
+    }
+  });
+
   it("a saved height taller than the window is clamped so the tab bar stays on screen", async () => {
     localStorage.setItem("rgb.termHeight", "700");
     Object.defineProperty(window, "innerHeight", { value: 900, configurable: true });

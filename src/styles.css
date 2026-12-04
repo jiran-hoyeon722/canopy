@@ -140,6 +140,7 @@ button:disabled { cursor: not-allowed; }
 /* 환경설정 replaces the board in the same window; the board stays mounted underneath (hidden, inert) so its scroll and tiles survive. */
 .app.settings-open > .sidebar, .app.settings-open > .main { visibility: hidden; }
 .settings-page { position: fixed; inset: 0; z-index: 14; display: flex; min-height: 0; overflow: hidden; background: var(--bg); animation: fade-in var(--dur-fast) var(--ease-out); }
+.app.term-open .settings-page, .app.term-open .settings-page .set-main { --term-h: inherit; }
 .app.term-open .settings-page .set-main { margin-bottom: var(--term-h); }
 .set-side { flex: none; width: 220px; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--panel); }
 .set-side-top, .set-head { flex: none; height: 48px; display: flex; align-items: center; border-bottom: 1px solid var(--line); }
@@ -434,7 +435,9 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 .palette-item .kbd { margin-left: auto; }
 .palette-empty { padding: 16px; font-size: calc(13px * var(--fs)); color: var(--dim); }
 
-.app.term-open .main { margin-bottom: var(--term-h); }
+/* Not inherited, so a height change restyles only the elements that pull it in with `inherit`, not every tile on the board. */
+@property --term-h { syntax: "<length>"; inherits: false; initial-value: 0px; }
+.app.term-open .main { --term-h: inherit; margin-bottom: var(--term-h); }
 .term-panel { position: fixed; z-index: 15; left: 220px; right: 0; bottom: 0; display: flex; flex-direction: column; background: var(--bg); border-top: 1px solid var(--line-3); box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.35); }
 .term-panel[hidden] { display: none; }
 .term-resize { position: absolute; left: 0; right: 0; top: -4px; height: 8px; cursor: ns-resize; touch-action: none; z-index: 1; }
