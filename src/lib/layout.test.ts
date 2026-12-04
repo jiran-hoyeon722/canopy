@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   bodyPx, clampBody, dropSide, MAX_BODY, mergeOrder, MIN_BODY, MIN_SPAN, moveBy, moveTo, nextSize, normalizeCustom, normalizePaths, normalizeSizes,
-  packSpan, packTiles, resolveTile, restackTiles, rowColumns, sameOrder, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, headWraps,
+  fitSpan, packSpan, packTiles, resolveTile, restackTiles, rowColumns, sameOrder, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, headWraps,
 } from "./layout";
 
 describe("moveTo", () => {
@@ -53,17 +53,62 @@ describe("packing", () => {
   it("puts a tile right under a shorter neighbour instead of under the tallest one in its row", () => {
     // Two columns of 12 tracks: a short tile beside a tall one, then two more.
     const at = packTiles([{ w: 12, span: 50 }, { w: 12, span: 150 }, { w: 12, span: 60 }, { w: 12, span: 40 }], 24);
-    expect(at).toEqual([{ x: 0, top: 0 }, { x: 12, top: 0 }, { x: 0, top: 50 }, { x: 0, top: 110 }]);
+    expect(at).toEqual([{ x: 0, top: 0, w: 12 }, { x: 12, top: 0, w: 12 }, { x: 0, top: 50, w: 12 }, { x: 0, top: 110, w: 12 }]);
   });
 
   it("fills a hole an earlier tile left when a later one fits, like dense grid flow", () => {
     // A 16-track tile leaves 8 tracks free beside it; a full-width tile goes below, then an 8-track tile fills the hole.
     const at = packTiles([{ w: 16, span: 100 }, { w: 24, span: 50 }, { w: 8, span: 60 }], 24);
-    expect(at).toEqual([{ x: 0, top: 0 }, { x: 0, top: 100 }, { x: 16, top: 0 }]);
+    expect(at).toEqual([{ x: 0, top: 0, w: 16 }, { x: 0, top: 100, w: 24 }, { x: 16, top: 0, w: 8 }]);
   });
 
   it("clamps a width wider than the grid", () => {
-    expect(packTiles([{ w: 30, span: 10 }, { w: 12, span: 10 }], 24)).toEqual([{ x: 0, top: 0 }, { x: 0, top: 10 }]);
+    expect(packTiles([{ w: 30, span: 10 }, { w: 12, span: 10 }], 24)).toEqual([{ x: 0, top: 0, w: 24 }, { x: 0, top: 10, w: 12 }]);
+  });
+
+  // Preset tiles in 2 columns: a normal one wants 12 tracks and may be as narrow as 5; any may be as wide as the grid.
+  const flex = (span: number, w = 12) => ({ w, span, min: w === 12 ? 5 : w, max: 24 });
+
+  it("narrows a preset tile into the strip a custom width left beside itself", () => {
+    // A tile dragged to 18 of 24 tracks leaves 6: no 12-track tile fits there, but one narrowed to 6 does.
+    const at = packTiles([{ w: 18, span: 180 }, flex(100), flex(60), flex(100)], 24);
+    expect(at).toEqual([{ x: 0, top: 0, w: 18 }, { x: 18, top: 0, w: 6 }, { x: 18, top: 100, w: 6 }, { x: 0, top: 180, w: 12 }]);
+  });
+
+  it("doesn't narrow a tile that would hang below the strip", () => {
+    // 20 rows are left in the strip: a 100-row tile waits for the full width under the custom one instead.
+    const at = packTiles([{ w: 18, span: 180 }, flex(160), flex(100)], 24);
+    expect(at[2]).toEqual({ x: 0, top: 180, w: 12 });
+  });
+
+  it("widens a preset tile over a leftover no later tile could fill", () => {
+    // 8 + 12 leaves 4 tracks, narrower than any tile can get: the 12-track tile takes them.
+    const at = packTiles([{ w: 8, span: 100 }, flex(100), flex(100)], 24);
+    expect(at).toEqual([{ x: 0, top: 0, w: 8 }, { x: 8, top: 0, w: 16 }, { x: 0, top: 100, w: 12 }]);
+  });
+
+  it("packs preset-only boards as before unless a leftover is left that no later tile fits", () => {
+    const items = [flex(50), flex(150), flex(60, 24), flex(40), flex(70)];
+    const plain = items.map(({ w, span }) => ({ w, span }));
+    expect(packTiles(items, 24)).toEqual(packTiles(plain, 24));
+    // The last tile keeps its width rather than stretching over the free column beside it.
+    expect(packTiles([flex(50)], 24)).toEqual([{ x: 0, top: 0, w: 12 }]);
+  });
+
+  it("widens a preset tile beside a leftover only full-width tiles come after", () => {
+    const at = packTiles([flex(50), flex(50, 24), flex(50, 24)], 24);
+    expect(at[0]).toEqual({ x: 0, top: 0, w: 24 });
+  });
+
+  it("doesn't widen a tile for later tiles a search hid", () => {
+    // The hidden 24-track tile would otherwise make the 12-track leftover look unfillable.
+    const at = packTiles([flex(50), { ...flex(50, 24), hidden: true }], 24);
+    expect(at[0]).toEqual({ x: 0, top: 0, w: 12 });
+  });
+
+  it("never resizes a tile with a width of its own", () => {
+    const at = packTiles([{ w: 18, span: 100 }, { w: 12, span: 50 }], 24);
+    expect(at).toEqual([{ x: 0, top: 0, w: 18 }, { x: 0, top: 100, w: 12 }]);
   });
 
   it("restacks only the tiles under one that grew or shrank, keeping their columns", () => {
@@ -161,6 +206,37 @@ describe("free resize", () => {
     expect(snapSpan(1, 968, 16, 2)).toBe(Math.ceil((MIN_TILE_PX + 16) / 41));
     expect(snapSpan(1, 4000, 16, 1)).toBe(MIN_SPAN);
     expect(snapSpan(1, 200, 16, 1)).toBe(SUB_COLS);
+  });
+
+  it("skips widths that would leave a strip no tile fits in", () => {
+    // min 7 in 24 tracks: 18-23 would leave 1-6 tracks, so they go to 17 or the full 24.
+    expect(snapSpan(41 * 18 - 16, 968, 16, 2)).toBe(17);
+    expect(snapSpan(41 * 21 - 16, 968, 16, 2)).toBe(24);
+    expect(snapSpan(41 * 17 - 16, 968, 16, 2)).toBe(17);
+  });
+
+  it("fits a width to the grid", () => {
+    expect(fitSpan(18, 24, 6)).toBe(18);
+    expect(fitSpan(19, 24, 6)).toBe(18);
+    expect(fitSpan(22, 24, 6)).toBe(24);
+    expect(fitSpan(24, 24, 6)).toBe(24);
+    expect(fitSpan(19, 24, 6, 1)).toBe(24);
+    expect(fitSpan(23, 24, 6, -1)).toBe(18);
+    // Too narrow a grid for two tiles side by side: full width only.
+    expect(fitSpan(7, 12, 7)).toBe(12);
+  });
+
+  it("fits saved widths and steps to the grid they are shown in", () => {
+    // 2 columns, 968px: min 7. A saved 21 (or 18 from a wider window) shows as the nearest width that leaves no hole.
+    const min = minSpan(2, 968);
+    expect(resolveTile("normal", 2, { w: 21 }, min).col).toBe(24);
+    expect(resolveTile("normal", 2, { w: 18 }, min).col).toBe(17);
+    expect(resolveTile("normal", 3, { w: 18 }, min).col).toBe(18);
+    // Steps jump the gap in the way they go, so a step never lands back where it started.
+    expect(stepTile("normal", 2, { w: 17 }, "w", 1, undefined, min)).toEqual({ w: 24 });
+    expect(stepTile("normal", 2, { w: 24 }, "w", -1, undefined, min)).toEqual({ w: 17 });
+    // A tile the packer narrowed to 7 tracks steps from 7, not from its 12-track preset.
+    expect(stepTile("normal", 2, undefined, "w", 1, 1, min, 7)).toEqual({ w: 8 });
   });
 
   it("clamps heights", () => {

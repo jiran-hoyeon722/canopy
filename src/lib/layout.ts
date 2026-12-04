@@ -31,7 +31,6 @@ export function normalizePaths(v: unknown): string[] {
 // Packing: the grid's rows are PACK_UNIT px tall with no row gap, and usePackedGrid places each tile on them by its
 // measured height (packTiles), so a short tile no longer leaves the rest of a tall row empty. Holes are filled densely,
 // so the on-screen order can differ from the saved order that keyboard moves, [ ] navigation and the drop line follow.
-// Tiles are never reordered to fill a hole, so mixed custom widths can still leave a strip no later tile fits in.
 // bodyRows is the commit rows the body shows.
 export function tileSpan(size: TileSize, cols: number): { col: number; bodyRows: number } {
   switch (size) {
@@ -54,34 +53,68 @@ export const HEAD_WRAP_H = 32;
 export const packSpan = (tileH: number, gap: number, unit = PACK_UNIT) => Math.max(1, Math.ceil((tileH + gap) / unit));
 
 export interface PackItem {
-  // Width in grid tracks, height in PACK_UNIT rows (gap included).
+  // Width in grid tracks, height in PACK_UNIT rows (gap included). A tile without a width of its own may be packed
+  // anywhere from min to max tracks wide; one without them is always w wide.
   w: number;
   span: number;
+  min?: number;
+  max?: number;
+  // Hidden by a search: still placed, but never the reason an earlier tile leaves a leftover for it.
+  hidden?: boolean;
 }
 export interface PackSlot {
   x: number;
   top: number;
+  w: number;
 }
 
 // Each tile in order takes the topmost, then leftmost, place it fits, holes left by earlier tiles included (CSS grid's
-// dense flow). Only the bottoms of placed tiles can be a new top, so that is all it tries.
+// dense flow). Only the bottoms of placed tiles can be a new top, so that is all it tries. A custom width can leave a
+// strip narrower than a column: a flexible tile narrows (down to its min) to fill a strip it doesn't fit, and widens
+// (up to its max) over a leftover no later tile could ever fill, so widths that don't add up to the grid leave no holes.
 export function packTiles(items: PackItem[], tracks: number): PackSlot[] {
-  const placed: (PackItem & PackSlot)[] = [];
+  const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
+  const bounds = items.map(({ w, min, max }) => {
+    const want = clamp(w, 1, tracks);
+    return { want, lo: clamp(min ?? want, 1, want), hi: clamp(max ?? want, want, tracks) };
+  });
+  // The narrowest any later tile can get: a leftover below that stays empty, so the tile beside it takes it.
+  // With no tile shown after it, a tile keeps its width.
+  const later = bounds.map(() => 0);
+  for (let i = bounds.length - 2, m = Infinity; i >= 0; i--) {
+    if (!items[i + 1].hidden) m = Math.min(m, bounds[i + 1].lo);
+    later[i] = m === Infinity ? 0 : m;
+  }
+  const placed: (PackSlot & { span: number })[] = [];
   const tops = new Set([0]);
-  return items.map(({ w: want, span }) => {
-    const w = Math.min(tracks, Math.max(1, want));
+  return items.map(({ span }, i) => {
+    const { want, lo, hi } = bounds[i];
+    let narrow: PackSlot | null = null;
     for (const top of [...tops].sort((a, b) => a - b)) {
       const busy = new Array<boolean>(tracks).fill(false);
       for (const p of placed) if (p.top < top + span && p.top + p.span > top) busy.fill(true, p.x, p.x + p.w);
-      let run = 0;
-      for (let x = 0; x < tracks; x++) {
-        run = busy[x] ? 0 : run + 1;
-        if (run < w) continue;
-        const slot = { x: x - w + 1, top };
-        placed.push({ ...slot, w, span });
-        tops.add(top + span);
-        return slot;
+      const runs: { x: number; len: number }[] = [];
+      for (let x = 0, start = -1; x <= tracks; x++) {
+        if (x < tracks && !busy[x]) {
+          if (start < 0) start = x;
+        } else if (start >= 0) {
+          runs.push({ x: start, len: x - start });
+          start = -1;
+        }
       }
+      const fits = runs.find((r) => r.len >= want);
+      if (!fits) {
+        const widest = runs.reduce<(typeof runs)[number] | null>((b, r) => (r.len >= lo && (!b || r.len > b.len) ? r : b), null);
+        if (widest && !narrow) narrow = { x: widest.x, top, w: widest.len };
+        continue;
+      }
+      // Narrowed only to fill a strip, not to hang below one: it may end at most a quarter of its height under where it
+      // could start at full width (a narrow header that wraps is a little taller than the tile it sits beside).
+      const rest = fits.len - want;
+      const slot = narrow && narrow.top + span <= top + span / 4 ? narrow : { x: fits.x, top, w: rest > 0 && rest < later[i] && fits.len <= hi ? fits.len : want };
+      placed.push({ ...slot, span });
+      tops.add(slot.top + span);
+      return slot;
     }
     throw new Error("unreachable: the lowest bottom always has a free row");
   });
@@ -170,6 +203,15 @@ export function minSpan(cols: number, gridWidth: number, gap = GRID_GAP): number
   const pitch = (gridWidth + gap) / (cols * SUB_COLS);
   return Math.min(cols * SUB_COLS, Math.max(MIN_SPAN, Math.ceil((MIN_TILE_PX + gap) / pitch)));
 }
+// A width that leaves the rest of the grid narrower than any tile can be would leave a hole beside the tile, so such a
+// width goes to the nearest one that doesn't: full width, or `min` tracks short of it (dir picks the way a step goes).
+export function fitSpan(w: number, tracks: number, min: number, dir?: 1 | -1): number {
+  const hi = tracks - min;
+  if (w >= tracks || w <= hi) return w;
+  if (hi < min) return tracks;
+  if (dir) return dir > 0 ? tracks : hi;
+  return w - hi < tracks - w ? hi : tracks;
+}
 export const clampBody = (h: number) => Math.min(MAX_BODY, Math.max(MIN_BODY, Math.round(h)));
 
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -206,7 +248,7 @@ export function resolveTile(size: TileSize, cols: number, custom?: TileCustom, m
   const base = tileSpan(size, cols);
   const bodyH = custom?.h ?? bodyPx(base.bodyRows);
   return {
-    col: custom?.w !== undefined ? clampSpan(custom.w, cols, min) : base.col * SUB_COLS,
+    col: custom?.w !== undefined ? fitSpan(clampSpan(custom.w, cols, min), cols * SUB_COLS, min) : base.col * SUB_COLS,
     bodyH,
     customW: custom?.w !== undefined,
     customH: custom?.h !== undefined,
@@ -217,13 +259,14 @@ export function resolveTile(size: TileSize, cols: number, custom?: TileCustom, m
 export function snapSpan(px: number, gridWidth: number, gap: number, cols: number): number {
   const pitch = (gridWidth + gap) / (cols * SUB_COLS);
   const min = minSpan(cols, gridWidth, gap);
-  return clampSpan(pitch > 0 ? (px + gap) / pitch : min, cols, min);
+  return fitSpan(clampSpan(pitch > 0 ? (px + gap) / pitch : min, cols, min), cols * SUB_COLS, min);
 }
 
-export function stepTile(size: TileSize, cols: number, custom: TileCustom | undefined, axis: "w" | "h", dir: 1 | -1, step?: number, min = MIN_SPAN): CustomPatch {
+// `shown` is the width the tile is packed at, when the packer narrowed or widened it to fill a strip.
+export function stepTile(size: TileSize, cols: number, custom: TileCustom | undefined, axis: "w" | "h", dir: 1 | -1, step?: number, min = MIN_SPAN, shown?: number): CustomPatch {
   const cur = resolveTile(size, cols, custom, min);
   return axis === "w"
-    ? { w: clampSpan(cur.col + dir * (step ?? WIDTH_STEP), cols, min) }
+    ? { w: fitSpan(clampSpan((shown ?? cur.col) + dir * (step ?? WIDTH_STEP), cols, min), cols * SUB_COLS, min, dir) }
     : { h: clampBody(cur.bodyH + dir * (step ?? HEIGHT_STEP)) };
 }
 

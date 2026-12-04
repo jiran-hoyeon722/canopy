@@ -23,12 +23,14 @@ class FakeResizeObserver {
 
 const heights = new Map<string, number>();
 
-function Board({ tiles, packed = true }: { tiles: { path: string; w: number; bodyH?: number }[]; packed?: boolean }) {
+function Board({ tiles, packed = true }: { tiles: { path: string; w: number; bodyH?: number; min?: number; max?: number }[]; packed?: boolean }) {
   const ref = usePackedGrid();
   return (
     <section ref={ref} className={packed ? "grid packed" : "grid"} data-tracks={24}>
       {tiles.map((t) => (
-        <article key={t.path} data-path={t.path} style={{ ["--col-span" as string]: t.w, ["--body-h" as string]: `${t.bodyH ?? 320}px` }} />
+        <article key={t.path} data-path={t.path} data-span-min={t.min} data-span-max={t.max} style={{ ["--col-span" as string]: t.w, ["--body-h" as string]: `${t.bodyH ?? 320}px` }}>
+          <div className="resize-x" aria-valuenow={t.w} />
+        </article>
       ))}
     </section>
   );
@@ -93,6 +95,47 @@ describe("usePackedGrid", () => {
     view.rerender(<Board tiles={[tiles[1], { path: "/a", w: 24 }, tiles[2]]} />);
     await flush();
     expect(at(view.container, "/a")).toBe("1 151 50");
+  });
+
+  it("narrows a preset tile into the strip a custom width left, and gives it its width back when the strip goes", async () => {
+    const custom = { path: "/a", w: 18, min: 18, max: 18 };
+    const preset = (path: string) => ({ path, w: 12, min: 6, max: 24 });
+    const span = (c: HTMLElement, path: string) => c.querySelector<HTMLElement>(`[data-path="${path}"]`)!.style.getPropertyValue("--pack-span");
+    heights.set("/a", 584).set("/b", 184);
+    const view = render(<Board tiles={[custom, preset("/b"), preset("/c")]} />);
+    expect(at(view.container, "/b")).toBe("19 1 50");
+    expect(at(view.container, "/c")).toBe("19 51 50");
+    expect(span(view.container, "/b")).toBe("6");
+    expect(span(view.container, "/a")).toBe("18");
+    view.rerender(<Board tiles={[{ path: "/a", w: 12, min: 6, max: 24 }, preset("/b"), preset("/c")]} />);
+    await flush();
+    expect(at(view.container, "/b")).toBe("13 1 50");
+    expect(span(view.container, "/b")).toBe("12");
+  });
+
+  it("keeps the other tiles' widths while a width is dragged, and lets them fill the strip again on release", async () => {
+    const preset = (path: string) => ({ path, w: 12, min: 6, max: 24 });
+    const el = (c: HTMLElement, path: string) => c.querySelector<HTMLElement>(`[data-path="${path}"]`)!;
+    heights.set("/a", 584).set("/b", 184);
+    const view = render(<Board tiles={[{ path: "/a", w: 18, min: 18, max: 18 }, preset("/b"), preset("/c")]} />);
+    const a = el(view.container, "/a");
+    const b = el(view.container, "/b");
+    expect(b.style.getPropertyValue("--pack-span")).toBe("6");
+    // The width handle reports the width shown, not the 12 React rendered.
+    expect(b.querySelector(".resize-x")!.getAttribute("aria-valuenow")).toBe("6");
+    // A press alone moves nothing.
+    a.dataset.resizing = "x";
+    await flush();
+    expect(at(view.container, "/b")).toBe("19 1 50");
+    // A step to 12 tracks leaves a 12-track strip, but /b keeps 6 tracks until release.
+    a.dataset.spanMin = a.dataset.spanMax = "12";
+    a.style.setProperty("--col-span", "12");
+    await flush();
+    expect(b.style.getPropertyValue("--pack-span")).toBe("6");
+    delete a.dataset.resizing;
+    await flush();
+    expect(b.style.getPropertyValue("--pack-span")).toBe("12");
+    expect(at(view.container, "/b")).toBe("13 1 50");
   });
 
   it("keeps every column through a resize press and a height-only change", async () => {

@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef } from "react";
-import { GRID_GAP, packSpan, packTiles, restackTiles, type PackItem, type PackSlot } from "../lib/layout";
+import { GRID_GAP, packSpan, packTiles, restackTiles, SUB_COLS, type PackItem, type PackSlot } from "../lib/layout";
 import { flipArmed, measure, playFlip } from "../lib/flip";
 
 const isTile = (n: Node): n is HTMLElement => n instanceof HTMLElement && !!n.dataset.path;
 const px = (el: HTMLElement, name: string) => parseFloat(el.style.getPropertyValue(name)) || 0;
+const num = (v: string | undefined) => (v ? Number(v) || undefined : undefined);
+
+// The width in tracks the packer shows a tile at, which can differ from its --col-span when it fills a strip.
+export const packedSpan = (el: HTMLElement | null | undefined) => num(el?.style.getPropertyValue("--pack-span"));
 
 const previews = new WeakMap<HTMLElement, string[]>();
 const repackers = new WeakMap<HTMLElement, (quiet?: boolean) => void>();
@@ -23,8 +27,11 @@ export function repackNow(grid: HTMLElement) {
   repackers.get(grid)?.(true);
 }
 
-// Places the tiles of a `.grid.packed` on its PACK_UNIT rows through --pack-col / --pack-row / --row-span, written straight
-// to the elements so React never re-renders for it.
+// Places the tiles of a `.grid.packed` on its PACK_UNIT rows through --pack-col / --pack-span / --pack-row / --row-span,
+// written straight to the elements so React never re-renders for it. A tile may be packed narrower or wider than its
+// --col-span, within its data-span-min / data-span-max, to fill a strip a custom width left.
+// While a tile's width is being dragged, the other tiles keep the widths they were packed at (they still move), so
+// their graphs aren't re-laid out at a new width on every step; releasing packs once more with the flex back.
 // Re-packs only when tiles shown, their order, their widths or the column count change. Anything that changes only a
 // height (a height drag or step, the detail panel, a banner, an offscreen tile rendering) restacks: tiles under the one
 // that changed move up or down, none moves sideways.
@@ -39,6 +46,7 @@ export function usePackedGrid() {
     let slots = new Map<HTMLElement, PackItem & PackSlot>();
     let shape = "";
     let quiet = false;
+    let frozen = false;
     const tiles = () => {
       const list = [...grid.children].filter(isTile);
       const order = previews.get(grid);
@@ -64,6 +72,13 @@ export function usePackedGrid() {
       const first = !quiet && flipArmed() ? measure(list) : null;
       restackTiles(at, spans).forEach((top, i) => {
         write(list[i], "--pack-col", at[i].x + 1);
+        write(list[i], "--pack-span", at[i].w);
+        // The width handle reports the width the tile is shown at; React renders --col-span there.
+        const handle = list[i].querySelector<HTMLElement>(":scope > .resize-x");
+        if (handle && handle.getAttribute("aria-valuenow") !== String(at[i].w)) {
+          handle.setAttribute("aria-valuenow", String(at[i].w));
+          handle.setAttribute("aria-valuetext", `${+(at[i].w / SUB_COLS).toFixed(2)}열`);
+        }
         write(list[i], "--pack-row", top + 1);
         write(list[i], "--row-span", spans[i]);
       });
@@ -74,26 +89,38 @@ export function usePackedGrid() {
     const pack = () => {
       const tracks = Number(grid.dataset.tracks) || 1;
       const list = tiles();
-      const next = [tracks, ...list.map((el) => `${el.dataset.path}|${px(el, "--col-span")}`)].join("\n");
+      const next = [tracks, ...list.map((el) => `${el.dataset.path}|${px(el, "--col-span")}|${el.dataset.spanMin}|${el.dataset.spanMax}`)].join("\n");
       if (!grid.classList.contains("packed")) {
         shape = "";
         slots.clear();
         return;
       }
-      if (next === shape) return restack();
+      const widening = list.some((el) => el.dataset.resizing === "x" || el.dataset.resizing === "xy");
+      // Pressing a handle changes nothing yet; only the first width step freezes the others, and release lets them go.
+      if (next === shape && (widening || !frozen)) return restack();
       shape = next;
+      frozen = widening;
       const g = gap();
-      // The detail panel is passing, so it is left out of the height a tile is packed by.
-      const items = list.map((el) => ({ w: px(el, "--col-span") || tracks, span: packSpan(el.offsetHeight - px(el, "--detail-h"), g) }));
+      const items = list.map((el) => {
+        const held = widening && !el.dataset.resizing ? slots.get(el)?.w : undefined;
+        return {
+          w: held ?? (px(el, "--col-span") || tracks),
+          // The detail panel is passing, so it is left out of the height a tile is packed by.
+          span: packSpan(el.offsetHeight - px(el, "--detail-h"), g),
+          min: held ?? num(el.dataset.spanMin),
+          max: held ?? num(el.dataset.spanMax),
+          hidden: el.hidden !== false,
+        };
+      });
       const at = packTiles(items, tracks);
-      slots = new Map(list.map((el, i) => [el, { ...items[i], ...at[i], w: Math.min(tracks, Math.max(1, items[i].w)) }]));
+      slots = new Map(list.map((el, i) => [el, { ...items[i], ...at[i] }]));
       restack();
     };
 
     const ro = new ResizeObserver(() => (shape ? restack() : pack()));
     const watch = (el: HTMLElement) => {
       ro.observe(el);
-      mo.observe(el, { attributes: true, attributeFilter: ["style"] });
+      mo.observe(el, { attributes: true, attributeFilter: ["style", "data-span-min", "data-span-max", "data-resizing"] });
     };
     const mo = new MutationObserver((records) => {
       for (const r of records) {

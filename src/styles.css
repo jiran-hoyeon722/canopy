@@ -3,6 +3,7 @@
 @property --pack-row { syntax: "*"; inherits: false; }
 @property --row-span { syntax: "*"; inherits: false; }
 @property --col-span { syntax: "*"; inherits: false; }
+@property --pack-span { syntax: "*"; inherits: false; }
 @property --keep-w { syntax: "*"; inherits: false; }
 
 :root {
@@ -249,6 +250,7 @@ body.tile-dragging, body.tile-dragging * { cursor: grabbing !important; user-sel
 .tile[data-resizing] { outline: 1px dashed var(--accent-line); outline-offset: -1px; }
 /* Follows the pointer px by px while the tile under it snaps to whole tracks. */
 .resize-frame { position: fixed; z-index: 30; pointer-events: none; border: 1.5px solid var(--accent); border-radius: 12px; background: rgba(122, 162, 255, 0.06); }
+.resize-dead { position: fixed; z-index: 29; pointer-events: none; border-left: 1.5px dashed var(--accent); border-radius: 0 12px 12px 0; background: repeating-linear-gradient(135deg, rgba(122, 162, 255, 0.14) 0 6px, transparent 6px 12px); }
 /* Keeps the body's overlay scrollbar clear of the width handle. */
 .tile:has(> .resize-x) > .tile-body { margin-right: 6px; }
 .resize-x, .resize-y, .resize-xy { position: absolute; z-index: 2; touch-action: none; }

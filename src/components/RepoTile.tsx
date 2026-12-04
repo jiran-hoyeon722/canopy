@@ -15,8 +15,9 @@ import { minuteClock, useClockWhile } from "../lib/clock";
 import { anchorSlack, anchoredScrollTop, centerScrollTop, clampMenu, glideFrom, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { josa, particle } from "../lib/josa";
-import { ALL_COLUMNS, bodyPx, GRID_GAP, headWraps, HEAD_WRAP_H, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SUB_COLS, sizeLabel, TILE_CHROME, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
+import { ALL_COLUMNS, bodyPx, fitSpan, GRID_GAP, headWraps, HEAD_WRAP_H, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SUB_COLS, sizeLabel, TILE_CHROME, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
 import type { ResizeAxis } from "../hooks/useTileResize";
+import { packedSpan } from "../hooks/usePackedGrid";
 import { highlightRanges } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
 import type { LogState } from "../hooks/useBoard";
@@ -1301,11 +1302,13 @@ function RepoTileImpl({
 
   return (
     <article ref={articleRef} data-path={repo.path} hidden={searchHidden}
+      data-span-min={customW || size === "large" || size === "wide" ? colSpan : Math.min(minColSpan, colSpan)}
+      data-span-max={customW ? colSpan : gridCols * SUB_COLS}
       style={{
         ["--row-h" as string]: `${ROW}px`,
         ...(maxed ? {} : {
           ["--col-span" as string]: colSpan, ["--body-h" as string]: `${bodyH}px`, ["--detail-h" as string]: `${detailOpen ? detailH : 0}px`,
-          gridColumn: "var(--pack-col, auto) / span var(--col-span)",
+          gridColumn: "var(--pack-col, auto) / span var(--pack-span, var(--col-span))",
           gridRow: `var(--pack-row, auto) / span var(--row-span, ${packSpan(bodyH + chromeH, GRID_GAP)})`,
           containIntrinsicSize: `auto ${bodyH + chromeH - 2}px`,
         }),
@@ -1532,7 +1535,9 @@ function RepoTileImpl({
               if (!dir) return;
               e.preventDefault();
               e.stopPropagation();
-              onResizeFree(repo.path, { w: Math.min(gridCols * SUB_COLS, Math.max(minColSpan, colSpan + dir)) });
+              // From the width shown, which the packer may have narrowed or widened from colSpan to fill a strip.
+              const from = packedSpan(articleRef.current) ?? colSpan;
+              onResizeFree(repo.path, { w: fitSpan(Math.min(gridCols * SUB_COLS, Math.max(minColSpan, from + dir)), gridCols * SUB_COLS, minColSpan, dir) });
             }} />
           <div className="resize-y" role="separator" aria-orientation="horizontal" tabIndex={-1}
             aria-label={`${repo.name} 높이`} aria-valuemin={MIN_BODY} aria-valuemax={MAX_BODY} aria-valuenow={bodyH}
