@@ -27,6 +27,17 @@ describe("generateRepos", () => {
     expect(() => buildLog(named(EDGE_NAMES.broken))).toThrow();
   });
 
+  it("has a submodule copy and a linked worktree pointing at a repo on the board", () => {
+    const repos = gen();
+    const paths = new Set(repos.map((r) => r.info.path));
+    for (const kind of ["submodule", "worktree"] as const) {
+      const linked = repos.filter((r) => r.info.kind === kind);
+      expect(linked).toHaveLength(1);
+      expect(paths.has(linked[0].info.linkedTo!)).toBe(true);
+    }
+    expect(named(EDGE_NAMES.detached).info.kind).toBe("submodule");
+  });
+
   it("makes a few big repos with 200 commits and at least 6 lanes", () => {
     const big = gen().filter((_, i) => isBigIndex(i));
     expect(big.length).toBeGreaterThanOrEqual(3);

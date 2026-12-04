@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { RepoInfo } from "./git";
 import { applyOrder, sortPaths } from "./order";
 
-const repo = (name: string) => ({ path: `/w/${name}`, name });
+const repo = (name: string): RepoInfo => ({ path: `/w/${name}`, name, kind: "repo", linkedTo: null });
 
 describe("sortPaths", () => {
   const repos = [repo("b"), repo("A"), repo("c")];

@@ -1,4 +1,4 @@
-import type { RepoLog } from "../lib/git";
+import type { RepoInfo, RepoLog } from "../lib/git";
 import { hex40, QA_IDENTITY, type MockRef, type MockRepo, type RawCommit } from "./model";
 
 export const SYNTH_ROOT = "/Users/qa/work";
@@ -50,7 +50,7 @@ export interface SynthOptions {
 }
 
 function emptyRepo(name: string, root: string): MockRepo {
-  return { info: { path: `${root}/${name}`, name }, commits: new Map(), refs: [], head: null, branch: "main", uncommitted: 0, aheadBehind: null, seq: 0 };
+  return { info: { path: `${root}/${name}`, name, kind: "repo", linkedTo: null }, commits: new Map(), refs: [], head: null, branch: "main", uncommitted: 0, aheadBehind: null, seq: 0 };
 }
 
 function repoName(i: number) {
@@ -60,6 +60,14 @@ function repoName(i: number) {
   const base = BASE_NAMES[(i - 3) % BASE_NAMES.length];
   const round = Math.floor((i - 3) / BASE_NAMES.length);
   return round ? `${base}-${round + 1}` : base;
+}
+
+// The detached-HEAD repo doubles as a submodule copy (a submodule checkout is detached), and canopy-web-2 is a linked worktree.
+function placeRepo(i: number, name: string, root: string): RepoInfo {
+  const host = `${root}/${repoName(3)}`;
+  if (i === 1) return { path: `${host}/packages/${name}`, name, kind: "submodule", linkedTo: host };
+  if (i === 23) return { path: `${root}/${name}`, name, kind: "worktree", linkedTo: host };
+  return { path: `${root}/${name}`, name, kind: "repo", linkedTo: null };
 }
 
 interface Branch {
@@ -123,6 +131,7 @@ function grow(repo: MockRepo, r: () => number, size: number, maxBranches: number
 function synthRepo(i: number, seed: number, now: number, root: string): MockRepo {
   const name = repoName(i);
   const repo = emptyRepo(name, root);
+  repo.info = placeRepo(i, name, root);
   if (i === 0) return repo;
   const r = rng(seed * 1_000_003 + i * 7919);
   if (i === 2) {
@@ -188,7 +197,7 @@ export interface Snapshot {
 export function fromSnapshot(snap: Snapshot): MockRepo[] {
   return snap.repos.map((s) => {
     const repo = emptyRepo(s.name, "");
-    repo.info = { path: s.path, name: s.name };
+    repo.info = { path: s.path, name: s.name, kind: "repo", linkedTo: null };
     if (!s.log) {
       repo.error = s.error ?? "스냅샷에 로그가 없습니다";
       return repo;
