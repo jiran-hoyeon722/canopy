@@ -192,6 +192,12 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 @keyframes chip-in { from { opacity: 0; } }
 .chip-swap { flex: 0 1 auto; display: inline-grid; grid-template-columns: minmax(0, auto); max-width: 100%; min-width: 4ch; }
 .branch-from { flex: none; max-width: 40%; }
+.chip-jump { padding: 0; border: 0; border-radius: 5px; background: none; font: inherit; color: inherit; cursor: pointer; }
+.chip-jump > .branch-chip { transition: border-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std); }
+.chip-jump:hover > .branch-chip:not(.chip-out) { border-color: var(--accent-line); color: var(--text); }
+.head-note-wrap { position: absolute; left: 0; right: 0; bottom: 12px; z-index: 4; display: flex; justify-content: center; padding: 0 12px; pointer-events: none; }
+.head-note { max-width: 100%; padding: 5px 10px; border-radius: 8px; background: #232833; border: 1px solid #333a47; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); color: var(--text-2); font-size: calc(12px * var(--fs)); line-height: 1.4; overflow-wrap: anywhere; animation: note-in var(--dur-med) var(--ease-out); }
+@keyframes note-in { from { opacity: 0; transform: translateY(6px); } }
 .chip-swap > * { grid-area: 1 / 1; }
 .branch-chip.chip-out { animation: chip-out var(--dur-fast) var(--ease-std) forwards; pointer-events: none; }
 @keyframes chip-out { to { opacity: 0; } }
@@ -390,7 +396,7 @@ body.term-resizing, body.term-resizing * { cursor: ns-resize !important; user-se
 
 /* Last so it wins over the animated rules above. */
 @media (prefers-reduced-motion: reduce) {
-  .spin, .pulse, .sk-bar, .branch-chip.flash, .pill-flash, .new-pill, .detail-wrap, .drawer, .scrim, .help, .settings, .toast, .pill-pop, .tooltip, .palette { animation: none; }
+  .spin, .pulse, .sk-bar, .branch-chip.flash, .pill-flash, .new-pill, .detail-wrap, .drawer, .scrim, .help, .settings, .toast, .pill-pop, .tooltip, .palette, .head-note { animation: none; }
   .tile-body, .tile { transition: none; }
   .commit-row.row-new, .commit-row.row-hi { animation: none; box-shadow: inset 2px 0 0 var(--accent); }
   .branch-chip.chip-out { display: none; }

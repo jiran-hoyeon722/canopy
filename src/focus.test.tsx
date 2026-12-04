@@ -166,4 +166,21 @@ describe("toolbar fetch status", () => {
       vi.useRealTimers();
     }
   });
+  it("jumps the focused tile to its HEAD from the command palette", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "scan_repos") return [{ path: "/w/alpha", name: "alpha" }, { path: "/w/beta", name: "beta" }];
+      if (cmd === "repo_log") return structuredClone({ ...log, head: "aaaaaaa1" });
+      if (cmd === "watch_repos") return [];
+      if (cmd === "git_identity") return { name: null, email: null };
+      if (cmd === "repo_fingerprint") return { refs: log.fingerprint, uncommitted: 0 };
+      return null;
+    });
+    await boot();
+    const first = tile("beta").querySelector<HTMLElement>("[role=option]")!;
+    first.focus();
+    fireEvent.keyDown(first, { key: "k", metaKey: true });
+    fireEvent.click(await screen.findByRole("option", { name: /현재 브랜치 위치로 이동/ }));
+    await waitFor(() => expect(document.activeElement).toBe(tile("beta").querySelector("[data-sha='aaaaaaa1']")));
+    expect(document.activeElement!.className).toContain("row-hi");
+  });
 });

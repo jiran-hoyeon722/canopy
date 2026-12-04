@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { anchorSlack, anchoredScrollTop, clampMenu, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack } from "./scroll";
+import { anchorSlack, anchoredScrollTop, centerScrollTop, clampMenu, glideFrom, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack } from "./scroll";
 
 const layout = (shas: string[], openSha: string | null = null) => ({ shas, openSha, row: 26, detail: 220 });
 
@@ -105,5 +105,27 @@ describe("rowAnchoredScrollTop", () => {
     const next = layout(["d", "c", "b", "a"], "a");
     expect(rowAnchoredScrollTop(prev, next, 0, 40, "a")).toBeNull();
     expect(rowAnchoredScrollTop(prev, layout(["d", "c", "b"]), 0, 540, "a")).toBeNull();
+  });
+});
+
+describe("centerScrollTop", () => {
+  it("puts the block in the middle of the viewport", () => {
+    expect(centerScrollTop(1000, 26, 300)).toBe(863);
+  });
+  it("never scrolls above the top", () => {
+    expect(centerScrollTop(52, 26, 300)).toBe(0);
+  });
+  it("starts a block taller than the viewport at its top", () => {
+    expect(centerScrollTop(1000, 400, 300)).toBe(1000);
+  });
+});
+
+describe("glideFrom", () => {
+  it("leaves a short scroll alone", () => {
+    expect(glideFrom(0, 500, 300)).toBe(0);
+  });
+  it("starts a long scroll one viewport short, from either side", () => {
+    expect(glideFrom(0, 5000, 300)).toBe(4700);
+    expect(glideFrom(5000, 100, 300)).toBe(400);
   });
 });

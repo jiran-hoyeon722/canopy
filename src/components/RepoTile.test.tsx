@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { RepoTile, REVEAL_EVENT } from "./RepoTile";
+import { HEAD_EVENT, RepoTile, REVEAL_EVENT } from "./RepoTile";
 import type { FileChange, RepoLog } from "../lib/git";
 import type { LogState } from "../hooks/useBoard";
 import { commit, repoLog } from "../lib/fixtures";
@@ -1178,6 +1178,90 @@ describe("RepoTile row window", () => {
     expect(el.scrollTop).toBe(140 * 26);
     expect(shown()).toContain(100);
     expect(screen.queryByRole("option", { name: /새 5번/ })).toBeNull();
+  });
+});
+
+describe("RepoTile jump to HEAD", () => {
+  const sha = (n: number) => `w${String(n).padStart(7, "0")}`;
+  const long = repoLog(Array.from({ length: 200 }, (_, k) => commit(sha(199 - k), k < 199 ? [sha(198 - k)] : [], 10_000 - k, [], `줄 ${k}번`)), { head: sha(199 - 150), branch: "feature" });
+  const shown = () => screen.getAllByRole("option").flatMap((o) => o.textContent!.match(/줄 (\d+)번/)?.[1] ?? []).map(Number);
+  const note = (container: HTMLElement) => container.querySelector(".head-note")?.textContent;
+
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("tile-body") ? 320 : 0;
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("builds the HEAD row outside the row window, centers it, highlights it and puts the cursor on it", () => {
+    const { view } = setup(state(long));
+    expect(shown()).not.toContain(150);
+    fireEvent.click(screen.getByRole("button", { name: "현재 브랜치 위치로 이동" }));
+    const head = row("줄 150번");
+    expect(document.activeElement).toBe(head);
+    expect(head.getAttribute("tabindex")).toBe("0");
+    expect(head.className).toContain("row-hi");
+    expect(body(view.container).scrollTop).toBe(150 * 26 + 13 - 160);
+    expect(shown()).toContain(150);
+  });
+
+  it("jumps from the branch chip, the h key anywhere in the tile and the board's event", () => {
+    const { view } = setup(state(long));
+    const el = body(view.container);
+    fireEvent.click(screen.getByRole("button", { name: "feature: 현재 브랜치 위치로 이동" }));
+    expect(el.scrollTop).toBe(3753);
+
+    el.scrollTop = 0;
+    fireEvent.scroll(el);
+    fireEvent.keyDown(screen.getByRole("button", { name: "새로고침" }), { key: "h" });
+    expect(el.scrollTop).toBe(3753);
+
+    el.scrollTop = 0;
+    fireEvent.scroll(el);
+    act(() => {
+      view.container.querySelector("article")!.dispatchEvent(new CustomEvent(HEAD_EVENT));
+    });
+    expect(el.scrollTop).toBe(3753);
+    expect(document.activeElement).toBe(row("줄 150번"));
+  });
+
+  it("leaves h alone while typing in the tile's path filter", () => {
+    const { props, view } = setup(state(long));
+    view.rerender(<RepoTile {...props} log={state(long)} onPathFilter={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "경로 필터" }));
+    fireEvent.keyDown(screen.getByLabelText("경로 필터", { selector: "input" }), { key: "h" });
+    expect(body(view.container).scrollTop).toBe(0);
+    expect(view.container.querySelector(".row-hi")).toBeNull();
+  });
+
+  it("moves an open detail along to HEAD and keeps it in view under the row", () => {
+    const { view } = setup(state(long));
+    fireEvent.click(row("줄 0번"));
+    fireEvent.keyDown(row("줄 0번"), { key: "h" });
+    expect(row("줄 150번").getAttribute("aria-selected")).toBe("true");
+    // The row and its 220px detail are centered together.
+    expect(body(view.container).scrollTop).toBe(150 * 26 + 13 + 110 - 160);
+  });
+
+  it("works on a detached HEAD", () => {
+    setup(state(repoLog(base.commits, { head: "bbbbbbb1", branch: null })));
+    fireEvent.click(screen.getByRole("button", { name: /분리된 HEAD|HEAD.*현재 브랜치 위치로 이동/ }));
+    expect(document.activeElement).toBe(row("두 번째 커밋"));
+  });
+
+  it("says so when the path filter hides HEAD", () => {
+    const filtered = repoLog(base.commits.filter((c) => c.sha !== "bbbbbbb1"), { head: "bbbbbbb1" });
+    const { view } = setup({ data: filtered, loading: false, filter: "src/" });
+    fireEvent.keyDown(row("세 번째 커밋"), { key: "h" });
+    expect(note(view.container)).toBe("HEAD 커밋은 경로 필터에 걸러져 보이지 않습니다 · bbbbbbb");
+    expect(document.activeElement).not.toBe(row("첫 커밋"));
+  });
+
+  it("says so when HEAD is older than the loaded commits", () => {
+    const { view } = setup(state(repoLog(base.commits, { head: "0000000f" })));
+    fireEvent.click(screen.getByRole("button", { name: "현재 브랜치 위치로 이동" }));
+    expect(note(view.container)).toBe("HEAD 커밋은 불러온 최근 커밋 3개 밖에 있습니다 · 0000000");
   });
 });
 

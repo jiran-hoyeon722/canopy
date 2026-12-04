@@ -6,12 +6,12 @@ import { createPortal, flushSync } from "react-dom";
 import { commitDiff, shortSha, WORKTREE, type Commit, type FileChange, type RepoInfo, type RepoLog } from "../lib/git";
 import { ancestorEdges, faintRows, laneColor, layoutRepo, straightRuns, type GraphEdge } from "../lib/graph";
 import { DETACHED, diffLogs, hasChange } from "../lib/logdiff";
-import { childRow, clampRow, parentRow } from "../lib/nav";
+import { childRow, clampRow, isTypingTarget, parentRow } from "../lib/nav";
 import { HEAD_PILL, pillMoved, splitPills, toPills, type Pill } from "../lib/pills";
 import { rangeDiff } from "../lib/range";
 import { createStagger } from "../lib/schedule";
 import { minuteClock, useClockWhile } from "../lib/clock";
-import { anchorSlack, anchoredScrollTop, clampMenu, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack, type RowLayout } from "../lib/scroll";
+import { anchorSlack, anchoredScrollTop, centerScrollTop, clampMenu, glideFrom, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { josa, particle } from "../lib/josa";
 import { ALL_COLUMNS, bodyPx, headWraps, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SUB_COLS, sizeLabel, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
@@ -35,6 +35,7 @@ const SETTLE_MS = 2_000;
 const CHIP_FADE_MS = 150;
 const DETAIL_CLOSE_MS = 140;
 const COPIED_MS = 800;
+const HEAD_NOTE_MS = 4_000;
 // WebKit has no scrollend event; a smooth scroll of one tile body is over well within this.
 const SCROLL_SETTLE_MS = 500;
 const VIRTUAL_COLOR = "#8B93A1";
@@ -46,6 +47,8 @@ const OVERSCAN = 10;
 // Dispatched on a tile element to build its rows at once, before the board scrolls to or focuses one of them.
 // A CustomEvent whose detail is a sha also builds that row when it is outside the tile body's viewport.
 export const REVEAL_EVENT = "rgb-reveal";
+// Dispatched on a tile element to scroll its body to the checked-out commit, as its h key does.
+export const HEAD_EVENT = "rgb-head";
 
 // Shared by every tile: a fetch-all that updates many repos animates at most three of them.
 const rowSlots = createStagger(3, 80, 1_000);
@@ -194,6 +197,7 @@ function RepoTileImpl({
   const [viewTop, setViewTop] = useState(0);
   const [viewH, setViewH] = useState(0);
   const [revealSha, setRevealSha] = useState<string | null>(null);
+  const [headNote, setHeadNote] = useState<{ text: string } | null>(null);
   const ROW = rowH;
   const rowPx = useRef(ROW);
   rowPx.current = ROW;
@@ -235,6 +239,8 @@ function RepoTileImpl({
   const holdRows = useRef(false);
   holdRows.current = !!(maxed || activeMatch || sel.a || menu || closing);
   const keptScroll = useRef(0);
+  // A jump to HEAD that moves the open detail along scrolls for itself.
+  const skipReveal = useRef(false);
   const [fitCols, setFitCols] = useState<RowColumns>(ALL_COLUMNS);
   const fitInput = useRef({ graphW: 0, fontScale });
   const [headWrap, setHeadWrap] = useState(false);
@@ -341,11 +347,13 @@ function RepoTileImpl({
   const flash = useCallback(
     (shas: string[], delay: number, enter = true) => {
       if (!shas.length) return;
-      setFlashRows((prev) => ({ ...prev, ...Object.fromEntries(shas.map((s) => [s, { delay, enter }])) }));
+      const entries: Record<string, { delay: number; enter: boolean }> = Object.fromEntries(shas.map((s) => [s, { delay, enter }]));
+      setFlashRows((prev) => ({ ...prev, ...entries }));
       if (reducedMotion()) return;
+      // A row flashed again in the meantime keeps its newer highlight.
       later(() => setFlashRows((prev) => {
         const next = { ...prev };
-        shas.forEach((s) => delete next[s]);
+        shas.forEach((s) => { if (next[s] === entries[s]) delete next[s]; });
         return next;
       }), ROW_FLASH_MS + delay);
     },
@@ -457,6 +465,8 @@ function RepoTileImpl({
       if (typeof sha === "string") setRevealSha(sha);
     });
     el.addEventListener(REVEAL_EVENT, reveal);
+    const head = () => jumpRef.current();
+    el.addEventListener(HEAD_EVENT, head);
     // Rooted at the board's scroller: a margin on the viewport would still be clipped by it.
     const io = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(
       (entries) => {
@@ -470,6 +480,7 @@ function RepoTileImpl({
     io?.observe(el);
     return () => {
       el.removeEventListener(REVEAL_EVENT, reveal);
+      el.removeEventListener(HEAD_EVENT, head);
       io?.disconnect();
     };
   }, []);
@@ -572,7 +583,9 @@ function RepoTileImpl({
   // An opened detail near the bottom would sit outside the scroll area; bring all of it into view.
   useEffect(() => {
     const body = bodyRef.current;
-    if (!sel.a || !body || !body.clientHeight) return;
+    const skip = skipReveal.current;
+    skipReveal.current = false;
+    if (skip || !sel.a || !body || !body.clientHeight) return;
     const i = indexOf.get(sel.a);
     if (i === undefined) return;
     const raf = requestAnimationFrame(() => {
@@ -609,16 +622,91 @@ function RepoTileImpl({
       return;
     }
     // Highlight once the rows are in view, or half of the fade would play during the scroll.
-    let started = false;
-    const start = () => {
-      if (started) return;
-      started = true;
-      body.removeEventListener("scrollend", start);
-      flash(shas, 0, false);
-    };
-    body.addEventListener("scrollend", start);
-    later(start, SCROLL_SETTLE_MS);
+    afterScroll(body, () => flash(shas, 0, false));
     body.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const afterScroll = (scroller: HTMLElement, fn: () => void) => {
+    let done = false;
+    const run = () => {
+      if (done) return;
+      done = true;
+      scroller.removeEventListener("scrollend", run);
+      fn();
+    };
+    scroller.addEventListener("scrollend", run);
+    later(run, SCROLL_SETTLE_MS);
+  };
+
+  const noteHead = (text: string) => {
+    const note = { text };
+    setHeadNote(note);
+    later(() => setHeadNote((n) => (n === note ? null : n)), HEAD_NOTE_MS);
+  };
+
+  // Restarts the highlight when the row still has one from an earlier jump.
+  const flashAgain = (sha: string) => {
+    flushSync(() => setFlashRows((prev) => {
+      if (!prev[sha]) return prev;
+      const next = { ...prev };
+      delete next[sha];
+      return next;
+    }));
+    void rowRefs.current.get(sha)?.offsetWidth;
+    flash([sha], 0, false);
+  };
+
+  // Centers the checked-out commit in the body, highlights it and moves the row cursor there.
+  const jumpToHead = () => {
+    const head = data?.head;
+    if (!data) return noteHead("그래프를 불러오는 중입니다");
+    if (!head) return noteHead("아직 커밋이 없어 HEAD가 없습니다");
+    const i = indexOf.get(head);
+    if (i === undefined) {
+      return noteHead(pathFilter
+        ? `HEAD 커밋은 경로 필터에 걸러져 보이지 않습니다 · ${shortSha(head)}`
+        : `HEAD 커밋은 불러온 최근 커밋 ${data.commits.length}개 밖에 있습니다 · ${shortSha(head)}`);
+    }
+    setHeadNote(null);
+    // The open detail follows the cursor, as with j/k; a comparison stays put.
+    const follow = !!sel.a && !sel.b && !sel.pinned && sel.a !== head;
+    if (follow) skipReveal.current = true;
+    flushSync(() => {
+      setFocusSha(head);
+      if (follow) select({ a: head, b: null });
+    });
+    const el = rowRefs.current.get(head);
+    el?.focus({ preventScroll: true });
+    const body = bodyRef.current;
+    const smooth = !reducedMotion();
+    if (maxed || !body) {
+      // A maxed body grows to fit its rows and the board scrolls instead.
+      const scroller = articleRef.current?.closest<HTMLElement>(".main");
+      el?.scrollIntoView?.({ block: "center", behavior: smooth ? "smooth" : "auto" });
+      if (smooth && scroller) afterScroll(scroller, () => flashAgain(head));
+      else flashAgain(head);
+      return;
+    }
+    const open = follow ? head : sel.a;
+    const top = rowTop({ shas: items.map((c) => c.sha), openSha: open, row: ROW, detail: detailH }, i);
+    const target = centerScrollTop(top, open === head ? ROW + detailH : ROW, body.clientHeight);
+    if (!smooth || Math.abs(target - body.scrollTop) < 1 || typeof body.scrollTo !== "function") {
+      body.scrollTop = target;
+      flashAgain(head);
+      return;
+    }
+    body.scrollTop = glideFrom(body.scrollTop, target, body.clientHeight);
+    afterScroll(body, () => flashAgain(head));
+    body.scrollTo({ top: target, behavior: "smooth" });
+  };
+  const jumpRef = useRef(jumpToHead);
+  jumpRef.current = jumpToHead;
+
+  const onTileKey = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.defaultPrevented || e.key !== "h" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    if (isTypingTarget(e.target) || (e.target as HTMLElement).closest?.("[role=menu]")) return;
+    e.preventDefault();
+    jumpToHead();
   };
 
   // Touching the tile counts as having seen what changed in it.
@@ -731,7 +819,6 @@ function RepoTileImpl({
     else if (e.key === "ArrowUp" || (e.key === "k" && !mod)) to = mod ? childRow(items, i) : clampRow(i - 1, items.length);
     else if (e.key === "Home" && !mod) to = 0;
     else if (e.key === "End" && !mod) to = items.length - 1;
-    else if (e.key === "h" && !mod) to = data?.head ? indexOf.get(data.head) ?? -1 : -1;
     else if (e.key === "Enter" && !mod) toggle(sha);
     else if ((e.key === " " || e.key === "x") && !mod) markCompare(sha);
     else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
@@ -1060,7 +1147,7 @@ function RepoTileImpl({
         }),
       }}
       className={`tile size-${size}${customH ? " sized" : ""}${drop ? ` drop-${drop}` : ""}${ROW < baseRow ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${dimmed ? " dimmed" : ""}${seen ? " seen" : ""}`}
-      onPointerDown={acknowledge} onKeyDownCapture={acknowledge}>
+      onPointerDown={acknowledge} onKeyDownCapture={acknowledge} onKeyDown={onTileKey}>
       <header className="tile-head">
         <div ref={lineRef} className={`tile-line${headWrap ? " wrap" : ""}`}>
           <div className="tile-title">
@@ -1096,6 +1183,9 @@ function RepoTileImpl({
           )}
           </div>
           <div ref={toolsRef} className="tile-tools">
+            <button className="icon-btn" aria-label="현재 브랜치 위치로 이동" aria-keyshortcuts="h" data-tip="현재 브랜치 위치(HEAD)로 이동 · h" onClick={jumpToHead} disabled={!data?.head}>
+              <Icon name="locate" />
+            </button>
             <button className={`icon-btn${fetchError ? " danger" : ""}`} aria-label="git fetch" data-tip={fetchError ? `fetch 실패: ${fetchError}` : "이 레포에서 git fetch로 원격 변경 확인"} onClick={() => onFetch(repo.path)} disabled={fetching}>
               <Icon name="fetch" className={fetching ? "pulse" : ""} />
             </button>
@@ -1143,10 +1233,11 @@ function RepoTileImpl({
         <div className="tile-sub" title={repo.path}>
           {branchLabel ? (
             <>
-              <span className="chip-swap">
+              <button type="button" className="chip-swap chip-jump" aria-label={`${branchLabel}: 현재 브랜치 위치로 이동`} aria-keyshortcuts="h"
+                data-tip="현재 브랜치 위치(HEAD)로 이동 · h" onClick={jumpToHead}>
                 {chipOut && <span key={`out-${chipOut.key}`} className="branch-chip chip-out" aria-hidden="true">{chipOut.label}</span>}
                 <span key={chipFlash} className={`branch-chip${chipFlash ? " flash" : ""}`}>{branchLabel}</span>
-              </span>
+              </button>
               {branchFrom && <span className="dim trunc branch-from">← {branchFrom}</span>}
             </>
           ) : (
@@ -1256,6 +1347,12 @@ function RepoTileImpl({
           </>
         )}
       </div>
+
+      {headNote && (
+        <div className="head-note-wrap">
+          <span className="head-note" role="status">{headNote.text}</span>
+        </div>
+      )}
 
       {!maxed && onResizeStart && onResizeFree && (
         <>

@@ -2,7 +2,7 @@ import { lazy, Suspense, type CSSProperties, useCallback, useDeferredValue, useE
 import { flushSync } from "react-dom";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useBoard, useStored } from "./hooks/useBoard";
-import { RepoTile, REVEAL_EVENT, type DiffRequest, type DropMark, type TileSearch } from "./components/RepoTile";
+import { HEAD_EVENT, RepoTile, REVEAL_EVENT, type DiffRequest, type DropMark, type TileSearch } from "./components/RepoTile";
 import { DiffDrawer } from "./components/DiffDrawer";
 import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
@@ -49,7 +49,7 @@ const SHORTCUTS: [string, string][] = [
   ["Enter", "커밋 상세 펼치기 · 접기"],
   ["x  /  Space", "비교할 커밋 표시 (처음은 기준, 다음은 비교)"],
   ["⇧F10", "커밋 메뉴"],
-  ["h", "HEAD 커밋으로"],
+  ["h", "현재 브랜치 위치(HEAD)로 이동 (타일 안에서)"],
   ["[  ]", "이전 · 다음 레포"],
   ["/  ⌘F", "검색"],
   ["Enter  ⌘G", "다음 검색 결과 (⇧ 이전)"],
@@ -146,8 +146,9 @@ export default function App() {
     const root = document.documentElement.style;
     for (const [k, v] of Object.entries(laneVars(themeColors(laneTheme)))) root.setProperty(k, v);
   }, [laneTheme]);
-  // The tile the palette was opened from (maxed or holding focus), for "Finder에서 열기" and the like.
-  const [palette, setPalette] = useState<{ ctx: string | null; opener: HTMLElement | null } | null>(null);
+  // The tile the palette was opened from (maxed or holding focus), for "Finder에서 열기" and the like;
+  // without one, the tile under the pointer still gets "현재 브랜치 위치로 이동".
+  const [palette, setPalette] = useState<{ ctx: string | null; hover: string | null; opener: HTMLElement | null } | null>(null);
   const boardRef = useRef(board);
   boardRef.current = board;
   const updated = useRef(new Set<string>());
@@ -460,7 +461,8 @@ export default function App() {
 
   const openPalette = () => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setPalette({ ctx: maxed ?? opener?.closest<HTMLElement>("[data-path]")?.dataset.path ?? null, opener });
+    const hover = document.querySelector<HTMLElement>(".grid [data-path]:hover")?.dataset.path ?? null;
+    setPalette({ ctx: maxed ?? opener?.closest<HTMLElement>("[data-path]")?.dataset.path ?? null, hover, opener });
   };
   const closePalette = () => {
     const opener = palette?.opener;
@@ -593,19 +595,31 @@ export default function App() {
     (tile.querySelector<HTMLElement>("[role=option][tabindex='0']") ?? tile).focus({ preventScroll: true });
   };
 
+  const jumpToHead = (path: string) => {
+    const tile = tileEl(path);
+    if (!tile) return;
+    tile.scrollIntoView?.({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
+    tile.dispatchEvent(new CustomEvent(HEAD_EVENT));
+  };
+
   const open = (path: string, target: "finder" | "terminal") =>
     openIn(path, target).catch((e) => showToast({ text: `열지 못했습니다: ${String(e)}` }));
 
-  const buildCommands = (ctx: string | null): PaletteCommand[] => {
+  const buildCommands = (ctx: string | null, hover: string | null = null): PaletteCommand[] => {
     const repoName = (p: string) => {
       const r = board.repos.find((x) => x.path === p);
       return r ? repoTitle(r.name, labels[p]) : p.split("/").pop() ?? p;
     };
     const repoWords = (p: string, name: string) => [name, ...(labels[p]?.alias ? [labels[p].alias!] : []), p];
     const list: PaletteCommand[] = [];
+    const headCmd = (p: string, n: string): PaletteCommand => (
+      { id: "ctx:head", group: n, label: "현재 브랜치 위치로 이동", hint: "h", keywords: [n, "HEAD", "브랜치", "branch", "체크아웃", "현재"], run: () => jumpToHead(p) }
+    );
+    if (!ctx && hover && board.repos.some((r) => r.path === hover)) list.push(headCmd(hover, repoName(hover)));
     if (ctx) {
       const n = repoName(ctx);
       list.push(
+        headCmd(ctx, n),
         { id: "ctx:finder", group: n, label: `Finder에서 열기`, keywords: [n, "폴더"], run: () => open(ctx, "finder") },
         { id: "ctx:terminal", group: n, label: `터미널에서 열기`, keywords: [n, "terminal", "shell"], run: () => open(ctx, "terminal") },
         { id: "ctx:term", group: n, label: "이 레포에서 터미널 열기", keywords: [n, "terminal", "shell", "셸", "인앱"], run: () => openTerminalAt(ctx) },
@@ -865,7 +879,7 @@ export default function App() {
 
       {diff && <DiffDrawer req={diff} onClose={() => setDiff(null)} />}
 
-      {palette && <CommandPalette commands={buildCommands(palette.ctx)} onClose={closePalette} />}
+      {palette && <CommandPalette commands={buildCommands(palette.ctx, palette.hover)} onClose={closePalette} />}
 
       {settings && (
         <SettingsDialog onClose={() => setSettings(false)}>
