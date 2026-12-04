@@ -100,6 +100,7 @@ function TerminalView({ tab, visible, onDismiss }: ViewProps) {
     const preedit = document.createElement("span");
     preedit.className = "term-preedit";
     preedit.hidden = true;
+    preedit.setAttribute("aria-hidden", "true");
     el.appendChild(preedit);
     const detachIme = attachHangulIme(el, {
       send: (text) => term.input(text, true),
@@ -107,6 +108,11 @@ function TerminalView({ tab, visible, onDismiss }: ViewProps) {
         preedit.textContent = text;
         preedit.hidden = !text;
         if (!text) return;
+        const { theme, fontFamily, fontSize } = term.options;
+        preedit.style.color = theme?.foreground ?? "";
+        preedit.style.background = theme?.background ?? "";
+        preedit.style.fontFamily = fontFamily ?? "";
+        preedit.style.fontSize = fontSize ? `${fontSize}px` : "";
         // Drawn over the cursor cell, as xterm draws its own composition view.
         const screen = el.querySelector<HTMLElement>(".xterm-screen");
         if (!screen) return;

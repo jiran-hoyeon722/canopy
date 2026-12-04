@@ -671,8 +671,10 @@ mod tests {
                 }
             }
         }
+        // A batch window delays every echo by at least BATCH_WAIT, so one fast echo proves there is none,
+        // while a busy machine slowing some round trips cannot fail the test.
         lags.sort();
-        assert!(lags[lags.len() / 2] < BATCH_WAIT, "median echo {:?} waited for a batch: {lags:?}", lags[lags.len() / 2]);
+        assert!(lags[0] < BATCH_WAIT, "every echo waited for a batch: {lags:?}");
         terms.close_all();
     }
 

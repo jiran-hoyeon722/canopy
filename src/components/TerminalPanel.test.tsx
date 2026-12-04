@@ -144,6 +144,10 @@ describe("TerminalPanel", () => {
     const preedit = document.querySelector<HTMLElement>(".term-preedit")!;
     expect(preedit.hidden).toBe(false);
     expect(preedit.textContent).toBe("하");
+    expect(preedit.getAttribute("aria-hidden")).toBe("true");
+    expect(preedit.style.fontSize).toBe(`${FakeTerm.all[0].options.fontSize}px`);
+    expect(preedit.style.fontFamily).not.toBe("");
+    expect(preedit.style.color).not.toBe("");
     change("insertText", "ㄴ");
     change("insertReplacementText", "나");
     fireEvent.keyDown(ta, { key: "Enter", keyCode: 13 });
