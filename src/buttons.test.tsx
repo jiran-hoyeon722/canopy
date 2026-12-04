@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Every button a first-time user can reach must say what it does: an accessible name, plus a tooltip (data-tip)
 // unless the button already shows a text label.
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
@@ -108,16 +108,22 @@ describe("buttons", () => {
     await act(() => new Promise((r) => setTimeout(r, 250)));
 
     // 환경설정 and the shortcut help.
+    // 환경설정 is a page with one category at a time; walk each one.
     fireEvent.click(screen.getByRole("button", { name: /환경설정/ }));
-    await screen.findByRole("dialog", { name: "환경설정" });
+    const page = await screen.findByRole("region", { name: "환경설정" });
+    for (const cat of within(page).getAllByRole("button").filter((b) => b.dataset.section)) {
+      fireEvent.click(cat);
+      bad.push(...audit(seen));
+    }
+    fireEvent.change(within(page).getByRole("combobox", { name: "설정 검색" }), { target: { value: "글자" } });
     bad.push(...audit(seen));
-    fireEvent.click(screen.getAllByRole("button", { name: "닫기" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "환경설정 닫기" }));
     fireEvent.click(screen.getByRole("button", { name: /단축키/ }));
     bad.push(...audit(seen));
 
     expect(bad).toEqual([]);
     // The walk really reached each screen.
-    for (const name of ["git fetch", "별칭·이모지 편집", "새로고침", "이 경로만 보기: src/app.ts", "줄바꿈", "전체 화면", "글자 크게", "화면 확대", "GitHub에서 보기", "명령 팔레트 (⌘K)", "커밋 해시 복사"]) {
+    for (const name of ["git fetch", "별칭·이모지 편집", "새로고침", "이 경로만 보기: src/app.ts", "줄바꿈", "전체 화면", "글자 크게", "화면 확대", "GitHub에서 보기", "보드로 돌아가기", "검색어 지우기", "명령 팔레트 (⌘K)", "커밋 해시 복사"]) {
       expect(seen, name).toContain(name);
     }
   });

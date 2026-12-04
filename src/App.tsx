@@ -8,7 +8,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
 import { ThemePanel } from "./components/ThemePanel";
 import { TooltipLayer } from "./components/Tooltip";
-import { AboutSection, FontSizeControl, ModalDialog, SettingsDialog, SettingsRow, SettingsSection } from "./components/Settings";
+import { aboutSection, FontSizeControl, ModalDialog, SettingsPage, type SettingSection } from "./components/Settings";
 import { formatAgo } from "./lib/time";
 import { applyOrder, sortPaths, type SortMode } from "./lib/order";
 import {
@@ -58,7 +58,7 @@ const SHORTCUTS: [string, string][] = [
   ["가장자리 끌기", "타일 너비 · 높이 조절 (더블클릭하면 기본 크기)"],
   ["⌘+  ⌘−  ⌘0", "화면 확대 · 축소 · 원래 크기"],
   ["⇧ 클릭", "선택한 커밋부터 범위 비교"],
-  ["Esc", "메뉴 → diff → 환경설정 → 상세 → 크게 보기 순으로 닫기"],
+  ["Esc", "메뉴 → diff → 환경설정(검색어가 있으면 검색어 먼저) → 상세 → 크게 보기 순으로 닫기"],
   ["⌘ ,", "환경설정"],
   ["⌃`", "터미널 패널 열기 · 숨기기"],
   ["?", "이 도움말"],
@@ -656,6 +656,89 @@ export default function App() {
     return list;
   };
 
+  const settingSections = (): SettingSection[] => [
+    {
+      id: "general", nav: "보드", title: "일반", icon: "gear", description: "앱 전체의 확대 비율과 글자 크기",
+      groups: [{
+        title: "화면",
+        items: [
+          {
+            id: "zoom", label: "화면 크기", hint: "앱 전체 확대·축소 (⌘+ / ⌘− / ⌘0)", keywords: ["zoom", "확대", "축소", "배율"],
+            control: (
+              <div role="group" aria-label="화면 크기" className="seg-group">
+                <button className="seg" aria-label="화면 축소" data-tip="화면 축소 (⌘−)" onClick={() => changeZoom(stepZoom(zoom, -1))}>−</button>
+                <button className="seg" aria-label={`원래 크기로 (현재 ${zoomLabel(zoom)})`} data-tip="원래 크기로 (⌘0)" onClick={() => changeZoom(1)}>{zoomLabel(zoom)}</button>
+                <button className="seg" aria-label="화면 확대" data-tip="화면 확대 (⌘+)" onClick={() => changeZoom(stepZoom(zoom, 1))}>+</button>
+              </div>
+            ),
+          },
+          {
+            id: "font", label: "글자 크기", hint: `UI 글자와 커밋 행 높이를 함께 조절합니다 (${FONT_MIN}\u2060–\u2060${FONT_MAX}px)`, keywords: ["font", "폰트", "텍스트"],
+            control: <FontSizeControl value={fontSize} onChange={setFontSize} />,
+          },
+        ],
+      }],
+    },
+    {
+      id: "graph", nav: "보드", title: "그래프", icon: "branch", description: "커밋 그래프를 그리는 방식과 브랜치 색",
+      groups: [
+        {
+          title: "표시",
+          items: [
+            {
+              id: "density", label: "행 간격", keywords: ["density", "밀도", "촘촘", "높이"],
+              hint: density === "compact" ? `행 높이 ${rowHeight("compact", fontSize)}px: 한 타일에 더 많은 커밋` : `행 높이 ${rowHeight("comfortable", fontSize)}px`,
+              control: (
+                <div role="group" aria-label="행 간격" className="seg-group">
+                  {(["comfortable", "compact"] as const).map((d) => (
+                    <button key={d} className={`seg${density === d ? " on" : ""}`} aria-pressed={density === d} data-tip={d === "compact" ? "행 높이를 줄여 한 타일에 커밋을 더 많이" : "행 사이를 넉넉하게"} onClick={() => setDensity(d)}>
+                      {d === "compact" ? "촘촘함" : "편안함"}
+                    </button>
+                  ))}
+                </div>
+              ),
+            },
+            {
+              id: "remote", label: "원격 브랜치 표시", hint: "origin/… 같은 원격 브랜치 라벨을 그래프에 함께 그립니다", keywords: ["remote", "origin"],
+              control: <input type="checkbox" className="set-check" aria-label="원격 브랜치 표시" checked={showRemote} onChange={(e) => setShowRemote(e.target.checked)} />,
+            },
+            {
+              id: "muteMerges", label: "머지 커밋 흐리게", hint: "머지 커밋 행을 옅게 그립니다. HEAD 행은 그대로 둡니다", keywords: ["merge"],
+              control: <input type="checkbox" className="set-check" aria-label="머지 커밋 흐리게" checked={muteMerges} onChange={(e) => setMuteMerges(e.target.checked)} />,
+            },
+            {
+              id: "muteNonAncestors", label: "HEAD 밖 커밋 흐리게", keywords: ["ancestor", "조상"],
+              hint: "현재 HEAD의 조상이 아닌 커밋(다른 브랜치에만 있는 커밋)을 옅게 그립니다. HEAD가 불러온 목록 안에 있을 때만 적용됩니다",
+              control: <input type="checkbox" className="set-check" aria-label="HEAD 밖 커밋 흐리게" checked={muteNonAncestors} onChange={(e) => setMuteNonAncestors(e.target.checked)} />,
+            },
+          ],
+        },
+        {
+          title: "색상",
+          items: [{
+            id: "laneTheme", label: "그래프 색상", hint: "브랜치 레인마다 쓰는 색", keywords: ["theme", "테마", "color", "팔레트", "레인"],
+            body: <ThemePanel theme={laneTheme} onChange={setLaneTheme} />,
+          }],
+        },
+      ],
+    },
+    {
+      id: "sync", nav: "보드", title: "동기화", icon: "refresh", description: "원격 저장소의 변경을 확인하는 방식",
+      groups: [{
+        title: "원격 확인",
+        items: [{
+          id: "fetchInterval", label: "자동 fetch", hint: "원격 push를 확인하는 주기. 레포마다 0~30초씩 어긋나게 git fetch를 실행합니다", keywords: ["fetch", "원격", "주기", "interval", "pull"],
+          control: (
+            <select className="select" aria-label="자동 fetch" data-tip="원격 변경을 확인하려고 git fetch를 자동 실행할 주기" value={board.fetchInterval} onChange={(e) => board.setFetchInterval(Number(e.target.value))}>
+              {FETCH_INTERVALS.map((o) => <option key={o.ms} value={o.ms}>{o.label}</option>)}
+            </select>
+          ),
+        }],
+      }],
+    },
+    aboutSection(),
+  ];
+
   const renderEmpty = () => {
     if (board.roots.length === 0) {
       return (
@@ -683,8 +766,8 @@ export default function App() {
   };
 
   return (
-    <div className={`app${terms.shown ? " term-open" : ""}`} style={{ ["--term-h" as string]: `${termH}px` }}>
-      <aside className="sidebar">
+    <div className={`app${terms.shown ? " term-open" : ""}${settings ? " settings-open" : ""}`} style={{ ["--term-h" as string]: `${termH}px` }}>
+      <aside className="sidebar" inert={settings}>
         <div className="brand">
           <img src="/canopy-mark.svg" width="26" height="26" alt="" />
           <span>Canopy</span>
@@ -705,7 +788,7 @@ export default function App() {
         <button className="nav dim" onClick={() => setHelp(true)} data-tip="키보드 단축키 목록 보기 (?)"><span className="kbd">?</span>단축키</button>
       </aside>
 
-      <main className="main" ref={mainRef}>
+      <main className="main" ref={mainRef} inert={settings}>
         <header className="toolbar" ref={toolbarRef}>
           <div className={`search${searching ? " searching" : ""}`}>
             <label htmlFor="q" className="sr">커밋·레포 검색</label>
@@ -867,52 +950,7 @@ export default function App() {
 
       {palette && <CommandPalette commands={buildCommands(palette.ctx)} onClose={closePalette} />}
 
-      {settings && (
-        <SettingsDialog onClose={() => setSettings(false)}>
-          <SettingsSection title="일반">
-            <SettingsRow label="화면 크기" hint="앱 전체 확대·축소 (⌘+ / ⌘− / ⌘0)"
-              control={
-                <div role="group" aria-label="화면 크기" className="seg-group">
-                  <button className="seg" aria-label="화면 축소" data-tip="화면 축소 (⌘−)" onClick={() => changeZoom(stepZoom(zoom, -1))}>−</button>
-                  <button className="seg" aria-label={`원래 크기로 (현재 ${zoomLabel(zoom)})`} data-tip="원래 크기로 (⌘0)" onClick={() => changeZoom(1)}>{zoomLabel(zoom)}</button>
-                  <button className="seg" aria-label="화면 확대" data-tip="화면 확대 (⌘+)" onClick={() => changeZoom(stepZoom(zoom, 1))}>+</button>
-                </div>
-              } />
-            <SettingsRow label="글자 크기" hint={`UI 글자와 커밋 행 높이를 함께 조절합니다 (${FONT_MIN}\u2060–\u2060${FONT_MAX}px)`}
-              control={<FontSizeControl value={fontSize} onChange={setFontSize} />} />
-          </SettingsSection>
-          <SettingsSection title="그래프">
-            <SettingsRow label="행 간격" hint={density === "compact" ? `행 높이 ${rowHeight("compact", fontSize)}px: 한 타일에 더 많은 커밋` : `행 높이 ${rowHeight("comfortable", fontSize)}px`}
-              control={
-                <div role="group" aria-label="행 간격" className="seg-group">
-                  {(["comfortable", "compact"] as const).map((d) => (
-                    <button key={d} className={`seg${density === d ? " on" : ""}`} aria-pressed={density === d} data-tip={d === "compact" ? "행 높이를 줄여 한 타일에 커밋을 더 많이" : "행 사이를 넉넉하게"} onClick={() => setDensity(d)}>
-                      {d === "compact" ? "촘촘함" : "편안함"}
-                    </button>
-                  ))}
-                </div>
-              } />
-            <SettingsRow label="원격 브랜치 표시" hint="origin/… 같은 원격 브랜치 라벨을 그래프에 함께 그립니다"
-              control={<input type="checkbox" className="set-check" aria-label="원격 브랜치 표시" checked={showRemote} onChange={(e) => setShowRemote(e.target.checked)} />} />
-            <SettingsRow label="머지 커밋 흐리게" hint="머지 커밋 행을 옅게 그립니다. HEAD 행은 그대로 둡니다"
-              control={<input type="checkbox" className="set-check" aria-label="머지 커밋 흐리게" checked={muteMerges} onChange={(e) => setMuteMerges(e.target.checked)} />} />
-            <SettingsRow label="HEAD 밖 커밋 흐리게" hint="현재 HEAD의 조상이 아닌 커밋(다른 브랜치에만 있는 커밋)을 옅게 그립니다. HEAD가 불러온 목록 안에 있을 때만 적용됩니다"
-              control={<input type="checkbox" className="set-check" aria-label="HEAD 밖 커밋 흐리게" checked={muteNonAncestors} onChange={(e) => setMuteNonAncestors(e.target.checked)} />} />
-            <SettingsRow label="그래프 색상" hint="브랜치 레인마다 쓰는 색">
-              <ThemePanel theme={laneTheme} onChange={setLaneTheme} />
-            </SettingsRow>
-          </SettingsSection>
-          <SettingsSection title="동기화">
-            <SettingsRow label="자동 fetch" hint="원격 push를 확인하는 주기. 레포마다 0~30초씩 어긋나게 git fetch를 실행합니다"
-              control={
-                <select className="select" aria-label="자동 fetch" data-tip="원격 변경을 확인하려고 git fetch를 자동 실행할 주기" value={board.fetchInterval} onChange={(e) => board.setFetchInterval(Number(e.target.value))}>
-                  {FETCH_INTERVALS.map((o) => <option key={o.ms} value={o.ms}>{o.label}</option>)}
-                </select>
-              } />
-          </SettingsSection>
-          <AboutSection />
-        </SettingsDialog>
-      )}
+      {settings && <SettingsPage sections={settingSections()} onClose={() => setSettings(false)} />}
 
       {help && (
         <ModalDialog className="help" title="키보드 단축키" scrimLabel="도움말 닫기" onClose={() => setHelp(false)}>

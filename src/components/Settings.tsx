@@ -1,36 +1,47 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Icon } from "./Icon";
+import { Icon, type IconName } from "./Icon";
 import { FONT_DEFAULT, FONT_MAX, FONT_MIN } from "../lib/font";
+import { markParts, searchSettings, searchTerms } from "../lib/settings";
+import { inTerminal } from "../lib/terminal";
 
 export const APP_NAME = "Canopy";
 export const REPO_URL = "https://github.com/jiran-hoyeon722/canopy";
 
 const FOCUSABLE = "button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea, [tabindex]:not([tabindex='-1'])";
 
-export function SettingsSection({ title, children }: { title: string; children: ReactNode }) {
-  const id = useId();
-  return (
-    <section className="set-section" aria-labelledby={id}>
-      <h3 id={id} className="set-title">{title}</h3>
-      {children}
-    </section>
-  );
+export interface SettingItem {
+  id: string;
+  label: string;
+  hint?: string;
+  // Extra words the search should find this row by (English names, synonyms).
+  keywords?: string[];
+  control?: ReactNode;
+  // Full-width content under the label, e.g. the color list.
+  body?: ReactNode;
+}
+
+export interface SettingSection {
+  id: string;
+  // The sidebar heading the category is listed under.
+  nav: string;
+  title: string;
+  description: string;
+  icon: IconName;
+  groups: { title: string; hint?: string; items: SettingItem[] }[];
 }
 
 // `control` sits on the right of the label; `children` gets the full width below it (e.g. the color list).
-export function SettingsRow({ label, hint, control, children }: { label: string; hint?: string; control?: ReactNode; children?: ReactNode }) {
+export function SettingsRow({ id, flash, label, hint, control, children }: { id?: string; flash?: boolean; label: string; hint?: string; control?: ReactNode; children?: ReactNode }) {
   return (
-    <div className="set-row">
-      <div className="set-row-head">
-        <div className="set-label">
-          <span>{label}</span>
-          {hint && <span className="hint">{hint}</span>}
-        </div>
-        {control}
+    <div className={`set-row${hint ? "" : " tight"}${flash ? " flash" : ""}`} data-setting={id} tabIndex={id ? -1 : undefined}>
+      <div className="set-label">
+        <span>{label}</span>
+        {hint && <span className="hint">{hint}</span>}
       </div>
-      {children}
+      {control && <div className="set-control">{control}</div>}
+      {children && <div className="set-row-body">{children}</div>}
     </div>
   );
 }
@@ -48,7 +59,7 @@ export function FontSizeControl({ value, onChange }: { value: number; onChange: 
   );
 }
 
-export function AboutSection() {
+export function AppVersion() {
   const [version, setVersion] = useState<string | null | undefined>(undefined);
   useEffect(() => {
     let live = true;
@@ -57,15 +68,21 @@ export function AboutSection() {
       live = false;
     };
   }, []);
-  return (
-    <SettingsSection title="정보">
-      <SettingsRow label="앱" control={<span className="set-value">{APP_NAME}</span>} />
-      <SettingsRow label="버전" control={<span className="set-value mono">{version === undefined ? "…" : version ?? "알 수 없음"}</span>} />
-      <SettingsRow label="소스 코드" hint={REPO_URL.replace("https://", "")}
-        control={<button className="btn" data-tip="브라우저에서 소스 저장소 열기" onClick={() => openUrl(REPO_URL).catch(() => {})}>GitHub에서 보기</button>} />
-    </SettingsSection>
-  );
+  return <span className="set-value mono">{version === undefined ? "…" : version ?? "알 수 없음"}</span>;
 }
+
+export const aboutSection = (): SettingSection => ({
+  id: "about", nav: "앱", title: "정보", icon: "info", description: `${APP_NAME} 버전과 소스 코드`,
+  groups: [{
+    title: APP_NAME,
+    items: [
+      { id: "about.app", label: "앱", keywords: ["이름", "name"], control: <span className="set-value">{APP_NAME}</span> },
+      { id: "about.version", label: "버전", keywords: ["version", "업데이트"], control: <AppVersion /> },
+      { id: "about.source", label: "소스 코드", hint: REPO_URL.replace("https://", ""), keywords: ["github", "저장소", "repo"],
+        control: <button className="btn" data-tip="브라우저에서 소스 저장소 열기" onClick={() => openUrl(REPO_URL).catch(() => {})}>GitHub에서 보기</button> },
+    ],
+  }],
+});
 
 // A modal with a close button: focus starts on the button, Tab stays inside, Esc closes, focus returns where it was.
 export function ModalDialog({ className, title, scrimLabel, onClose, children }: { className: string; title: string; scrimLabel: string; onClose: () => void; children: ReactNode }) {
@@ -121,6 +138,244 @@ export function ModalDialog({ className, title, scrimLabel, onClose, children }:
   );
 }
 
-export function SettingsDialog({ onClose, children }: { onClose: () => void; children: ReactNode }) {
-  return <ModalDialog className="settings" title="환경설정" scrimLabel="환경설정 닫기" onClose={onClose}>{children}</ModalDialog>;
+const FLASH_MS = 1_600;
+
+function Marked({ text, terms }: { text: string; terms: string[] }) {
+  return <>{markParts(text, terms).map((p, i) => (p.hit ? <mark key={i}>{p.text}</mark> : p.text))}</>;
 }
+
+function SectionView({ section, flash }: { section: SettingSection; flash: string | null }) {
+  const titleId = useId();
+  return (
+    <section className="set-section" aria-labelledby={titleId}>
+      <header className="set-section-head">
+        <h2 id={titleId}>{section.title}</h2>
+        <p>{section.description}</p>
+      </header>
+      {section.groups.map((g) => (
+        <div key={g.title} className="set-group">
+          <div className="set-group-head">
+            <h3>{g.title}</h3>
+            {g.hint && <p>{g.hint}</p>}
+          </div>
+          <div className="set-card">
+            <div className="set-rows">
+              {g.items.map((item) => (
+                <SettingsRow key={item.id} id={item.id} flash={flash === item.id} label={item.label} hint={item.hint} control={item.control}>{item.body}</SettingsRow>
+              ))}
+            </div>
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+// A full-window page in place of the board: categories and search on the left, one category (or every search hit) on the right.
+export function SettingsPage({ sections, onClose }: { sections: SettingSection[]; onClose: () => void }) {
+  // Read while rendering: once this commits the board turns inert, and the browser may drop focus from it.
+  const [back] = useState(() => (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null));
+  const [active, setActive] = useState(sections[0]?.id ?? "");
+  const [query, setQuery] = useState("");
+  const [pick, setPick] = useState(0);
+  const pending = useRef<{ id: string; focus: boolean } | null>(null);
+  const [flash, setFlash] = useState<string | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const pageTitleId = useId();
+  const latest = useRef({ query, onClose });
+  latest.current = { query, onClose };
+
+  const terms = searchTerms(query);
+  const searching = terms.length > 0;
+  const results = searchSettings(sections, query);
+  const current = sections.find((s) => s.id === active) ?? sections[0];
+  const hitIds = new Set(results.map((r) => r.item.id));
+  const shown = searching
+    ? sections
+      .map((s) => ({ ...s, groups: s.groups.map((g) => ({ ...g, items: g.items.filter((i) => hitIds.has(i.id)) })).filter((g) => g.items.length) }))
+      .filter((s) => s.groups.length)
+    : current ? [current] : [];
+  const picked = Math.min(pick, results.length - 1);
+
+  useEffect(() => {
+    searchRef.current?.focus();
+    return () => {
+      if (back?.isConnected) back.focus({ preventScroll: true });
+    };
+  }, [back]);
+
+  // Captured so Esc and ⌘F are answered before the board's own shortcuts; a focused terminal keeps every key.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || inTerminal(e.target)) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if (e.key === "Escape") {
+        if (latest.current.query) setQuery("");
+        else latest.current.onClose();
+      } else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      } else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  // A new category starts at its top; a picked search hit is scrolled to, flashed, and (from the keyboard) focused.
+  // Picking a hit always ends the search, so this runs for every pick.
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    const target = pending.current;
+    pending.current = null;
+    if (!body) return;
+    if (!target) {
+      body.scrollTop = 0;
+      return;
+    }
+    const row = [...body.querySelectorAll<HTMLElement>("[data-setting]")].find((n) => n.dataset.setting === target.id);
+    row?.scrollIntoView?.({ block: "center" });
+    // The row, not its control: a <select> focused straight from a key press can swallow the next Esc. Tab reaches the control.
+    if (target.focus) row?.focus({ preventScroll: true });
+    setFlash(target.id);
+  }, [active, searching]);
+
+  useEffect(() => {
+    if (!flash) return;
+    const t = setTimeout(() => setFlash(null), FLASH_MS);
+    return () => clearTimeout(t);
+  }, [flash]);
+
+  useEffect(() => {
+    if (!searching) return;
+    const opt = listRef.current?.querySelector<HTMLElement>("[aria-selected=true]");
+    opt?.scrollIntoView?.({ block: "nearest" });
+  }, [picked, searching]);
+
+  const choose = (hit: (typeof results)[number], focus: boolean) => {
+    setQuery("");
+    setPick(0);
+    setActive(hit.section.id);
+    pending.current = { id: hit.item.id, focus };
+  };
+
+  const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (!searching) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        navRef.current?.querySelector<HTMLElement>("[aria-current=page]")?.focus();
+      }
+      return;
+    }
+    if (!results.length) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      setPick((picked + (e.key === "ArrowDown" ? 1 : -1) + results.length) % results.length);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      choose(results[picked], true);
+    }
+  };
+
+  // Arrow keys move through the categories and open each one; one category renders at a time, so this stays instant.
+  const onNavKey = (e: React.KeyboardEvent<HTMLElement>) => {
+    const items = [...(navRef.current?.querySelectorAll<HTMLButtonElement>("button[data-section]") ?? [])];
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
+    let next: number;
+    if (e.key === "ArrowDown") next = (at + 1) % items.length;
+    else if (e.key === "ArrowUp") next = (at - 1 + items.length) % items.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = items.length - 1;
+    else return;
+    e.preventDefault();
+    items[next].focus();
+    setActive(items[next].dataset.section!);
+  };
+
+  const navGroups: { name: string; sections: SettingSection[] }[] = [];
+  for (const s of sections) {
+    const last = navGroups[navGroups.length - 1];
+    if (last?.name === s.nav) last.sections.push(s);
+    else navGroups.push({ name: s.nav, sections: [s] });
+  }
+
+  return (
+    <div className="settings-page" role="region" aria-labelledby={pageTitleId}>
+      <aside className="set-side">
+        <div className="set-side-top">
+          <button className="set-back" onClick={onClose} data-tip="보드로 돌아가기 (Esc · ⌘,)"><Icon name="back" size={16} />보드로 돌아가기</button>
+        </div>
+        <div className="set-search">
+          <Icon name="search" size={16} className="set-search-icon" />
+          <input
+            ref={searchRef} type="text" placeholder="설정 검색" aria-label="설정 검색" spellCheck={false} autoComplete="off"
+            role="combobox" aria-expanded={searching} aria-controls={listId} aria-autocomplete="list"
+            aria-activedescendant={searching && results.length ? `${listId}-${picked}` : undefined}
+            value={query} onChange={(e) => { setQuery(e.target.value); setPick(0); }} onKeyDown={onSearchKey}
+          />
+          {query ? (
+            <button className="icon-btn sm set-search-clear" aria-label="검색어 지우기" data-tip="검색어 지우기 (Esc)"
+              onClick={() => { setQuery(""); searchRef.current?.focus(); }}><Icon name="close" size={12} /></button>
+          ) : <span className="kbd set-search-kbd" aria-hidden="true">⌘F</span>}
+        </div>
+        <div className="set-side-scroll">
+          {searching ? (
+            results.length ? (
+              <div ref={listRef} id={listId} role="listbox" aria-label="검색 결과" className="set-results">
+                {results.map((r, i) => (
+                  <div key={r.item.id} id={`${listId}-${i}`} role="option" aria-selected={i === picked} className="set-result"
+                    onMouseDown={(e) => e.preventDefault()} onMouseMove={() => i !== picked && setPick(i)} onClick={() => choose(r, false)}>
+                    <Icon name={r.section.icon} size={16} />
+                    <span className="min0">
+                      <span className="set-result-title trunc"><Marked text={r.item.label} terms={terms} /></span>
+                      <span className="set-result-sub trunc">{r.section.title} · {sectionGroup(r.section, r.item.id)}</span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : <p id={listId} className="set-results-none">‘{query.trim()}’와 일치하는 설정이 없습니다</p>
+          ) : (
+            <nav ref={navRef} aria-label="설정 분류" className="set-nav" onKeyDown={onNavKey}>
+              {navGroups.map((g) => (
+                <div key={g.name} className="set-nav-group" role="group" aria-label={g.name}>
+                  <div className="set-nav-label" aria-hidden="true">{g.name}</div>
+                  {g.sections.map((s) => (
+                    <button key={s.id} data-section={s.id} className="set-nav-item" aria-current={s.id === current?.id ? "page" : undefined}
+                      onClick={() => setActive(s.id)}>
+                      <Icon name={s.icon} size={16} /><span className="trunc">{s.title}</span>
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </nav>
+          )}
+        </div>
+      </aside>
+      <div className="set-main">
+        <header className="set-head">
+          <nav aria-label="위치" className="set-crumbs">
+            <span id={pageTitleId} className="dim">환경설정</span>
+            <span className="dim" aria-hidden="true">/</span>
+            <span aria-current="page">{searching ? "검색 결과" : current?.title}</span>
+          </nav>
+          <button className="icon-btn push" aria-label="환경설정 닫기" data-tip="보드로 돌아가기 (Esc)" onClick={onClose}><Icon name="close" size={16} /></button>
+        </header>
+        <div ref={bodyRef} className="set-body">
+          <div className="set-body-inner">
+            {shown.map((s) => <SectionView key={s.id} section={s} flash={flash} />)}
+            {searching && !shown.length && <div className="set-none">‘{query.trim()}’와 일치하는 설정이 없습니다</div>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const sectionGroup = (section: SettingSection, id: string) => section.groups.find((g) => g.items.some((i) => i.id === id))?.title ?? "";
+
