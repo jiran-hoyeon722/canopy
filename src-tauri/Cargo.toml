@@ -1,6 +1,6 @@
 [package]
 name = "canopy"
-version = "0.4.1"
+version = "0.4.2"
 description = "Canopy: live git graphs of many repos at a glance"
 authors = ["jiran-hoyeon722"]
 edition = "2024"
