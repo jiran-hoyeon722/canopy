@@ -137,7 +137,7 @@ button:disabled { cursor: not-allowed; }
 /* 환경설정 replaces the board in the same window; the board stays mounted underneath (hidden, inert) so its scroll and tiles survive. */
 .app.settings-open > .sidebar, .app.settings-open > .main { visibility: hidden; }
 .settings-page { position: fixed; inset: 0; z-index: 14; display: flex; min-height: 0; overflow: hidden; background: var(--bg); animation: fade-in var(--dur-fast) var(--ease-out); }
-.app.term-open .settings-page { bottom: var(--term-h); }
+.app.term-open .settings-page .set-main { margin-bottom: var(--term-h); }
 .set-side { flex: none; width: 220px; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--panel); }
 .set-side-top, .set-head { flex: none; height: 48px; display: flex; align-items: center; border-bottom: 1px solid var(--line); }
 .set-side-top { padding: 0 8px; }

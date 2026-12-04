@@ -315,7 +315,7 @@ export function SettingsPage({ sections, onClose }: { sections: SettingSection[]
           <Icon name="search" size={16} className="set-search-icon" />
           <input
             ref={searchRef} type="text" placeholder="설정 검색" aria-label="설정 검색" spellCheck={false} autoComplete="off"
-            role="combobox" aria-expanded={searching} aria-controls={listId} aria-autocomplete="list"
+            role="combobox" aria-expanded={searching && results.length > 0} aria-controls={searching && results.length ? listId : undefined} aria-autocomplete="list"
             aria-activedescendant={searching && results.length ? `${listId}-${picked}` : undefined}
             value={query} onChange={(e) => { setQuery(e.target.value); setPick(0); }} onKeyDown={onSearchKey}
           />
@@ -339,7 +339,7 @@ export function SettingsPage({ sections, onClose }: { sections: SettingSection[]
                   </div>
                 ))}
               </div>
-            ) : <p id={listId} className="set-results-none">‘{query.trim()}’와 일치하는 설정이 없습니다</p>
+            ) : <p role="status" className="set-results-none">‘{query.trim()}’와 일치하는 설정이 없습니다</p>
           ) : (
             <nav ref={navRef} aria-label="설정 분류" className="set-nav" onKeyDown={onNavKey}>
               {navGroups.map((g) => (

@@ -8,6 +8,7 @@ vi.mock("@tauri-apps/api/app", () => ({ getVersion: () => getVersion() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: (u: string) => openUrl(u) }));
 
 import { aboutSection, REPO_URL, SettingsPage, type SettingSection } from "./Settings";
+import { TooltipLayer } from "./Tooltip";
 
 beforeEach(() => {
   getVersion.mockReset().mockResolvedValue("0.2.0");
@@ -107,6 +108,9 @@ describe("SettingsPage", () => {
     fireEvent.change(search(), { target: { value: "없는설정" } });
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(screen.getAllByText("‘없는설정’와 일치하는 설정이 없습니다")).toHaveLength(2);
+    expect(search().getAttribute("aria-expanded")).toBe("false");
+    expect(search().hasAttribute("aria-controls")).toBe(false);
+    expect(screen.getByRole("status").textContent).toContain("일치하는 설정이 없습니다");
   });
 
   it("↑ ↓ pick a hit and Enter opens its category with that row focused", () => {
@@ -156,6 +160,19 @@ describe("SettingsPage", () => {
     window.removeEventListener("keydown", board);
     // The board's own handler sees each handled key as already taken.
     expect(board.mock.results.filter((r) => r.value === false)).toHaveLength(1);
+  });
+
+  it("one Esc closes the page even while a control's tooltip is showing", () => {
+    const onClose = vi.fn();
+    // As in the app, the tooltip layer is listening before the page opens.
+    const { rerender } = render(<TooltipLayer />);
+    rerender(<><TooltipLayer /><SettingsPage sections={sections()} onClose={onClose} /></>);
+    const back = screen.getByRole("button", { name: "보드로 돌아가기" });
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => back.focus());
+    expect(document.querySelector("[role=tooltip]:not([hidden])")?.textContent).toBe("보드로 돌아가기 (Esc · ⌘,)");
+    fireEvent.keyDown(back, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("leaves Esc to a focused terminal", () => {
