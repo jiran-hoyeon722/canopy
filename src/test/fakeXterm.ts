@@ -40,6 +40,10 @@ export class FakeTerm {
   type(d: string) {
     this.data.forEach((cb) => cb(d));
   }
+  input(d: string) {
+    this.type(d);
+  }
+  buffer = { active: { cursorX: 0, cursorY: 0, baseY: 0, viewportY: 0 } };
   write(d: string, cb?: () => void) {
     this.written.push(d);
     cb?.();
