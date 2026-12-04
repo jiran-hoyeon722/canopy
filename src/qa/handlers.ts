@@ -101,9 +101,9 @@ export function createHandlers(world: World): Record<string, Handler> {
       await jitter(30, 120);
       return diffFor(repoAt(world, path), String(sha), compareTo as string | null);
     },
-    diff_sides: async ({ path, sha, compareTo, file }) => {
+    diff_sides: async ({ path, sha, compareTo, file, oldFile }) => {
       await jitter(10, 60);
-      const entry = diffFor(repoAt(world, path), String(sha), compareTo as string | null).find((f) => f.path === file);
+      const entry = diffFor(repoAt(world, path), String(sha), compareTo as string | null).find((f) => f.path === file && (f.oldPath ?? null) === (oldFile ?? null));
       if (!entry) throw `diff에 없는 파일입니다: ${String(file)}`;
       return sidesFor(entry);
     },

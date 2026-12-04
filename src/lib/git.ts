@@ -83,9 +83,9 @@ export interface DiffSides {
   new: string | null;
 }
 
-// Same `sha`/`compareTo` as commitDiff; `file` must be one of the paths that diff returned.
-export const diffSides = (path: string, sha: string, compareTo: string | null, file: string) =>
-  invoke<DiffSides>("diff_sides", { path, sha, compareTo, file });
+// Same `sha`/`compareTo` as commitDiff; `file` (and `oldFile`, its path before a rename) as that diff returned them.
+export const diffSides = (path: string, sha: string, compareTo: string | null, file: string, oldFile: string | null) =>
+  invoke<DiffSides>("diff_sides", { path, sha, compareTo, file, oldFile });
 
 export type EditorApp = "code" | "cursor";
 

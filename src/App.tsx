@@ -8,7 +8,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
 import { ThemePanel } from "./components/ThemePanel";
 import { TooltipLayer } from "./components/Tooltip";
-import { APP_NAMES, BUILTIN_THEMES, diffFontHint, normalizeChoice, refreshEditors, setFollowFont, setThemeChoice, useDiffAppearance } from "./lib/editorTheme";
+import { APP_NAMES, BUILTIN_THEMES, diffFontHint, ensureEditors, normalizeChoice, refreshEditors, setFollowFont, setThemeChoice, useDiffAppearance } from "./lib/editorTheme";
 import { aboutSection, FontSizeControl, ModalDialog, SettingsPage, type SettingSection } from "./components/Settings";
 import { formatAgo } from "./lib/time";
 import { applyOrder, sortPaths, type SortMode } from "./lib/order";
@@ -128,6 +128,11 @@ export default function App() {
   useEffect(() => {
     if (settings) void refreshEditors();
   }, [settings]);
+  // Read once the board has settled, so the first diff already opens in the editor's font.
+  useEffect(() => {
+    const t = setTimeout(ensureEditors, 800);
+    return () => clearTimeout(t);
+  }, []);
   const [toast, setToast] = useState<Toast | null>(null);
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -832,7 +837,7 @@ export default function App() {
           },
           {
             id: "diffFont", label: "에디터 글꼴 따르기", keywords: ["font", "글꼴", "폰트", "ligature", "합자", "vscode"],
-            hint: diffFontHint(diffLook.fontSource),
+            hint: diffFontHint(diffLook.fontSource, diffLook.followFont),
             control: <input type="checkbox" className="set-check" aria-label="에디터 글꼴 따르기" checked={diffLook.followFont} onChange={(e) => setFollowFont(e.target.checked)} />,
           },
         ],

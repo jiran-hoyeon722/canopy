@@ -41,13 +41,25 @@ function getWorker(): Worker | null {
   return worker;
 }
 
-export function tokenize(req: Omit<HighlightRequest, "id">): Promise<HighlightResponse> {
+export interface CancelRequest {
+  cancel: number;
+}
+
+// Aborting drops the job if the worker has not reached it yet (or stops it between the two sides), so a file the
+// user already left does not hold up the next one.
+export function tokenize(req: Omit<HighlightRequest, "id">, signal?: AbortSignal): Promise<HighlightResponse> {
   const w = getWorker();
   if (!w) return Promise.resolve({ id: -1, ok: false, docs: [], fg: "", error: "no worker" });
+  if (signal?.aborted) return Promise.resolve({ id: -1, ok: false, docs: [], fg: "", error: "cancelled" });
   const id = ++seq;
   return new Promise((resolve) => {
     waiting.set(id, resolve);
     w.postMessage({ ...req, id });
+    signal?.addEventListener("abort", () => {
+      if (!waiting.delete(id)) return;
+      w.postMessage({ cancel: id } satisfies CancelRequest);
+      resolve({ id, ok: false, docs: [], fg: "", error: "cancelled" });
+    }, { once: true });
   });
 }
 

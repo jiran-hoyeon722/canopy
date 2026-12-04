@@ -77,12 +77,13 @@ pub fn editor_dirs(app: &str, home: &Path) -> Result<EditorDirs, String> {
     Ok(EditorDirs { settings: settings_dir.join("User/settings.json"), bundles, own_bundles, extensions: home.join(ext).join("extensions") })
 }
 
-/// The folders theme files may be read from. Paths are canonicalized first, so `..` and symlinks cannot leave them.
+/// The folders theme files may be read from: the extension folders only, never the rest of the editor's User folder.
+/// Paths are canonicalized first, so `..` and symlinks cannot leave them.
 pub struct Roots(Vec<PathBuf>);
 
 impl Roots {
     pub fn new(dirs: &EditorDirs) -> Roots {
-        let mut all = vec![dirs.settings.parent().map(Path::to_path_buf).unwrap_or_default(), dirs.extensions.clone()];
+        let mut all = vec![dirs.extensions.clone()];
         all.extend(dirs.bundles.iter().cloned());
         Roots(all.into_iter().filter_map(|p| p.canonicalize().ok()).collect())
     }
@@ -103,6 +104,20 @@ impl Roots {
         }
         fs::read_to_string(&real).map_err(|e| format!("{}: {e}", path.display()))
     }
+}
+
+/// settings.json at its fixed path. It may be a symlink (into a dotfiles repo, say); its path is not taken from any file.
+/// Ok(None) when there is none.
+fn read_settings(path: &Path) -> Result<Option<String>, String> {
+    let meta = match fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return Err("일반 파일이 아니거나 너무 큽니다".into());
+    }
+    fs::read_to_string(path).map(Some).map_err(|e| e.to_string())
 }
 
 // Relative paths from theme files may only go down: an absolute path or a `..` is refused before any lookup.
@@ -388,15 +403,12 @@ pub fn resolve(app: &str, dirs: &EditorDirs, dark: bool) -> EditorTheme {
         font_size: None,
         font_ligatures: Value::Null,
     };
-    let settings = match roots.read(&dirs.settings) {
-        Ok(text) => match parse_jsonc(&text) {
-            Ok(v) => v,
-            Err(e) => {
-                out.problem = Some(format!("settings.json을 읽지 못했습니다: {e}"));
-                Value::Null
-            }
-        },
-        Err(_) => Value::Null,
+    let settings = match read_settings(&dirs.settings).and_then(|t| t.map(|t| parse_jsonc(&t)).transpose()) {
+        Ok(v) => v.unwrap_or(Value::Null),
+        Err(e) => {
+            out.problem = Some(format!("settings.json을 읽지 못했습니다: {e}"));
+            Value::Null
+        }
     };
     out.font_family = setting_str(&settings, "editor.fontFamily");
     out.font_size = settings.get("editor.fontSize").and_then(Value::as_f64).filter(|s| *s >= 6.0 && *s <= 100.0);
@@ -616,6 +628,37 @@ mod tests {
             std::os::unix::fs::symlink(&secret, root.join("bundle/theme-defaults/themes/link.json")).unwrap();
             assert!(roots.read(&root.join("bundle/theme-defaults/themes/link.json")).is_err(), "a symlink out of the roots");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_a_symlinked_settings_file_but_no_other_user_file() {
+        let root = temp();
+        let dirs = setup(&root);
+        write(&root.join("dotfiles/settings.json"), r##"{ "workbench.colorTheme": "Dark+", "editor.fontSize": 15 }"##);
+        fs::create_dir_all(dirs.settings.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(root.join("dotfiles/settings.json"), &dirs.settings).unwrap();
+        let t = resolve("code", &dirs, true);
+        assert_eq!(t.problem, None);
+        assert_eq!(t.setting.as_deref(), Some("Dark+"));
+        assert_eq!(t.font_size, Some(15.0));
+
+        // Other files in User/ are not theme roots, even through a symlink from an extension folder.
+        write(&root.join("User/other.json"), r##"{ "colors": { "leak": "yes" } }"##);
+        let roots = Roots::new(&dirs);
+        assert!(roots.read(&root.join("User/other.json")).is_err());
+        std::os::unix::fs::symlink(root.join("User/other.json"), root.join("bundle/theme-defaults/themes/user.json")).unwrap();
+        assert!(roots.read(&root.join("bundle/theme-defaults/themes/user.json")).is_err());
+    }
+
+    #[test]
+    fn reports_an_unreadable_settings_file() {
+        let root = temp();
+        let dirs = setup(&root);
+        fs::create_dir_all(&dirs.settings).unwrap();
+        let t = resolve("code", &dirs, true);
+        assert!(t.problem.unwrap().contains("settings.json"));
+        assert!(t.theme.is_none() || t.setting.is_some());
     }
 
     #[test]

@@ -37,6 +37,31 @@ export function langFor(path: string): string | null {
   return BY_EXT[name.slice(dot + 1).replace("-", "_")] ?? null;
 }
 
+const EMBED_ALIAS: Record<string, string> = {
+  shell: "shellscript", js: "javascript", ts: "typescript", py: "python", rb: "ruby", golang: "go",
+  "c++": "cpp", objc: "objective-c", "c#": "csharp", dockerfile: "docker", makefile: "make", gql: "graphql",
+};
+
+const FENCE = /^[ \t]*(?:`{3,}|~{3,})[ \t]*\{?\.?([\w+#.-]+)/gm;
+const LANG_ATTR = /\blang=["']([\w-]+)["']/g;
+
+/**
+ * Languages that Markdown fences or `<style lang="scss">`-style attributes in `code` name, as grammar ids `known`
+ * accepts. Those grammars load the embedded ones only when asked, so the worker loads these first.
+ */
+export function embeddedLangs(code: string, known: (id: string) => boolean): string[] {
+  const out = new Set<string>();
+  for (const re of [FENCE, LANG_ATTR]) {
+    for (const m of code.matchAll(re)) {
+      const name = m[1].toLowerCase();
+      const id = [name, EMBED_ALIAS[name], BY_EXT[name], BY_NAME[name]].find((v) => v && known(v));
+      if (id) out.add(id);
+      if (out.size >= 12) return [...out];
+    }
+  }
+  return [...out];
+}
+
 /** What to tokenize for one side of a diff: `code`, then the tokens of lines `want` go to patch lines `at`. */
 export interface SidePlan {
   code: string;

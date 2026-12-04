@@ -67,6 +67,7 @@ describe("editor font", () => {
     expect(diffFontHint(editor({ fontFamily: "'Fira Code', monospace", fontSize: 13, fontLigatures: false }))).toBe("VS Code: Fira Code 13px 합자 끔");
     expect(diffFontHint(editor({ fontFamily: null }))).toContain("앱 기본 글꼴");
     expect(diffFontHint(null)).toContain("앱 기본 글꼴");
+    expect(diffFontHint(editor(), false)).toBe("앱 기본 글꼴 사용 중 · 켜면 VS Code: D2Coding ligature 합자 켬");
   });
 });
 
@@ -88,5 +89,16 @@ describe("appearanceOf", () => {
 
   it("borrows the installed editor's font for a built-in theme", () => {
     expect(appearanceOf({ choice: "dark-plus", followFont: true, editors, loaded: true }).fontSource?.app).toBe("code");
+  });
+
+  it("takes the other editor's font when the chosen one has none", () => {
+    const gone: Editors = { code: editor(), cursor: editor({ app: "cursor", installed: false, theme: null, fontFamily: null, fontSize: null }) };
+    const look = appearanceOf({ choice: "cursor", followFont: true, editors: gone, loaded: true });
+    expect(look.theme?.key).toBe("builtin:dark-modern");
+    expect(look.fontSource?.app).toBe("code");
+    expect(look.font?.family).toContain("D2Coding");
+    const none = appearanceOf({ choice: "cursor", followFont: true, editors: { cursor: gone.cursor }, loaded: true });
+    expect(none.fontSource?.app).toBe("cursor");
+    expect(none.font).toBeNull();
   });
 });

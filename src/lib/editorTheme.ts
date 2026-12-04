@@ -160,8 +160,10 @@ export function appearanceOf(s: Snapshot): DiffAppearance {
   const choice = s.choice ?? (s.loaded ? autoChoice(s.editors) : "code");
   const needsEditors = choice === "code" || choice === "cursor";
   const theme = needsEditors && !s.loaded ? null : activeTheme(choice, s.editors);
-  const fontApp: EditorApp = needsEditors ? choice : autoChoice(s.editors) === "cursor" ? "cursor" : "code";
-  const fontSource = s.editors[fontApp] ?? null;
+  const first: EditorApp = needsEditors ? choice : autoChoice(s.editors) === "cursor" ? "cursor" : "code";
+  // The chosen editor may have no font settings (Cursor gone, say); the other editor's are the next best guess.
+  const order: EditorApp[] = first === "code" ? ["code", "cursor"] : ["cursor", "code"];
+  const fontSource = order.map((app) => s.editors[app]).find((t) => editorFont(t)) ?? s.editors[first] ?? null;
   return { choice, editors: s.editors, loaded: s.loaded, theme, followFont: s.followFont, font: s.followFont ? editorFont(fontSource) : null, fontSource };
 }
 
@@ -180,9 +182,10 @@ export function useDiffAppearance(): DiffAppearance {
 }
 
 /** One line for the settings page: which font the diff takes from the editor. */
-export function diffFontHint(t: EditorTheme | null): string {
+export function diffFontHint(t: EditorTheme | null, on = true): string {
   if (!t?.fontFamily && !t?.fontSize) return `${t ? APP_NAMES[t.app] : "에디터"} 글꼴 설정이 없어 앱 기본 글꼴을 씁니다`;
   const first = t.fontFamily?.split(",")[0].trim().replace(/^['"]|['"]$/g, "");
   const lig = t.fontLigatures === true || (typeof t.fontLigatures === "string" && t.fontLigatures.trim()) ? "합자 켬" : "합자 끔";
-  return [`${APP_NAMES[t.app]}:`, first ?? "기본 글꼴", t.fontSize ? `${t.fontSize}px` : null, lig].filter(Boolean).join(" ");
+  const desc = [`${APP_NAMES[t.app]}:`, first ?? "기본 글꼴", t.fontSize ? `${t.fontSize}px` : null, lig].filter(Boolean).join(" ");
+  return on ? desc : `앱 기본 글꼴 사용 중 · 켜면 ${desc}`;
 }

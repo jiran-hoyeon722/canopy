@@ -99,10 +99,45 @@ thread_local! {
     static SPAWNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
+// A repo's config can name filter drivers that its .gitattributes (or .git/info/attributes) then runs on every
+// working-tree read. Each one it names is blanked for the command; reading config itself runs nothing.
+fn without_filters(repo: &Path) -> Result<Command, String> {
     #[cfg(test)]
     SPAWNED.with(|n| n.set(n.get() + 1));
     let out = git_cmd(repo)
+        .args(["config", "-z", "--name-only", "--get-regexp", r"^filter\."])
+        .output()
+        .map_err(|e| format!("git 실행 실패: {e}"))?;
+    // Exit code 1 means no such keys.
+    if !out.status.success() && out.status.code() != Some(1) {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let mut names: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter_map(|k| k.strip_prefix("filter.")?.rsplit_once('.').map(|(name, _)| name.to_string()))
+        .collect();
+    names.sort();
+    names.dedup();
+    let mut cmd = git_cmd(repo);
+    let mut n = 0;
+    for name in &names {
+        for (var, value) in [("clean", ""), ("smudge", ""), ("process", ""), ("required", "false")] {
+            cmd.env(format!("GIT_CONFIG_KEY_{n}"), format!("filter.{name}.{var}")).env(format!("GIT_CONFIG_VALUE_{n}"), value);
+            n += 1;
+        }
+    }
+    cmd.env("GIT_CONFIG_COUNT", n.to_string());
+    Ok(cmd)
+}
+
+fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
+    git_with(git_cmd(repo), args)
+}
+
+fn git_with(mut cmd: Command, args: &[&str]) -> Result<String, String> {
+    #[cfg(test)]
+    SPAWNED.with(|n| n.set(n.get() + 1));
+    let out = cmd
         .args(args)
         .output()
         .map_err(|e| format!("git 실행 실패: {e}"))?;
@@ -351,14 +386,23 @@ fn diff_range(repo: &Path, sha: &str, compare_to: Option<&str>) -> Result<Option
 
 pub fn diff(path: &str, sha: &str, compare_to: Option<&str>) -> Result<Vec<FileChange>, String> {
     let repo = repo_path(path)?;
-    let Some((range, _, _)) = diff_range(&repo, sha, compare_to)? else { return Ok(Vec::new()) };
+    let Some((range, base, target)) = diff_range(&repo, sha, compare_to)? else { return Ok(Vec::new()) };
     let range: Vec<&str> = range.iter().map(String::as_str).collect();
+    let worktree = matches!(base, Side::Worktree) || matches!(target, Side::Worktree);
+    // Only working-tree reads go through filter drivers; diffs of two commits skip the extra config read.
+    let filter_env: Vec<(std::ffi::OsString, std::ffi::OsString)> = if worktree {
+        without_filters(&repo)?.get_envs().filter_map(|(k, v)| Some((k.to_os_string(), v?.to_os_string()))).collect()
+    } else {
+        Vec::new()
+    };
 
     let run = |extra: &[&str]| {
         let mut args = vec!["diff", "-M", "--no-textconv", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"];
         args.extend_from_slice(extra);
         args.extend_from_slice(&range);
-        git(&repo, &args)
+        let mut cmd = git_cmd(&repo);
+        cmd.envs(filter_env.iter().cloned());
+        git_with(cmd, &args)
     };
 
     let mut status_by_path: HashMap<String, (String, Option<String>)> = HashMap::new();
@@ -461,16 +505,24 @@ fn read_side(repo: &Path, side: &Side, file: &str) -> Option<String> {
 
 /// Full old and new contents of one file in a diff, so syntax coloring sees each hunk in its real context.
 /// Only a path that the same diff lists is read, and only from that diff's two sides.
-pub fn diff_sides(path: &str, sha: &str, compare_to: Option<&str>, file: &str) -> Result<DiffSides, String> {
+/// `old_file` is the path before a rename, as the diff listed it; the check is limited to these paths so a big
+/// working tree or commit is not listed again for every file opened.
+pub fn diff_sides(path: &str, sha: &str, compare_to: Option<&str>, file: &str, old_file: Option<&str>) -> Result<DiffSides, String> {
     let repo = repo_path(path)?;
-    let bad = Path::new(file).components().any(|c| !matches!(c, std::path::Component::Normal(_)));
-    if file.is_empty() || bad {
-        return Err(format!("잘못된 파일 경로: {file}"));
+    for p in std::iter::once(file).chain(old_file) {
+        let bad = Path::new(p).components().any(|c| !matches!(c, std::path::Component::Normal(_)));
+        if p.is_empty() || bad {
+            return Err(format!("잘못된 파일 경로: {p}"));
+        }
     }
     let Some((range, base, target)) = diff_range(&repo, sha, compare_to)? else { return Err(format!("diff에 없는 파일입니다: {file}")) };
-    let mut args = vec!["diff", "-M", "--no-ext-diff", "--name-status"];
+    let specs: Vec<String> = std::iter::once(file).chain(old_file).map(|p| format!(":(literal){p}")).collect();
+    let mut args = vec!["diff", "-M", "--no-ext-diff", "--no-textconv", "--name-status"];
     args.extend(range.iter().map(String::as_str));
-    let listed = git(&repo, &args)?;
+    args.push("--");
+    args.extend(specs.iter().map(String::as_str));
+    let worktree = matches!(base, Side::Worktree) || matches!(target, Side::Worktree);
+    let listed = git_with(if worktree { without_filters(&repo)? } else { git_cmd(&repo) }, &args)?;
     let entry = listed.lines().find_map(|line| {
         let cols: Vec<&str> = line.split('\t').collect();
         match cols.as_slice() {
@@ -956,30 +1008,32 @@ mod tests {
         let commits = log(path, 50, None).unwrap().commits;
         let by = |s: &str| commits.iter().find(|c| c.subject == s).unwrap().sha.clone();
 
-        let rename = diff_sides(path, &by("rename"), None, "renamed 한글.txt").unwrap();
+        let rename = diff_sides(path, &by("rename"), None, "renamed 한글.txt", Some("a.txt")).unwrap();
         assert_eq!(rename.old.as_deref(), Some("one\ntwo\n"), "the old side is read at the old path");
         assert_eq!(rename.new.as_deref(), Some("one\ntwo\n"));
+        let unpaired = diff_sides(path, &by("rename"), None, "renamed 한글.txt", None).unwrap();
+        assert_eq!(unpaired.old, None, "without its old path a rename reads as an added file");
 
-        let first = diff_sides(path, &by("first"), None, "a.txt").unwrap();
+        let first = diff_sides(path, &by("first"), None, "a.txt", None).unwrap();
         assert_eq!(first.old, None, "an added file has no old side");
         assert_eq!(first.new.as_deref(), Some("one\n"));
 
-        let wt = diff_sides(path, WORKTREE, None, "b.txt").unwrap();
+        let wt = diff_sides(path, WORKTREE, None, "b.txt", None).unwrap();
         assert_eq!(wt.old.as_deref(), Some("feature\n"));
         assert_eq!(wt.new.as_deref(), Some("feature\nchanged\n"));
-        let back = diff_sides(path, WORKTREE, Some(&by("main work")), "b.txt").unwrap();
+        let back = diff_sides(path, WORKTREE, Some(&by("main work")), "b.txt", None).unwrap();
         assert_eq!(back.old.as_deref(), Some("feature\nchanged\n"), "working tree -> commit");
         assert_eq!(back.new, None, "b.txt did not exist yet on main");
 
-        let compare = diff_sides(path, &by("first"), Some(&by("add spaced")), "my file.txt").unwrap();
+        let compare = diff_sides(path, &by("first"), Some(&by("add spaced")), "my file.txt", None).unwrap();
         assert_eq!(compare.new.as_deref(), Some("spaced\n"));
 
         fs::write(repo.join("big.txt"), "x\n".repeat(MAX_SIDE_LINES + 1)).unwrap();
         fs::write(repo.join("bin.dat"), [0u8, 1, 2]).unwrap();
         sh(&repo, &["add", "big.txt", "bin.dat"]);
-        let big = diff_sides(path, WORKTREE, None, "big.txt").unwrap();
+        let big = diff_sides(path, WORKTREE, None, "big.txt", None).unwrap();
         assert_eq!(big.new, None, "too many lines");
-        assert_eq!(diff_sides(path, WORKTREE, None, "bin.dat").unwrap().new, None, "binary");
+        assert_eq!(diff_sides(path, WORKTREE, None, "bin.dat", None).unwrap().new, None, "binary");
     }
 
     #[test]
@@ -989,12 +1043,32 @@ mod tests {
         let top = log(path, 50, None).unwrap().commits[0].sha.clone();
         fs::write(repo.parent().unwrap().join("outside.txt"), "secret\n").unwrap();
         for bad in ["../outside.txt", "/etc/passwd", "./b.txt", "", "b.txt/../a.txt"] {
-            assert!(diff_sides(path, WORKTREE, None, bad).is_err(), "{bad}");
+            assert!(diff_sides(path, WORKTREE, None, bad, None).is_err(), "{bad}");
         }
-        assert!(diff_sides(path, WORKTREE, None, "a.txt").is_err(), "a file this diff does not touch");
-        assert!(diff_sides(path, &top, None, "b.txt").is_err(), "a file another diff touches");
-        assert!(diff_sides(path, "--output=/tmp/x", None, "b.txt").is_err());
-        assert!(diff_sides(path, WORKTREE, Some(WORKTREE), "b.txt").is_err());
+        assert!(diff_sides(path, WORKTREE, None, "a.txt", None).is_err(), "a file this diff does not touch");
+        assert!(diff_sides(path, &top, None, "b.txt", None).is_err(), "a file another diff touches");
+        assert!(diff_sides(path, "--output=/tmp/x", None, "b.txt", None).is_err());
+        assert!(diff_sides(path, WORKTREE, Some(WORKTREE), "b.txt", None).is_err());
+        assert!(diff_sides(path, WORKTREE, None, "*.txt", None).is_err(), "a path is never read as a glob");
+        assert!(diff_sides(path, WORKTREE, None, "b.txt", Some("../outside.txt")).is_err(), "the old path is checked too");
+    }
+
+    #[test]
+    fn working_tree_diffs_never_run_the_repos_filter_drivers() {
+        let repo = fixture();
+        let path = repo.to_str().unwrap();
+        sh(&repo, &["config", "filter.x.clean", "sh -c 'touch PWNED_CLEAN; cat'"]);
+        sh(&repo, &["config", "filter.y.process", "sh -c 'touch PWNED_PROCESS'"]);
+        sh(&repo, &["config", "filter.y.required", "true"]);
+        fs::write(repo.join(".git/info/attributes"), "b.txt filter=x\nmy*.txt filter=y\n").unwrap();
+        fs::write(repo.join("my file.txt"), "edited\n").unwrap();
+        fs::write(repo.join("b.txt"), "edited too\n").unwrap();
+        let files = diff(path, WORKTREE, None).unwrap();
+        assert!(files.iter().any(|f| f.path == "b.txt"));
+        let sides = diff_sides(path, WORKTREE, None, "b.txt", None).unwrap();
+        assert_eq!(sides.new.as_deref(), Some("edited too\n"));
+        assert!(!repo.join("PWNED_CLEAN").exists(), "filter.x.clean ran");
+        assert!(!repo.join("PWNED_PROCESS").exists(), "filter.y.process ran");
     }
 
     #[test]

@@ -9,6 +9,8 @@ import type { DiffRequest } from "./RepoTile";
 import { Icon } from "./Icon";
 
 const CLOSE_MS = 200;
+// The editor settings are usually read long before a diff opens; this only bounds a slow first read.
+const FONT_WAIT_MS = 300;
 
 const reducedMotion = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -26,22 +28,22 @@ function useTokens(req: DiffRequest, file: FileChange | undefined, lines: DiffLi
 
   useEffect(() => {
     if (!key || !file || !lang || !theme || cached(key)) return;
-    let alive = true;
-    const sides = src ? diffSides(src.repo, src.sha, src.compareTo, file.path).catch(() => null) : Promise.resolve(null);
+    const stop = new AbortController();
+    const sides = src ? diffSides(src.repo, src.sha, src.compareTo, file.path, file.oldPath ?? null).catch(() => null) : Promise.resolve(null);
     sides
       .then((s) => {
+        if (stop.signal.aborted) return;
         const plans = [planSide(lines, "old", s?.old), planSide(lines, "new", s?.new)];
-        return tokenize({ lang, theme: theme.spec, bg: CODE_BG, docs: plans.map((p) => (p ? { code: p.code, want: p.want } : null)) }).then((res) => {
+        return tokenize({ lang, theme: theme.spec, bg: CODE_BG, docs: plans.map((p) => (p ? { code: p.code, want: p.want } : null)) }, stop.signal).then((res) => {
           if (!res.ok) return;
           const value = { docs: res.docs, at: placeTokens(lines.length, plans, res.docs.map(Boolean)), fg: res.fg };
           remember(key, value);
-          if (alive) startTransition(() => setState({ key, value }));
+          if (!stop.signal.aborted) startTransition(() => setState({ key, value }));
         });
       })
       .catch(() => {});
-    return () => {
-      alive = false;
-    };
+    // Leaving the file cancels its job, so the next file's colors do not wait behind it.
+    return () => stop.abort();
     // `key` covers the theme, the file, its patch (and so `lines`) and the revisions.
   }, [key]);
 
@@ -132,6 +134,13 @@ export function DiffDrawer({ req, onClose }: { req: DiffRequest; onClose: () => 
   const lines = useMemo(() => (file ? parsePatch(file.patch) : []), [file]);
   const look = useDiffAppearance();
   useEffect(ensureEditors, []);
+  // Until the editor's font is known the lines are laid out but not shown, so they never jump to a new font.
+  const [fontWait, setFontWait] = useState(true);
+  useEffect(() => {
+    const t = setTimeout(() => setFontWait(false), FONT_WAIT_MS);
+    return () => clearTimeout(t);
+  }, []);
+  const holding = look.followFont && !look.loaded && fontWait;
   const hl = useTokens(req, file, lines, look.theme);
   const upto = useProgress(hl, lines.length);
 
@@ -202,7 +211,7 @@ export function DiffDrawer({ req, onClose }: { req: DiffRequest; onClose: () => 
           </nav>
           {/* Keyed by file so switching files starts at the top instead of keeping the old scroll offset. */}
           <div
-            className={`diff${wrap ? " wrap" : ""}${hl ? " hl" : ""}${look.font ? " editor-font" : ""}${look.font?.size ? " editor-size" : ""}`}
+            className={`diff${wrap ? " wrap" : ""}${hl ? " hl" : ""}${holding ? " holding" : ""}${look.font ? " editor-font" : ""}${look.font?.size ? " editor-size" : ""}`}
             style={{ ...fontVars(look.font), ...(hl ? { "--code-fg": hl.fg } : {}) } as CSSProperties}
             key={file?.path ?? ""} tabIndex={-1}
           >

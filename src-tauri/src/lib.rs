@@ -35,8 +35,8 @@ async fn commit_diff(path: String, sha: String, compare_to: Option<String>) -> R
 }
 
 #[tauri::command]
-async fn diff_sides(path: String, sha: String, compare_to: Option<String>, file: String) -> Result<DiffSides, String> {
-    blocking(move || git::diff_sides(&path, &sha, compare_to.as_deref(), &file)).await
+async fn diff_sides(path: String, sha: String, compare_to: Option<String>, file: String, old_file: Option<String>) -> Result<DiffSides, String> {
+    blocking(move || git::diff_sides(&path, &sha, compare_to.as_deref(), &file, old_file.as_deref())).await
 }
 
 // Read-only: the editor's settings.json and theme files, never anything outside its known folders.

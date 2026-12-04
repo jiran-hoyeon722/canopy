@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parsePatch } from "./diff";
 import { LANG_LOADERS } from "./shikiLoaders";
-import { contrast, hashText, LANGS, langFor, packTokens, placeTokens, planSide, readableColor, unpackLine } from "./tokens";
+import { contrast, embeddedLangs, hashText, LANGS, langFor, packTokens, placeTokens, planSide, readableColor, unpackLine } from "./tokens";
 
 const PATCH = [
   "@@ -2,3 +2,3 @@",
@@ -36,6 +36,17 @@ describe("langFor", () => {
 
   it("has a grammar loader for every language it can pick", () => {
     for (const lang of LANGS) expect(LANG_LOADERS, lang).toHaveProperty([lang]);
+  });
+});
+
+describe("embeddedLangs", () => {
+  const known = (id: string) => ["shellscript", "typescript", "json", "scss", "rust"].includes(id);
+  it("finds the grammars Markdown fences and lang attributes name", () => {
+    const md = "# x\n\n```sh\npnpm i\n```\n\n  ~~~ts title=a\nlet a\n~~~\n```{.json}\n{}\n```\n```\nplain\n```\n```cobol\n```\n";
+    expect(embeddedLangs(md, known)).toEqual(["shellscript", "typescript", "json"]);
+    expect(embeddedLangs('<style lang="scss">\n</style>', known)).toEqual(["scss"]);
+    expect(embeddedLangs("```Rust\n```\n```rs\n```", known)).toEqual(["rust"]);
+    expect(embeddedLangs("no fences", known)).toEqual([]);
   });
 });
 
