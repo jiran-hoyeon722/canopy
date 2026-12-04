@@ -5,6 +5,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import "@xterm/xterm/css/xterm.css";
 import { Icon } from "./Icon";
+import { attachHangulIme } from "../lib/hangulIme";
 import {
   ackTerminal, clampHeight, closeTerminal, isTerminalToggle, openTerminal, resizeTerminal, writeTerminal, TERMINAL_ATTR, TERM_MIN_H, XTERM_THEME,
   type TermState, type TermTab,
@@ -58,6 +59,8 @@ function TerminalView({ tab, visible, onDismiss }: ViewProps) {
     let id: string | null = null;
     let disposed = false;
     let exited = false;
+    // Keys typed while the session is still opening are sent once it is open instead of being dropped.
+    let early = "";
     let unacked = 0;
     let ackQueued = false;
     const flushAcks = () => {
@@ -91,6 +94,31 @@ function TerminalView({ tab, visible, onDismiss }: ViewProps) {
     term.onData((d) => {
       if (exited) dismiss.current(tab.key);
       else if (id) writeTerminal(id, d).catch(() => {});
+      else early += d;
+    });
+
+    const preedit = document.createElement("span");
+    preedit.className = "term-preedit";
+    preedit.hidden = true;
+    el.appendChild(preedit);
+    const detachIme = attachHangulIme(el, {
+      send: (text) => term.input(text, true),
+      show: (text) => {
+        preedit.textContent = text;
+        preedit.hidden = !text;
+        if (!text) return;
+        // Drawn over the cursor cell, as xterm draws its own composition view.
+        const screen = el.querySelector<HTMLElement>(".xterm-screen");
+        if (!screen) return;
+        const buf = term.buffer.active;
+        const cw = screen.clientWidth / term.cols;
+        const ch = screen.clientHeight / term.rows;
+        const box = el.getBoundingClientRect();
+        const s = screen.getBoundingClientRect();
+        preedit.style.left = `${s.left - box.left + buf.cursorX * cw}px`;
+        preedit.style.top = `${s.top - box.top + (buf.baseY - buf.viewportY + buf.cursorY) * ch}px`;
+        preedit.style.lineHeight = preedit.style.height = `${ch}px`;
+      },
     });
     term.onResize(({ cols, rows }) => {
       if (id) resizeTerminal(id, cols, rows).catch(() => {});
@@ -114,6 +142,8 @@ function TerminalView({ tab, visible, onDismiss }: ViewProps) {
         }
         id = sid;
         flushAcks();
+        if (early) writeTerminal(sid, early).catch(() => {});
+        early = "";
         // A fit that ran while the session was opening never reached the pty.
         if (term.cols !== opened.cols || term.rows !== opened.rows) resizeTerminal(sid, term.cols, term.rows).catch(() => {});
       },
@@ -135,6 +165,7 @@ function TerminalView({ tab, visible, onDismiss }: ViewProps) {
       disposed = true;
       clearTimeout(timer);
       ro?.disconnect();
+      detachIme();
       if (id) closeTerminal(id).catch(() => {});
       live.current = null;
       term.dispose();

@@ -122,6 +122,35 @@ describe("TerminalPanel", () => {
     expect(calls("terminal_resize")).toEqual([{ id: "t9", cols: 132, rows: 40 }]);
   });
 
+  it("keys typed while the session is still opening reach the shell once it is open", async () => {
+    let resolve: (id: string) => void = () => {};
+    ipc.invoke.mockImplementation((cmd: string) => (cmd === "terminal_open" ? new Promise((r) => (resolve = r)) : Promise.resolve()));
+    render(<Harness initial={addTab(EMPTY_TERMS, "/w/web", "web")} />);
+    FakeTerm.all[0].type("l");
+    FakeTerm.all[0].type("s");
+    expect(calls("terminal_write")).toEqual([]);
+    await act(async () => resolve("t9"));
+    FakeTerm.all[0].type("\r");
+    expect(calls("terminal_write")).toEqual([{ id: "t9", data: "ls" }, { id: "t9", data: "\r" }]);
+  });
+
+  it("Korean typed through WebKit's IME reaches the shell as whole syllables, shown over the cursor meanwhile", async () => {
+    render(<Harness initial={addTab(EMPTY_TERMS, "/w/web", "web")} />);
+    await act(async () => {});
+    const ta = FakeTerm.all[0].textarea!;
+    const change = (inputType: string, data: string) => ta.dispatchEvent(new InputEvent("input", { inputType, data, bubbles: true }));
+    change("insertText", "ㅎ");
+    change("insertReplacementText", "하");
+    const preedit = document.querySelector<HTMLElement>(".term-preedit")!;
+    expect(preedit.hidden).toBe(false);
+    expect(preedit.textContent).toBe("하");
+    change("insertText", "ㄴ");
+    change("insertReplacementText", "나");
+    fireEvent.keyDown(ta, { key: "Enter", keyCode: 13 });
+    expect(calls("terminal_write")).toEqual([{ id: "t1", data: "하" }, { id: "t1", data: "나" }]);
+    expect(preedit.hidden).toBe(true);
+  });
+
   it("hiding the panel keeps the sessions alive", async () => {
     render(<Harness initial={twoTabs()} />);
     await act(async () => {});

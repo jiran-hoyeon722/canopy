@@ -35,8 +35,9 @@ impl Spawn {
     }
 }
 
-// Output is coalesced for up to BATCH_WAIT or BATCH_MAX bytes per message, and at most MAX_INFLIGHT
-// messages may wait for the webview's ack, so `yes` cannot flood the IPC queue or xterm's buffer.
+// Output that follows other output within BATCH_WAIT is coalesced for up to BATCH_WAIT or BATCH_MAX bytes per message,
+// and at most MAX_INFLIGHT messages may wait for the webview's ack, so `yes` cannot flood the IPC queue or xterm's buffer.
+// Output after a quiet spell, such as the echo of a keystroke, goes out at once.
 const BATCH_WAIT: Duration = Duration::from_millis(8);
 const BATCH_MAX: usize = 64 * 1024;
 const MAX_INFLIGHT: usize = 8;
@@ -268,10 +269,19 @@ fn read_loop(mut reader: File, flow: &Flow, out: &SyncSender<Out>) {
     }
 }
 
+/// How long to keep collecting output after its first chunk arrived at `now`.
+fn batch_deadline(now: Instant, last_sent: Option<Instant>) -> Instant {
+    match last_sent {
+        Some(t) if now.saturating_duration_since(t) < BATCH_WAIT => now + BATCH_WAIT,
+        _ => now,
+    }
+}
+
 fn emit_loop(rx: Receiver<Out>, flow: &Flow, on_event: impl Fn(TermEvent)) {
     let mut text = Utf8Stream::default();
     let mut batch: Vec<u8> = Vec::new();
     let mut exit: Option<Option<u32>> = None;
+    let mut last_sent: Option<Instant> = None;
     loop {
         let first = match exit {
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -285,9 +295,11 @@ fn emit_loop(rx: Receiver<Out>, flow: &Flow, on_event: impl Fn(TermEvent)) {
             }
             Err(_) => break,
         }
-        let end = Instant::now() + BATCH_WAIT;
+        let end = batch_deadline(Instant::now(), last_sent);
         while batch.len() < BATCH_MAX {
-            match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            let left = end.saturating_duration_since(Instant::now());
+            let next = if left.is_zero() { rx.try_recv().map_err(|_| RecvTimeoutError::Timeout) } else { rx.recv_timeout(left) };
+            match next {
                 Ok(Out::Bytes(b)) => batch.extend_from_slice(&b),
                 Ok(Out::Exit(code)) => {
                     exit = Some(code);
@@ -305,6 +317,7 @@ fn emit_loop(rx: Receiver<Out>, flow: &Flow, on_event: impl Fn(TermEvent)) {
             return;
         }
         on_event(TermEvent::Data { data });
+        last_sent = Some(Instant::now());
     }
     if flow.closed.load(Ordering::Acquire) {
         return;
@@ -622,6 +635,45 @@ mod tests {
         assert!(!alive(shell));
         assert!(gone(a), "background job survived the close");
         assert!(gone(b), "SIGHUP-ignoring job survived the close");
+    }
+
+    #[test]
+    fn output_after_a_quiet_spell_is_not_held_back() {
+        let t = Instant::now();
+        assert_eq!(batch_deadline(t, None), t);
+        assert_eq!(batch_deadline(t + BATCH_WAIT, Some(t)), t + BATCH_WAIT, "a quiet spell of BATCH_WAIT sends at once");
+        let busy = t + BATCH_WAIT / 2;
+        assert_eq!(batch_deadline(busy, Some(t)), busy + BATCH_WAIT, "streaming output is coalesced");
+    }
+
+    #[test]
+    fn keystroke_echo_is_not_delayed_by_batching() {
+        let terms = Terminals::new();
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let id = terms
+            .open(Spawn { program: "/bin/cat".into(), args: vec![] }, None, 80, 24, "main", move |e| {
+                tx.lock().unwrap().send((Instant::now(), e)).ok();
+            })
+            .unwrap();
+        let mut lags = Vec::new();
+        for c in "abcdefghij".chars() {
+            std::thread::sleep(Duration::from_millis(40));
+            while rx.try_recv().is_ok() {}
+            let sent = Instant::now();
+            terms.write(&id, "main", &c.to_string()).unwrap();
+            loop {
+                let (at, e) = rx.recv_timeout(Duration::from_secs(5)).expect("echo");
+                terms.ack(&id, "main", 1).unwrap();
+                if matches!(e, TermEvent::Data { ref data } if data.contains(c)) {
+                    lags.push(at - sent);
+                    break;
+                }
+            }
+        }
+        lags.sort();
+        assert!(lags[lags.len() / 2] < BATCH_WAIT, "median echo {:?} waited for a batch: {lags:?}", lags[lags.len() / 2]);
+        terms.close_all();
     }
 
     #[test]

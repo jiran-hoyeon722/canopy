@@ -384,7 +384,10 @@ body.term-resizing, body.term-resizing * { cursor: ns-resize !important; user-se
 .term-tab-label:focus-visible { outline-offset: -2px; }
 .term-body { flex: 1; min-height: 0; padding: 6px 0 0 10px; }
 .term-body[hidden] { display: none; }
-.term-host { width: 100%; height: 100%; }
+.term-host { position: relative; width: 100%; height: 100%; }
+/* The Hangul syllable still being typed, over the cursor cell until it is sent. */
+.term-preedit { position: absolute; z-index: 10; pointer-events: none; white-space: pre; font: 13px var(--mono, "SF Mono", ui-monospace, Menlo, monospace); color: #e6e8ec; background: #111318; text-decoration: underline; text-underline-offset: 2px; }
+.term-preedit[hidden] { display: none; }
 
 ::view-transition-group(*) { animation-duration: 300ms; animation-timing-function: cubic-bezier(0.2, 0, 0, 1); }
 
