@@ -2,7 +2,7 @@ import { LANE_COLORS } from "./graph";
 
 export const TILE_BG = "#171A20";
 export const MIN_CONTRAST = 4.5;
-// Smallest OKLab distance between two lanes of a preset; the pastel default (closest pair ~0.06) clears it.
+// Smallest OKLab distance between two lanes of a preset; pastel (closest pair ~0.06) clears it.
 export const MIN_DISTANCE = 0.055;
 
 export interface LanePreset {
@@ -13,7 +13,14 @@ export interface LanePreset {
 }
 
 export const LANE_PRESETS: readonly LanePreset[] = [
-  { id: "pastel", label: "파스텔", note: "기본값", colors: LANE_COLORS },
+  {
+    id: "gitgraph", label: "Git Graph", note: "VS Code Git Graph 기본 12색 · 기본값",
+    colors: ["#0085D9", "#D9008F", "#00D90A", "#D98500", "#A300D9", "#FF0000", "#00D9CC", "#E138E8", "#85D900", "#DC5B23", "#6F24D6", "#FFCC00"],
+  },
+  {
+    id: "pastel", label: "파스텔", note: "밝게 올린 파스텔 톤",
+    colors: ["#4DA8FF", "#FF6CC4", "#3EDB6A", "#F0A040", "#C98BFF", "#FF7A7A", "#2ED6CB", "#EA8BEF", "#A8D94A", "#F2885A", "#9C8CFF", "#F5D04A"],
+  },
   {
     id: "vivid", label: "선명하게", note: "채도를 높인 원색 계열",
     colors: ["#3D9BFF", "#FF4FB0", "#22E05A", "#FFA51F", "#B56BFF", "#FF5A5A", "#00E0D0", "#F060F0", "#B4E800", "#FF7A33", "#8080FF", "#FFE000"],
@@ -49,7 +56,7 @@ export interface LaneTheme {
   custom: string[] | null;
 }
 
-export const DEFAULT_THEME: LaneTheme = { preset: "pastel", custom: null };
+export const DEFAULT_THEME: LaneTheme = { preset: "gitgraph", custom: null };
 
 const HEX = /^#[0-9a-f]{6}$/i;
 export const isHex = (v: unknown): v is string => typeof v === "string" && HEX.test(v);
@@ -81,7 +88,7 @@ export function setCustomColor(t: LaneTheme, i: number, color: string): LaneThem
   return { preset: CUSTOM, custom };
 }
 
-export const resetCustom = (): LaneTheme => ({ preset: CUSTOM, custom: [...LANE_COLORS] });
+export const resetCustom = (): LaneTheme => ({ preset: CUSTOM, custom: [...presetColors(DEFAULT_THEME.preset)] });
 
 export const laneVar = (i: number) => `--lane-${i}`;
 

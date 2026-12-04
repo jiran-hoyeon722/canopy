@@ -81,12 +81,20 @@ describe("pill sizing in a crowded row", () => {
     expect(f.grow).toBeGreaterThan(0);
     expect(f.basis).toBe("0");
     expect(pill["max-width"]).toBe("max-content");
-    expect(rule(".pill-label")["max-width"]).toMatch(/var\(--fs\)/);
+    // No fixed cap on the name: a maximised tile shows it whole, a narrow one cuts it by flex shrinking.
+    expect(rule(".pill-label")["max-width"]).toBeUndefined();
+    expect(rule(".pill-label")["text-overflow"]).toBe("ellipsis");
   });
 
   it("keeps short pills whole and lets popover pills size to their text", () => {
     expect(rule(".pill.short").flex).toBe("none");
     expect(rule(".pill-pop .pill").flex).toBe("none");
+  });
+
+  it("sizes the label and its icon cell from the row height, so density and font size carry them", () => {
+    expect(rule(".pill").height).toMatch(/var\(--row-h/);
+    expect(rule(".pill-icon").width).toMatch(/var\(--row-h/);
+    expect(rule(".tile.dense .pill")).toEqual({});
   });
 
   it("does not override the shared pill flex elsewhere", () => {

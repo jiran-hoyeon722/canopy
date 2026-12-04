@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ThemePanel } from "./ThemePanel";
-import { CUSTOM, DEFAULT_THEME, LANE_PRESETS } from "../lib/theme";
+import { CUSTOM, DEFAULT_THEME, LANE_PRESETS, presetColors } from "../lib/theme";
 import { LANE_COLORS } from "../lib/graph";
 
 afterEach(cleanup);
@@ -11,7 +11,10 @@ describe("ThemePanel", () => {
   it("lists every preset plus custom", () => {
     render(<ThemePanel theme={DEFAULT_THEME} onChange={vi.fn()} />);
     expect(screen.getAllByRole("radio")).toHaveLength(LANE_PRESETS.length + 1);
-    expect((screen.getByRole("radio", { name: /파스텔/ }) as HTMLInputElement).checked).toBe(true);
+    const radios = screen.getAllByRole("radio") as HTMLInputElement[];
+    expect(radios[0].checked).toBe(true);
+    expect(screen.getByRole("radio", { name: /Git Graph/ })).toBe(radios[0]);
+    expect((screen.getByRole("radio", { name: /파스텔/ }) as HTMLInputElement).checked).toBe(false);
   });
 
   it("switches preset", () => {
@@ -29,7 +32,7 @@ describe("ThemePanel", () => {
     fireEvent.change(inputs[0], { target: { value: "#112233" } });
     expect(onChange.mock.calls[0][0].custom[0]).toBe("#112233".toUpperCase());
     fireEvent.click(screen.getByRole("button", { name: "기본값으로" }));
-    expect(onChange.mock.calls[1][0]).toEqual({ preset: CUSTOM, custom: [...LANE_COLORS] });
+    expect(onChange.mock.calls[1][0]).toEqual({ preset: CUSTOM, custom: [...presetColors(DEFAULT_THEME.preset)] });
   });
 
   it("previews a dragged color through the CSS variable and saves only on commit", () => {
@@ -47,7 +50,7 @@ describe("ThemePanel", () => {
   });
 
   it("warns when custom colors are too dark for the tile", () => {
-    const custom = [...LANE_COLORS];
+    const custom = [...presetColors("pastel")];
     custom[0] = "#222222";
     render(<ThemePanel theme={{ preset: CUSTOM, custom }} onChange={vi.fn()} />);
     expect(screen.getByText(/1개 색이 배경 대비/)).toBeTruthy();

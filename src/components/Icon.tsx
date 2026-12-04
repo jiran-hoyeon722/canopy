@@ -33,3 +33,23 @@ export function Icon({ name, size = 15, className }: { name: IconName; size?: nu
     </svg>
   );
 }
+
+// Drawn for ref labels; a 10×14 box so branch and tag stand at the same height inside the label's icon cell.
+const REF_PATHS = {
+  branch: "M3 4.2V9.8M7.6 5.2C7.6 8 3 7.4 3 9.8",
+  tag: "M5 1.2 8.8 4.8V12.8H1.2V4.8Z",
+} as const;
+const REF_DOTS = {
+  branch: [[3, 2.6], [3, 11.4], [7.6, 3.6]],
+  tag: [[5, 5.6]],
+} as const;
+const REF_R = { branch: 1.6, tag: 1.1 } as const;
+
+export function RefIcon({ name }: { name: keyof typeof REF_PATHS }) {
+  return (
+    <svg viewBox="0 0 10 14" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round">
+      <path d={REF_PATHS[name]} />
+      {REF_DOTS[name].map(([cx, cy]) => <circle key={`${cx},${cy}`} cx={cx} cy={cy} r={REF_R[name]} />)}
+    </svg>
+  );
+}

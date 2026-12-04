@@ -391,7 +391,9 @@ describe("RepoTile header, pills and search", () => {
     ];
     const { view } = setup(state(repoLog([commit("ccccccc1", [], 1, refs, "많은 ref")])));
     const pills = [...view.container.querySelectorAll(".commit-row .pill")].map((p) => p.textContent);
-    expect(pills).toEqual(["main⇅", "a", "+2"]);
+    expect(pills).toEqual(["mainorigin", "a", "+2"]);
+    expect(view.container.querySelector(".commit-row .pill-twin")?.getAttribute("aria-label")).toBe("origin/main과 같은 커밋");
+    expect(view.container.querySelectorAll(".commit-row .pill-icon svg")).toHaveLength(2);
     expect(screen.getByLabelText("외 2개: b, c")).toBeTruthy();
   });
 
@@ -1103,9 +1105,9 @@ describe("RepoTile narrow layout", () => {
     const log = repoLog([commit("ccccccc1", [], 300, refs, "one")]);
     const { container } = render(<RepoTile {...props} log={state(log)} />);
     const row = container.querySelector(".commit-row")!;
-    expect(row.querySelectorAll(".pill-sync")).toHaveLength(1);
-    expect(row.querySelector(".pill-sync")!.closest(".pill")!.textContent).toContain("main");
-    expect(row.querySelector(".pill-remote")!.classList.contains("pill")).toBe(true);
+    expect(row.querySelectorAll(".pill-twin")).toHaveLength(1);
+    expect(row.querySelector(".pill-twin")!.closest(".pill")!.textContent).toContain("main");
+    expect(row.querySelector(".pill.pill-remote")!.classList.contains("pill")).toBe(true);
   });
 
   it("marks the checked-out commit when HEAD is detached", () => {
@@ -1134,9 +1136,9 @@ describe("RepoTile narrow layout", () => {
     ];
     const log = repoLog([commit("ccccccc1", [], 300, refs, "one")]);
     const { container } = render(<RepoTile {...props} log={state(log)} />);
-    const labels = [...container.querySelectorAll(".pill-sync")].map((el) => el.getAttribute("aria-label"));
+    const labels = [...container.querySelectorAll(".pill-twin")].map((el) => el.getAttribute("aria-label"));
     expect(labels).toEqual(["origin/main과 같은 커밋", "origin/release/2.4와 같은 커밋"]);
-    expect(container.querySelector(".pill-sync")!.closest(".pill")!.getAttribute("title")).toBe("main · origin/main과 같은 커밋");
+    expect(container.querySelector(".pill-twin")!.closest(".pill")!.getAttribute("title")).toBe("main · origin/main과 같은 커밋");
   });
 });
 
