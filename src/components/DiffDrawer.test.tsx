@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiffDrawer } from "./DiffDrawer";
 import type { FileChange } from "../lib/git";
+import { EXIT_FALLBACK_MS, usePresence } from "../hooks/usePresence";
 
 const file = (path: string): FileChange => ({
   path, oldPath: null, status: "M", additions: 1, deletions: 1, binary: false, truncated: false, patch: `@@ -1 +1 @@\n-old ${path}\n+new ${path}\n`,
@@ -46,15 +48,28 @@ describe("DiffDrawer", () => {
     expect(document.activeElement).toBe(buttons[0]);
   });
 
-  it("plays the exit animation before closing on Esc", () => {
+  it("plays the exit before unmounting on Esc, giving focus back as it starts", () => {
     vi.useFakeTimers();
-    const onClose = vi.fn();
-    render(<DiffDrawer req={req} onClose={onClose} />);
+    const opener = document.createElement("button");
+    document.body.appendChild(opener);
+    opener.focus();
+    const Host = () => {
+      const [open, setOpen] = useState(true);
+      const p = usePresence(open && req);
+      return p.value ? <DiffDrawer req={p.value} onClose={() => setOpen(false)} closing={p.closing} exitProps={p.exitProps} /> : null;
+    };
+    const { container } = render(<Host />);
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
-    expect(screen.getByRole("dialog").className).toContain("closing");
-    expect(onClose).not.toHaveBeenCalled();
-    act(() => vi.advanceTimersByTime(200));
-    expect(onClose).toHaveBeenCalledTimes(1);
+    const drawer = container.querySelector(".drawer")!;
+    expect(drawer.className).toContain("closing");
+    expect(drawer.hasAttribute("inert")).toBe(true);
+    expect(document.activeElement).toBe(opener);
+    // A second Esc mid-exit belongs to the board, not the leaving drawer.
+    expect(fireEvent.keyDown(document.body, { key: "Escape" })).toBe(true);
+    act(() => vi.advanceTimersByTime(EXIT_FALLBACK_MS));
+    expect(container.querySelector(".drawer")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
   });
 
   it("still answers Esc, j/k and Tab after focus falls back to the page body", () => {
@@ -69,7 +84,6 @@ describe("DiffDrawer", () => {
     expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true);
     (document.activeElement as HTMLElement).blur();
     fireEvent.keyDown(document.body, { key: "Escape" });
-    act(() => vi.advanceTimersByTime(200));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 

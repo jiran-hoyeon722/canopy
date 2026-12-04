@@ -27,6 +27,7 @@ import { armFlip, freezeFlip, measureSeen, playFade, playFlip, stopFade, stopFli
 import { normalizeDensity, normalizeZoom, stepZoom, zoomLabel, type Density } from "./lib/zoom";
 import { FONT_MAX, FONT_MIN, fontScale, rowHeight } from "./lib/font";
 import { useFontSize } from "./hooks/useFontSize";
+import { usePresence } from "./hooks/usePresence";
 import { findTrunk, nameCommits } from "./lib/graph";
 import { isTypingTarget, nextChanged, type ChangedStep } from "./lib/nav";
 import { normalizeLabels, repoSearchText, repoTitle, withLabel, type RepoLabel, type RepoLabels } from "./lib/alias";
@@ -965,6 +966,13 @@ export default function App() {
     );
   };
 
+  // Overlays stay mounted through their exit: the state says open or not, these hold the last value while it plays.
+  const diffP = usePresence(diff);
+  const paletteP = usePresence(palette);
+  const settingsP = usePresence(settings);
+  const helpP = usePresence(help);
+  const toastP = usePresence(toast);
+
   return (
     <div className={`app${terms.shown ? " term-open" : ""}${settings ? " settings-open" : ""}`} style={{ ["--term-h" as string]: `${termH}px` }}>
       <aside className="sidebar" inert={settings}>
@@ -1150,14 +1158,14 @@ export default function App() {
         </Suspense>
       )}
 
-      {diff && <DiffDrawer req={diff} onClose={() => setDiff(null)} />}
+      {diffP.value && <DiffDrawer req={diffP.value} onClose={() => setDiff(null)} closing={diffP.closing} exitProps={diffP.exitProps} />}
 
-      {palette && <CommandPalette commands={buildCommands(palette.ctx, palette.hover)} onClose={closePalette} />}
+      {paletteP.value && <CommandPalette commands={buildCommands(paletteP.value.ctx, paletteP.value.hover)} onClose={closePalette} closing={paletteP.closing} exitProps={paletteP.exitProps} />}
 
-      {settings && <SettingsPage sections={settingSections()} onClose={() => setSettings(false)} />}
+      {settingsP.value && <SettingsPage sections={settingSections()} onClose={() => setSettings(false)} closing={settingsP.closing} exitProps={settingsP.exitProps} />}
 
-      {help && (
-        <ModalDialog className="help" title="키보드 단축키" scrimLabel="도움말 닫기" onClose={() => setHelp(false)}>
+      {helpP.value && (
+        <ModalDialog className="help" title="키보드 단축키" scrimLabel="도움말 닫기" onClose={() => setHelp(false)} closing={helpP.closing} exitProps={helpP.exitProps}>
           <dl className="help-list">
             {SHORTCUTS.map(([k, v]) => (
               <div key={k} className="help-row"><dt className="kbd">{k}</dt><dd>{v}</dd></div>
@@ -1169,11 +1177,12 @@ export default function App() {
 
       <TooltipLayer />
 
-      {toast && (
-        <div className="toast" role="status" key={toast.id} onMouseEnter={pauseToast} onMouseLeave={resumeToast} onFocus={pauseToast} onBlur={resumeToast}>
-          <span>{toast.text}</span>
-          {toast.undo && (
-            <button className="link-btn" onClick={() => { toast.undo?.(); clearTimeout(toastTimer.current); setToast(null); }}>되돌리기</button>
+      {toastP.value && (
+        <div className={`toast${toastP.closing ? " closing" : ""}`} role="status" key={toastP.value.id} inert={toastP.closing} aria-hidden={toastP.closing || undefined} {...toastP.exitProps}
+          onMouseEnter={pauseToast} onMouseLeave={resumeToast} onFocus={pauseToast} onBlur={resumeToast}>
+          <span>{toastP.value.text}</span>
+          {toastP.value.undo && (
+            <button className="link-btn" onClick={() => { toastP.value?.undo?.(); clearTimeout(toastTimer.current); setToast(null); }}>되돌리기</button>
           )}
         </div>
       )}

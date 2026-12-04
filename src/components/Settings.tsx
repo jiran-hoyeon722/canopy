@@ -5,6 +5,7 @@ import { Icon, type IconName } from "./Icon";
 import { FONT_DEFAULT, FONT_MAX, FONT_MIN } from "../lib/font";
 import { markParts, searchSettings, searchTerms } from "../lib/settings";
 import { inTerminal } from "../lib/terminal";
+import { useOverlayFocus, type Presence } from "../hooks/usePresence";
 
 export const APP_NAME = "Canopy";
 export const REPO_URL = "https://github.com/jiran-hoyeon722/canopy";
@@ -85,23 +86,19 @@ export const aboutSection = (): SettingSection => ({
 });
 
 // A modal with a close button: focus starts on the button, Tab stays inside, Esc closes, focus returns where it was.
-export function ModalDialog({ className, title, scrimLabel, onClose, children }: { className: string; title: string; scrimLabel: string; onClose: () => void; children: ReactNode }) {
+export function ModalDialog({ className, title, scrimLabel, onClose, closing = false, exitProps, children }: { className: string; title: string; scrimLabel: string; onClose: () => void; closing?: boolean; exitProps?: Presence<unknown>["exitProps"]; children: ReactNode }) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  useEffect(() => {
-    const back = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeRef.current?.focus();
-    return () => {
-      if (back?.isConnected) back.focus({ preventScroll: true });
-    };
-  }, []);
+  useOverlayFocus(closing, dialogRef, () => closeRef.current?.focus());
 
   // Capture on window so Esc and Tab are answered even when focus has fallen to <body>, before the board's own shortcuts see them.
+  // Leaving, it lets every key through to the board.
   useEffect(() => {
+    if (closing) return;
     const onKey = (e: KeyboardEvent) => {
       const dialog = dialogRef.current;
       if (!dialog) return;
@@ -122,12 +119,14 @@ export function ModalDialog({ className, title, scrimLabel, onClose, children }:
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  }, [closing]);
 
+  const leaving = closing ? " closing" : "";
   return (
     <>
-      <button className="scrim" aria-label={scrimLabel} tabIndex={-1} onClick={onClose} />
-      <div ref={dialogRef} className={className} role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <button className={`scrim${leaving}`} aria-label={scrimLabel} tabIndex={-1} inert={closing} onClick={onClose} />
+      <div ref={dialogRef} className={`${className}${leaving}`} role="dialog" aria-modal="true" aria-labelledby={titleId}
+        inert={closing} aria-hidden={closing || undefined} {...exitProps}>
         <div className="row settings-head">
           <h2 id={titleId} className="help-title grow">{title}</h2>
           <button ref={closeRef} className="icon-btn" aria-label="닫기" data-tip="닫기 (Esc)" onClick={onClose}><Icon name="close" size={16} /></button>
@@ -172,9 +171,8 @@ function SectionView({ section, flash }: { section: SettingSection; flash: strin
 }
 
 // A full-window page in place of the board: categories and search on the left, one category (or every search hit) on the right.
-export function SettingsPage({ sections, onClose }: { sections: SettingSection[]; onClose: () => void }) {
-  // Read while rendering: once this commits the board turns inert, and the browser may drop focus from it.
-  const [back] = useState(() => (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null));
+export function SettingsPage({ sections, onClose, closing = false, exitProps }: { sections: SettingSection[]; onClose: () => void; closing?: boolean; exitProps?: Presence<unknown>["exitProps"] }) {
+  const pageRef = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(sections[0]?.id ?? "");
   const [query, setQuery] = useState("");
   const [pick, setPick] = useState(0);
@@ -201,15 +199,21 @@ export function SettingsPage({ sections, onClose }: { sections: SettingSection[]
     : current ? [current] : [];
   const picked = Math.min(pick, results.length - 1);
 
-  useEffect(() => {
+  const reopened = useRef(false);
+  // Reopening mid-exit keeps this instance; start it over like a fresh open.
+  useOverlayFocus(closing, pageRef, () => {
+    if (reopened.current) {
+      setQuery("");
+      setPick(0);
+      setActive(sections[0]?.id ?? "");
+    }
+    reopened.current = true;
     searchRef.current?.focus();
-    return () => {
-      if (back?.isConnected) back.focus({ preventScroll: true });
-    };
-  }, [back]);
+  });
 
-  // Captured so Esc and ⌘F are answered before the board's own shortcuts; a focused terminal keeps every key.
+  // Captured so Esc and ⌘F are answered before the board's own shortcuts; a focused terminal keeps every key. Leaving, the board gets them.
   useEffect(() => {
+    if (closing) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || inTerminal(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -224,7 +228,7 @@ export function SettingsPage({ sections, onClose }: { sections: SettingSection[]
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  }, [closing]);
 
   // A new category starts at its top; a picked search hit is scrolled to, flashed, and (from the keyboard) focused.
   // Picking a hit always ends the search, so this runs for every pick.
@@ -306,7 +310,8 @@ export function SettingsPage({ sections, onClose }: { sections: SettingSection[]
   }
 
   return (
-    <div className="settings-page" role="region" aria-labelledby={pageTitleId}>
+    <div ref={pageRef} className={`settings-page${closing ? " closing" : ""}`} role="region" aria-labelledby={pageTitleId}
+      inert={closing} aria-hidden={closing || undefined} {...exitProps}>
       <aside className="set-side">
         <div className="set-side-top">
           <button className="set-back" onClick={onClose} data-tip="보드로 돌아가기 (Esc · ⌘,)"><Icon name="back" size={16} />보드로 돌아가기</button>
