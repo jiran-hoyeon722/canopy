@@ -80,7 +80,7 @@ interface Props {
   search?: TileSearch | null;
   // The search match Enter stepped to; marked without taking focus from the search box.
   activeMatch?: string | null;
-  dimmed?: boolean;
+  hidden?: boolean;
   seen?: boolean;
   // Opt-in row muting (Settings); both off by default so every commit reads at full contrast.
   muteMerges?: boolean;
@@ -164,7 +164,7 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
 }
 
 function RepoTileImpl({
-  repo, label, onLabel, log, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, dimmed, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
+  repo, label, onLabel, log, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, hidden: searchHidden = false, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
   size = "normal", colSpan = SUB_COLS, rowSpan = 2, bodyH: givenBodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, minColSpan = MIN_SPAN, customW, customH, drop, onDragStart, onMove, onResize,
   onResizeStart, onResizeFree, onTerminal,
@@ -1050,7 +1050,7 @@ function RepoTileImpl({
   };
 
   return (
-    <article ref={articleRef} data-path={repo.path}
+    <article ref={articleRef} data-path={repo.path} hidden={searchHidden}
       style={{
         viewTransitionName: transitionName(repo.path), ["--row-h" as string]: `${ROW}px`,
         ...(maxed ? {} : {
@@ -1059,7 +1059,7 @@ function RepoTileImpl({
           ...(customH ? { containIntrinsicSize: `auto ${bodyH + 100}px` } : {}),
         }),
       }}
-      className={`tile size-${size}${customH ? " sized" : ""}${drop ? ` drop-${drop}` : ""}${ROW < baseRow ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${dimmed ? " dimmed" : ""}${seen ? " seen" : ""}`}
+      className={`tile size-${size}${customH ? " sized" : ""}${drop ? ` drop-${drop}` : ""}${ROW < baseRow ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${seen ? " seen" : ""}`}
       onPointerDown={acknowledge} onKeyDownCapture={acknowledge}>
       <header className="tile-head">
         <div ref={lineRef} className={`tile-line${headWrap ? " wrap" : ""}`}>
