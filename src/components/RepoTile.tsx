@@ -12,6 +12,7 @@ import { rangeDiff } from "../lib/range";
 import { createStagger } from "../lib/schedule";
 import { FAST_MS } from "../lib/flip";
 import { minuteClock, useClockWhile } from "../lib/clock";
+import { observeIntersection } from "../lib/intersection";
 import { anchorSlack, anchoredScrollTop, centerScrollTop, clampMenu, glideFrom, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { josa, particle } from "../lib/josa";
@@ -149,9 +150,10 @@ function identityBadge({ kind, linkedTo }: RepoInfo): { label: string; tip: stri
 
 const selKey = (a: string, b: string | null, range?: boolean) => `${a}|${b ?? ""}${range ? "|range" : ""}`;
 
-function Skeleton({ cols }: { cols: string }) {
+// Only a first load shimmers; a tile far from view holds a still placeholder, so an idle board runs no animations.
+function Skeleton({ cols, shimmer }: { cols: string; shimmer: boolean }) {
   return (
-    <div className="skeleton" aria-hidden="true">
+    <div className={shimmer ? "skeleton shimmer" : "skeleton"} aria-hidden="true">
       {Array.from({ length: VISIBLE_ROWS }, (_, i) => (
         <div key={i} className="grow-row sk-row" style={{ gridTemplateColumns: cols }}>
           <span className="sk-dot" />
@@ -616,9 +618,10 @@ function RepoTileImpl({
     const head = (e: Event) => jumpRef.current((e as CustomEvent<{ board?: boolean } | null>).detail?.board === true);
     el.addEventListener(HEAD_EVENT, head);
     // Rooted at the board's scroller: a margin on the viewport would still be clipped by it.
-    const io = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(
-      (entries) => {
-        if (entries[entries.length - 1].isIntersecting) return setNear(true);
+    const stop = observeIntersection(
+      el,
+      (entry) => {
+        if (entry.isIntersecting) return setNear(true);
         // A tile set aside while another is maxed keeps its rows for when the board comes back.
         if (holdRows.current || searchHiddenRef.current || el.parentElement?.classList.contains("has-max") || el.contains(document.activeElement)) return;
         keptScroll.current = scrolledTo.current;
@@ -626,11 +629,10 @@ function RepoTileImpl({
       },
       { root: el.closest(".main"), rootMargin: NEAR_MARGIN },
     );
-    io?.observe(el);
     return () => {
       el.removeEventListener(REVEAL_EVENT, reveal);
       el.removeEventListener(HEAD_EVENT, head);
-      io?.disconnect();
+      stop();
     };
   }, []);
 
@@ -708,9 +710,8 @@ function RepoTileImpl({
     const el = articleRef.current;
     if (!el || typeof IntersectionObserver === "undefined") return;
     let settle: ReturnType<typeof setTimeout> | undefined;
-    const io = new IntersectionObserver((entries) => {
-      // Several entries for this one target can arrive together, oldest first; only the last is current.
-      const v = entries[entries.length - 1].isIntersecting;
+    const stop = observeIntersection(el, (entry) => {
+      const v = entry.isIntersecting;
       visibleRef.current = v;
       if (v) refreshClock();
       onVisible?.(repo.path, v);
@@ -723,9 +724,8 @@ function RepoTileImpl({
         }, SETTLE_MS);
       }
     });
-    io.observe(el);
     return () => {
-      io.disconnect();
+      stop();
       if (settle) clearTimeout(settle);
       onVisible?.(repo.path, false);
     };
@@ -1117,7 +1117,7 @@ function RepoTileImpl({
             </div>
           )}
           {!ready && !cur?.error && (
-            <div className="files-skeleton" aria-label="파일 목록 불러오는 중">
+            <div className="files-skeleton shimmer" aria-label="파일 목록 불러오는 중">
               {[70, 45, 60].map((w) => <span key={w} className="sk-bar" style={{ width: `${w}%` }} />)}
             </div>
           )}
@@ -1596,7 +1596,7 @@ function RepoTileImpl({
       )}
       <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: "calc(var(--body-h) + var(--detail-h))" }}>
         {!data && log?.error && <p className="error pad">{log.error}</p>}
-        {((firstLoad && skeleton) || (items.length > 0 && !near)) && <Skeleton cols={cols} />}
+        {((firstLoad && skeleton) || (items.length > 0 && !near)) && <Skeleton cols={cols} shimmer={firstLoad} />}
         {data && items.length === 0 && <p className="hint pad">{pathFilter ? "이 경로를 바꾼 커밋이 없습니다." : "아직 커밋이 없습니다."}</p>}
         {items.length > 0 && near && (
           <>

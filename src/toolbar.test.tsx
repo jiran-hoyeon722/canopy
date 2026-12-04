@@ -17,9 +17,9 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => {}) }));
 
 class ShowAll {
-  constructor(private cb: (e: { isIntersecting: boolean }[]) => void) {}
-  observe() {
-    setTimeout(() => this.cb([{ isIntersecting: true }]), 0);
+  constructor(private cb: (e: { isIntersecting: boolean; target: Element }[]) => void) {}
+  observe(target: Element) {
+    setTimeout(() => this.cb([{ isIntersecting: true, target }]), 0);
   }
   unobserve() {}
   disconnect() {}

@@ -64,12 +64,13 @@ async function loadData(): Promise<{ path: string; name: string; log: RepoLog }[
 // A 2-column window three tiles tall over the grid; an observer with a rootMargin sees one more row each way.
 const SHOWN = 6;
 class FakeIO {
-  constructor(private cb: (e: { isIntersecting: boolean }[]) => void, private opts: { rootMargin?: string } = {}) {}
+  constructor(private cb: (e: { isIntersecting: boolean; target: Element }[]) => void, private opts: { rootMargin?: string } = {}) {}
   observe(el: Element) {
     const i = [...document.querySelectorAll(".tile")].indexOf(el);
     const reach = SHOWN + (this.opts.rootMargin ? 2 : 0);
-    setTimeout(() => this.cb([{ isIntersecting: i >= 0 && i < reach }]), 0);
+    setTimeout(() => this.cb([{ isIntersecting: i >= 0 && i < reach, target: el }]), 0);
   }
+  unobserve() {}
   disconnect() {}
 }
 
