@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { previewOrder, usePackedGrid } from "./usePackedGrid";
+import { previewOrder, repackNow, usePackedGrid } from "./usePackedGrid";
 import { armFlip, holdFlip, resetFlip } from "../lib/flip";
 
 let fire: () => void = () => {};
@@ -173,6 +173,20 @@ describe("usePackedGrid", () => {
       // /c moved up 200px (50 rows): it starts where it was seen and slides to its new slot.
       expect(animate).toHaveBeenCalledTimes(1);
       expect(animate.mock.calls[0]).toEqual([[{ transform: "translate(0px, 200px)" }, { transform: "none" }], expect.objectContaining({ duration: 220 })]);
+    });
+
+    it("packs at once without sliding on repackNow, for a caller that plays the slide itself", () => {
+      const view = render(<Board tiles={tiles} />);
+      const grid = view.container.querySelector<HTMLElement>(".grid")!;
+      armFlip();
+      heights.set("/a", 384);
+      repackNow(grid);
+      expect(at(view.container, "/c")).toBe("1 101 50");
+      expect(animate).not.toHaveBeenCalled();
+      // Only that call is quiet: the next change while armed slides as before.
+      heights.set("/a", 184);
+      fire();
+      expect(animate).toHaveBeenCalledTimes(1);
     });
 
     it("keeps sliding through a gesture and stays still for reduced motion", () => {

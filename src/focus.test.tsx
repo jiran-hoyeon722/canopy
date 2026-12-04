@@ -65,13 +65,19 @@ describe("focus and keyboard", () => {
     await boot();
     const main = document.querySelector<HTMLElement>(".main")!;
     main.scrollTop = 640;
+    const alpha = tile("alpha");
     fireEvent.click(tile("beta").querySelector<HTMLElement>("[aria-label='크게 보기']")!);
-    await waitFor(() => expect(document.querySelectorAll(".grid [data-path]")).toHaveLength(1));
+    // The rest of the board stays mounted, set aside by .grid.has-max, so restoring does not rebuild it.
+    expect(document.querySelector(".grid")!.classList.contains("has-max")).toBe(true);
+    expect(document.querySelectorAll(".grid [data-path].maxed")).toHaveLength(1);
+    expect(tile("beta").classList.contains("maxed")).toBe(true);
     expect(main.scrollTop).toBe(0);
     expect(document.activeElement).toBe(tile("beta").querySelector("[aria-label='바둑판으로 복원']"));
 
     fireEvent.click(screen.getByRole("button", { name: "바둑판으로 돌아가기" }));
-    await waitFor(() => expect(document.querySelectorAll(".grid [data-path]")).toHaveLength(2));
+    expect(document.querySelector(".grid")!.classList.contains("packed")).toBe(true);
+    expect(document.querySelectorAll(".grid [data-path].maxed")).toHaveLength(0);
+    expect(tile("alpha")).toBe(alpha);
     expect(main.scrollTop).toBe(640);
     expect(document.activeElement).toBe(tile("beta").querySelector("[aria-label='크게 보기']"));
   });

@@ -18,7 +18,6 @@ import { ALL_COLUMNS, bodyPx, GRID_GAP, headWraps, HEAD_WRAP_H, HEIGHT_STEP, MAX
 import type { ResizeAxis } from "../hooks/useTileResize";
 import { highlightRanges } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
-import { transitionName } from "../lib/transition";
 import type { LogState } from "../hooks/useBoard";
 import { Icon } from "./Icon";
 
@@ -487,7 +486,8 @@ function RepoTileImpl({
     const io = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(
       (entries) => {
         if (entries[entries.length - 1].isIntersecting) return setNear(true);
-        if (holdRows.current || searchHiddenRef.current || el.contains(document.activeElement)) return;
+        // A tile set aside while another is maxed keeps its rows for when the board comes back.
+        if (holdRows.current || searchHiddenRef.current || el.parentElement?.classList.contains("has-max") || el.contains(document.activeElement)) return;
         keptScroll.current = bodyRef.current?.scrollTop ?? 0;
         setNear(false);
       },
@@ -1191,7 +1191,7 @@ function RepoTileImpl({
   return (
     <article ref={articleRef} data-path={repo.path} hidden={searchHidden}
       style={{
-        viewTransitionName: transitionName(repo.path), ["--row-h" as string]: `${ROW}px`,
+        ["--row-h" as string]: `${ROW}px`,
         ...(maxed ? {} : {
           ["--col-span" as string]: colSpan, ["--body-h" as string]: `${bodyH}px`, ["--detail-h" as string]: `${detailOpen ? detailH : 0}px`,
           gridColumn: "var(--pack-col, auto) / span var(--col-span)",
