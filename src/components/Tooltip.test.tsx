@@ -7,7 +7,7 @@ import { TIP_DELAY_MS, TooltipLayer } from "./Tooltip";
 
 function setup() {
   render(
-    <div style={{ overflow: "hidden", contain: "strict" }}>
+    <div className="main" style={{ overflow: "hidden", contain: "strict" }}>
       <button aria-label="git fetch" data-tip="모든 레포에서 git fetch">F</button>
       <button data-tip="닫기">닫기</button>
       <span>plain</span>
@@ -113,6 +113,32 @@ describe("TooltipLayer", () => {
     expect(tip()).toBeNull();
     act(() => vi.advanceTimersByTime(TIP_DELAY_MS));
     expect(tip()?.textContent).toBe("닫기");
+  });
+
+  it("lets a scroll outside the board and tile bodies leave a pending hover tip alone", () => {
+    const { fetch } = setup();
+    const other = document.createElement("div");
+    document.body.append(other);
+    fireEvent.pointerOver(fetch);
+    act(() => vi.advanceTimersByTime(TIP_DELAY_MS - 10));
+    act(() => { other.dispatchEvent(new Event("scroll")); });
+    act(() => vi.advanceTimersByTime(10));
+    expect(tip()?.textContent).toBe("모든 레포에서 git fetch");
+    other.remove();
+  });
+
+  it("shows the tip under a resting pointer once the board stops scrolling", () => {
+    const { fetch } = setup();
+    fireEvent.pointerOver(fetch);
+    const hoverQuery = document.querySelectorAll.bind(document);
+    const spy = vi.spyOn(document, "querySelectorAll").mockImplementation(((sel: string) =>
+      sel === ":hover" ? [document.documentElement, fetch] : hoverQuery(sel)) as typeof document.querySelectorAll);
+    act(() => { fetch.parentElement!.dispatchEvent(new Event("scroll")); });
+    act(() => vi.advanceTimersByTime(TIP_SCROLL_QUIET_MS + TIP_DELAY_MS - 1));
+    expect(tip()).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(tip()?.textContent).toBe("모든 레포에서 git fetch");
+    spy.mockRestore();
   });
 
   it("keeps a keyboard-focused tip through a scroll", () => {

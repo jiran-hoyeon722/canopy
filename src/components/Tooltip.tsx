@@ -55,6 +55,7 @@ export function TooltipLayer() {
       if (current) show(current);
     });
     let checkTimer: ReturnType<typeof setTimeout> | undefined;
+    let quietTimer: ReturnType<typeof setTimeout> | undefined;
 
     // Fades out over --dur-instant unless `now`; the tip is already gone for assistive tech and the next show cancels the fade.
     const hide = (now = false) => {
@@ -143,16 +144,28 @@ export function TooltipLayer() {
         else if (current) setTick((t) => t + 1);
       }, 0);
     };
+    // Once the board stops scrolling, a pointer resting on a control gets its tip without having to move.
+    const rearm = () => {
+      if (hovered || current) return;
+      const el = tipTarget([...document.querySelectorAll(":hover")].pop() ?? null);
+      if (!el) return;
+      hovered = el;
+      timer = setTimeout(() => show(el), TIP_DELAY_MS);
+    };
     const onScroll = (e: Event) => {
-      if (e.type === "scroll") {
+      // Only the board and tile bodies scroll rows under a still pointer; a terminal or a programmatic scroll elsewhere leaves pending tips alone.
+      const board = e.type === "scroll" && e.target instanceof Element && e.target.matches(".main, .tile-body");
+      if (board) {
         scrolledAt = Date.now();
         warmUntil = 0;
-        // Whatever slides under a still pointer re-arms the full delay once it is over a tip again.
         clearTimeout(timer);
         hovered = null;
+        clearTimeout(quietTimer);
+        quietTimer = setTimeout(rearm, TIP_SCROLL_QUIET_MS);
       }
       if (current && current === document.activeElement) setTick((t) => t + 1);
-      else if (current) hide(true);
+      // On the board this also drops a tip already fading because the rows moved out from under the pointer.
+      else if (current || board) hide(true);
     };
 
     const opts = { capture: true } as const;
@@ -170,6 +183,7 @@ export function TooltipLayer() {
       clearTimeout(timer);
       clearTimeout(checkTimer);
       clearTimeout(leaveTimer);
+      clearTimeout(quietTimer);
       watch.disconnect();
       if (current) describe(current, id, false);
       document.removeEventListener("pointerover", onOver, opts);
