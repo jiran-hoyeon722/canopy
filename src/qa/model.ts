@@ -18,6 +18,8 @@ export interface MockRepo {
   uncommitted: number;
   // Used when the branch has no origin/<branch> to count against (a real snapshot tracking another remote, say).
   aheadBehind: [number, number] | null;
+  // A real snapshot's position of each commit in `git log --date-order`, which author times alone can't reproduce after a rebase.
+  gitOrder?: Map<string, number>;
   error?: string;
   fetchError?: string;
   seq: number;
@@ -90,10 +92,19 @@ export function pathMatches(path: string, filter: string): boolean {
 const touches = (repo: MockRepo, sha: string, filter: string) =>
   diffFor(repo, sha).some((f) => pathMatches(f.path, filter) || (!!f.oldPath && pathMatches(f.oldPath, filter)));
 
+// Commits made in QA after the snapshot go on top, newest-made first, so a child always lands above its parent.
+function sortLikeGit(repo: MockRepo, commits: RawCommit[]) {
+  const order = repo.gitOrder;
+  if (!order) return commits.sort((a, b) => b.time - a.time);
+  const made = new Map([...repo.commits.keys()].map((s, i) => [s, i]));
+  const rank = (sha: string) => order.get(sha) ?? -1 - made.get(sha)!;
+  return commits.sort((a, b) => rank(a.sha) - rank(b.sha));
+}
+
 export function buildLog(repo: MockRepo, limit = 200, filter?: string | null): RepoLog {
   if (repo.error) throw repo.error;
   let commits = [...reachable(repo, allTips(repo))].map((s) => repo.commits.get(s)!);
-  commits.sort((a, b) => b.time - a.time);
+  sortLikeGit(repo, commits);
   if (filter) {
     const kept = new Set(commits.filter((c) => touches(repo, c.sha, filter)).map((c) => c.sha));
     const nearest = (start: string[]) => {
