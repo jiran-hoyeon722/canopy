@@ -1302,7 +1302,7 @@ function RepoTileImpl({
           {!!data?.uncommitted && <span className="stat dirty" title={`커밋되지 않은 변경 ${data.uncommitted}개`}>● {data.uncommitted}</span>}
           {top && <span className="stat dim" title={`마지막 커밋 ${formatFull(top.time)}`}>{formatCommitAgo(top.time, nowMs)}</span>}
           {periodic && <span className="periodic" title="이 레포는 파일 감시를 하지 못해 2분마다 확인합니다">주기 갱신</span>}
-          {identity && <span className="repo-kind-slot"><span className="repo-kind" title="" data-tip={identity.tip}>{identity.label}</span></span>}
+          {identity && <span className="repo-kind-slot"><span className="repo-kind" tabIndex={0} title="" data-tip={identity.tip}>{identity.label}</span></span>}
         </div>
       </header>
 

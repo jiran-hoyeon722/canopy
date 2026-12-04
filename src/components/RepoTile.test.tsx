@@ -1420,6 +1420,7 @@ describe("RepoTile identity badge", () => {
     expect(el.textContent).toBe("서브모듈 · client");
     expect(el.getAttribute("data-tip")).toBe("client 저장소에 포함된 서브모듈 사본입니다 (/w/client). 원본 저장소의 로컬 브랜치·작업 내용은 여기 보이지 않습니다.");
     expect(el.getAttribute("title")).toBe("");
+    expect(el.getAttribute("tabindex"), "keyboard focus opens the tip with the full path").toBe("0");
   });
 
   it("names the main checkout of a linked worktree", () => {
