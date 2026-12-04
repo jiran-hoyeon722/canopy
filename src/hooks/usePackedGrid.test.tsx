@@ -23,12 +23,12 @@ class FakeResizeObserver {
 
 const heights = new Map<string, number>();
 
-function Board({ tiles, packed = true }: { tiles: { path: string; w: number; bodyH?: number; min?: number; max?: number }[]; packed?: boolean }) {
+function Board({ tiles, packed = true }: { tiles: { path: string; w: number; bodyH?: number; min?: number; max?: number; hidden?: boolean }[]; packed?: boolean }) {
   const ref = usePackedGrid();
   return (
     <section ref={ref} className={packed ? "grid packed" : "grid"} data-tracks={24}>
       {tiles.map((t) => (
-        <article key={t.path} data-path={t.path} data-span-min={t.min} data-span-max={t.max} style={{ ["--col-span" as string]: t.w, ["--body-h" as string]: `${t.bodyH ?? 320}px` }}>
+        <article key={t.path} data-path={t.path} hidden={t.hidden} data-span-min={t.min} data-span-max={t.max} style={{ ["--col-span" as string]: t.w, ["--body-h" as string]: `${t.bodyH ?? 320}px` }}>
           <div className="resize-x" aria-valuenow={t.w} />
         </article>
       ))}
@@ -83,6 +83,34 @@ describe("usePackedGrid", () => {
     fire();
     expect(at(container, "/c")).toBe("1 31 50");
     expect(at(container, "/b")).toBe("13 1 150");
+  });
+
+  it("packs the tiles a search leaves shown among themselves, and puts the board back when it clears", async () => {
+    const view = render(<Board tiles={tiles} />);
+    const full = ["/a", "/b", "/c"].map((p) => at(view.container, p));
+    view.rerender(<Board tiles={[{ ...tiles[0], hidden: true }, tiles[1], tiles[2]]} />);
+    await flush();
+    // /c takes the first column /a left, rather than staying under an empty slot.
+    expect(at(view.container, "/b")).toBe("1 1 150");
+    expect(at(view.container, "/c")).toBe("13 1 50");
+    view.rerender(<Board tiles={tiles} />);
+    await flush();
+    expect(["/a", "/b", "/c"].map((p) => at(view.container, p))).toEqual(full);
+  });
+
+  it("doesn't widen a tile for the tiles a search hid after it", async () => {
+    const preset = { path: "/a", w: 12, min: 6, max: 24 };
+    const full = { path: "/b", w: 24, min: 24, max: 24 };
+    const span = (c: HTMLElement) => c.querySelector<HTMLElement>(`[data-path="/a"]`)!.style.getPropertyValue("--pack-span");
+    const view = render(<Board tiles={[preset, full]} />);
+    // Only the full-width /b comes after /a's leftover, so /a takes the whole row.
+    expect(span(view.container)).toBe("24");
+    view.rerender(<Board tiles={[preset, { ...full, hidden: true }]} />);
+    await flush();
+    expect(span(view.container)).toBe("12");
+    view.rerender(<Board tiles={[preset, full]} />);
+    await flush();
+    expect(span(view.container)).toBe("24");
   });
 
   it("re-packs when the order or a width changes", async () => {

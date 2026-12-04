@@ -100,12 +100,6 @@ describe("packing", () => {
     expect(at[0]).toEqual({ x: 0, top: 0, w: 24 });
   });
 
-  it("doesn't widen a tile for later tiles a search hid", () => {
-    // The hidden 24-track tile would otherwise make the 12-track leftover look unfillable.
-    const at = packTiles([flex(50), { ...flex(50, 24), hidden: true }], 24);
-    expect(at[0]).toEqual({ x: 0, top: 0, w: 12 });
-  });
-
   it("never resizes a tile with a width of its own", () => {
     const at = packTiles([{ w: 18, span: 100 }, { w: 12, span: 50 }], 24);
     expect(at).toEqual([{ x: 0, top: 0, w: 18 }, { x: 0, top: 100, w: 12 }]);

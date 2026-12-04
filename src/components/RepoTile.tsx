@@ -335,9 +335,11 @@ function RepoTileImpl({
   // A jump to HEAD that moves the open detail along scrolls for itself.
   const skipReveal = useRef(false);
   // display:none drops the body's scroll offset, so a tile the search hides keeps it here until it is shown again.
+  // Taken from the last scroll event rather than read here, where reading scrollTop would force a layout mid-render.
   const hiddenScroll = useRef<number | null>(null);
+  const scrolledTo = useRef(0);
   const searchHiddenRef = useRef(searchHidden);
-  if (searchHidden && hiddenScroll.current === null) hiddenScroll.current = bodyRef.current?.scrollTop ?? 0;
+  if (searchHidden && hiddenScroll.current === null) hiddenScroll.current = scrolledTo.current;
   searchHiddenRef.current = searchHidden;
   const [fitCols, setFitCols] = useState<RowColumns>(ALL_COLUMNS);
   const fitInput = useRef({ graphW: 0, fontScale });
@@ -610,7 +612,7 @@ function RepoTileImpl({
         if (entries[entries.length - 1].isIntersecting) return setNear(true);
         // A tile set aside while another is maxed keeps its rows for when the board comes back.
         if (holdRows.current || searchHiddenRef.current || el.parentElement?.classList.contains("has-max") || el.contains(document.activeElement)) return;
-        keptScroll.current = bodyRef.current?.scrollTop ?? 0;
+        keptScroll.current = scrolledTo.current;
         setNear(false);
       },
       { root: el.closest(".main"), rootMargin: NEAR_MARGIN },
@@ -624,9 +626,11 @@ function RepoTileImpl({
   }, []);
 
   // Columns follow the tile's real width, so a narrow tile in any column count keeps its subject readable.
+  // A tile the search hides measures 0 x 0, so it keeps its last columns and view (the ResizeObserver catches up on reveal);
+  // hiding and showing it then re-renders nothing and forces no layout.
   const measureCols = useCallback(() => {
     const el = bodyRef.current;
-    if (!el) return;
+    if (!el || searchHiddenRef.current) return;
     const next = rowColumns(el.clientWidth, fitInput.current.graphW, fitInput.current.fontScale);
     setFitCols((cur) => (sameColumns(cur, next) ? cur : next));
     const line = lineRef.current;
@@ -642,7 +646,7 @@ function RepoTileImpl({
   }, [graphW, fontScale, hasGrip, maxed, customW, customH, measureCols]);
   const syncView = useCallback(() => {
     const el = bodyRef.current;
-    if (!el) return;
+    if (!el || searchHiddenRef.current) return;
     setViewTop(Math.floor(el.scrollTop / rowPx.current) * rowPx.current);
     setViewH(el.clientHeight);
   }, []);
@@ -657,20 +661,34 @@ function RepoTileImpl({
     return () => ro.disconnect();
   }, [measureCols, syncView]);
 
-  // Rows rebuilt after the tile comes back near pick up the scroll position they were dropped at.
+  // Rows rebuilt after the tile comes back near pick up the scroll position they were dropped at. Only a restored
+  // position moves the row window: reading it for every tile a search or a scroll brings near forced a layout of all
+  // their new rows in the middle of the commit.
   useLayoutEffect(() => {
-    if (near && keptScroll.current && bodyRef.current) bodyRef.current.scrollTop = keptScroll.current;
+    const restore = near && keptScroll.current && bodyRef.current;
+    if (restore) bodyRef.current!.scrollTop = keptScroll.current;
     keptScroll.current = 0;
-  }, [near]);
+    if (restore) syncView();
+  }, [near, syncView]);
 
+  // Set when what the row window depends on changed while the tile was hidden: the restored scroll may then be clamped
+  // without a scroll event, so the window is read again on reveal.
+  const viewStale = useRef(false);
   useLayoutEffect(() => {
     if (searchHidden) return;
     if (hiddenScroll.current && bodyRef.current) bodyRef.current.scrollTop = hiddenScroll.current;
     hiddenScroll.current = null;
-  }, [searchHidden]);
+    if (viewStale.current) {
+      viewStale.current = false;
+      syncView();
+    }
+  }, [searchHidden, syncView]);
 
   // A scroll set from code (live-update anchoring, a restored position) moves the row window before paint, not a frame later.
-  useLayoutEffect(syncView, [data, near, ROW, maxed, searchHidden, syncView]);
+  useLayoutEffect(() => {
+    if (searchHiddenRef.current) viewStale.current = true;
+    else syncView();
+  }, [data, ROW, maxed, syncView]);
 
   useEffect(() => {
     const el = articleRef.current;
@@ -751,6 +769,7 @@ function RepoTileImpl({
     syncView();
     if (morePop) setMorePop(null);
     const body = bodyRef.current;
+    scrolledTo.current = body?.scrollTop ?? 0;
     if (body && slackRef.current) setSlack(trimSlack(body.scrollTop, contentH(body), body.clientHeight, slackRef.current));
     if (pendingNew.length && (body?.scrollTop ?? 0) < ROW) setPendingNew([]);
   };

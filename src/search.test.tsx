@@ -99,6 +99,7 @@ describe("header search", () => {
     const box = await setup();
     const body = tile("/w/alpha").querySelector<HTMLElement>(".tile-body")!;
     body.scrollTop = 400;
+    fireEvent.scroll(body);
     fireEvent.change(box, { target: { value: "gamma" } });
     await waitFor(() => expect(tile("/w/alpha").hidden).toBe(true));
     // What display:none does to the offset in a browser; jsdom keeps it.
@@ -106,6 +107,23 @@ describe("header search", () => {
     fireEvent.change(box, { target: { value: "" } });
     await waitFor(() => expect(tile("/w/alpha").hidden).toBe(false));
     expect(body.scrollTop).toBe(400);
+  });
+
+  it("puts the tiles a search hid back in their slots before giving the board its scroll back", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    const box = await setup();
+    const main = document.querySelector<HTMLElement>(".main")!;
+    const slot = () => tile("/w/gamma").style.getPropertyValue("--pack-row");
+    const full = slot();
+    fireEvent.change(box, { target: { value: "gamma" } });
+    await waitFor(() => expect(shown()).toEqual(["/w/gamma"]));
+    expect(slot()).not.toBe(full);
+    // Scroll anchoring follows whatever moves after the restore, so the board must already be packed as it was.
+    let at: string | null = null;
+    Object.defineProperty(main, "scrollTop", { configurable: true, get: () => 0, set: () => (at ??= slot()) });
+    fireEvent.change(box, { target: { value: "" } });
+    await waitFor(() => expect(shown()).toHaveLength(3));
+    expect(at).toBe(full);
   });
 
   it("doesn't take typing-time board scrolls as the place to come back to", async () => {
@@ -123,6 +141,31 @@ describe("header search", () => {
     fireEvent.change(box, { target: { value: "" } });
     await waitFor(() => expect(shown()).toHaveLength(3));
     expect(main.scrollTop).toBe(300);
+  });
+
+  it("counts each filter chip within the search result, matching the result bar", async () => {
+    const box = await setup();
+    const counts = () => Object.fromEntries([...document.querySelectorAll<HTMLElement>("[aria-label='필터'] .chip")].map((c) => [c.firstChild!.textContent, c.querySelector(".count")!.textContent]));
+    expect(counts()).toMatchObject({ 전체: "3", "최근 7일": "1" });
+    fireEvent.change(box, { target: { value: "beta" } });
+    await waitFor(() => expect(shown()).toEqual(["/w/beta"]));
+    expect(counts()).toMatchObject({ 전체: "1", "최근 7일": "0" });
+    expect(document.querySelector(".search-summary")!.textContent).toContain("1개 레포 일치");
+    fireEvent.change(box, { target: { value: "기능 추가" } });
+    await waitFor(() => expect(counts()).toMatchObject({ 전체: "3", "최근 7일": "1" }));
+    fireEvent.change(box, { target: { value: "" } });
+    await waitFor(() => expect(shown()).toHaveLength(3));
+    expect(counts()).toMatchObject({ 전체: "3", "최근 7일": "1" });
+  });
+
+  it("reads the board's scroll position after the frame, not inside every scroll event", async () => {
+    await setup();
+    const main = document.querySelector<HTMLElement>(".main")!;
+    let reads = 0;
+    Object.defineProperty(main, "scrollTop", { configurable: true, get: () => (reads++, 120), set: () => {} });
+    for (let i = 0; i < 5; i++) fireEvent.scroll(main);
+    expect(reads).toBe(0);
+    await waitFor(() => expect(reads).toBe(1));
   });
 
   it("says 'no match' once, with the way out in the empty state", async () => {

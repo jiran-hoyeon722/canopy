@@ -47,8 +47,10 @@ export function usePackedGrid() {
     let shape = "";
     let quiet = false;
     let frozen = false;
+    // A tile the search hides takes no slot, so the results pack among themselves; a keystroke that leaves the same
+    // tiles shown changes nothing here.
     const tiles = () => {
-      const list = [...grid.children].filter(isTile);
+      const list = [...grid.children].filter((n): n is HTMLElement => isTile(n) && !n.hidden);
       const order = previews.get(grid);
       if (!order) return list;
       const at = new Map(order.map((p, i) => [p, i]));
@@ -109,7 +111,6 @@ export function usePackedGrid() {
           span: packSpan(el.offsetHeight - px(el, "--detail-h"), g),
           min: held ?? num(el.dataset.spanMin),
           max: held ?? num(el.dataset.spanMax),
-          hidden: el.hidden !== false,
         };
       });
       const at = packTiles(items, tracks);
@@ -120,7 +121,7 @@ export function usePackedGrid() {
     const ro = new ResizeObserver(() => (shape ? restack() : pack()));
     const watch = (el: HTMLElement) => {
       ro.observe(el);
-      mo.observe(el, { attributes: true, attributeFilter: ["style", "data-span-min", "data-span-max", "data-resizing"] });
+      mo.observe(el, { attributes: true, attributeFilter: ["style", "hidden", "data-span-min", "data-span-max", "data-resizing"] });
     };
     const mo = new MutationObserver((records) => {
       for (const r of records) {

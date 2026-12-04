@@ -1594,3 +1594,42 @@ describe("RepoTile rows pushed down by a live update", () => {
     expect(new Set(ago.mock.calls.map(([t]) => t))).toEqual(new Set([400, 500]));
   });
 });
+
+describe("RepoTile hidden by the search", () => {
+  it("measures nothing while hidden or when shown again, so typing in the search forces no layout per tile", () => {
+    const props = {
+      repo: { path: "/w/sample", name: "sample", kind: "repo" as const, linkedTo: null },
+      maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
+    };
+    const view = render(<RepoTile {...props} log={state(base)} />);
+    const el = body(view.container);
+    const reads = { scrollTop: 0, clientHeight: 0, clientWidth: 0 };
+    for (const key of Object.keys(reads) as (keyof typeof reads)[]) {
+      Object.defineProperty(el, key, { configurable: true, get: () => (reads[key]++, 0) });
+    }
+    view.rerender(<RepoTile {...props} log={state(base)} hidden />);
+    view.rerender(<RepoTile {...props} log={state(base)} />);
+    expect(reads).toEqual({ scrollTop: 0, clientHeight: 0, clientWidth: 0 });
+  });
+
+  it("reads the row window again on reveal when the log changed while hidden", () => {
+    const props = {
+      repo: { path: "/w/sample", name: "sample", kind: "repo" as const, linkedTo: null },
+      maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
+    };
+    const view = render(<RepoTile {...props} log={state(base)} />);
+    const el = body(view.container);
+    let top = 0;
+    let reads = 0;
+    Object.defineProperty(el, "scrollTop", { configurable: true, get: () => (reads++, top), set: (v: number) => (top = v) });
+    view.rerender(<RepoTile {...props} log={state(base)} hidden />);
+    // Fewer commits while hidden: the restored position is clamped to the top and no scroll event says so.
+    const shorter = repoLog([commit("aaaaaaa1", [], 100, [main], "첫 커밋")]);
+    view.rerender(<RepoTile {...props} log={state(shorter)} hidden />);
+    reads = 0;
+    view.rerender(<RepoTile {...props} log={state(shorter)} />);
+    expect(reads).toBeGreaterThan(0);
+  });
+});
