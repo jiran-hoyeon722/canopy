@@ -51,7 +51,7 @@ export interface LayoutOptions {
   prior?: Map<string, number>;
 }
 
-// Git Graph documented default palette (git-graph.graph.colours).
+// Default palette documented in Git Graph's settings (git-graph.graph.colours).
 export const LANE_COLORS = [
   "#0085D9", "#D9008F", "#00D90A", "#D98500", "#A300D9", "#FF0000",
   "#00D9CC", "#E138E8", "#85D900", "#DC5B23", "#6F24D6", "#FFCC00",
@@ -100,6 +100,7 @@ export function layoutGraph(items: GraphInput[], opts: LayoutOptions = {}): Grap
         for (let k = 0; k < n && used.has(c); k++) c = (c + 1) % n;
         return used.has(c) ? null : c;
       };
+      // Colors other names kept from the last layout are skipped first, so a new line never borrows a color that one of them shows lower down.
       color = avoid(new Set([...busy, ...reserved])) ?? avoid(busy) ?? color;
     }
     if (name !== undefined && !colors.has(name)) colors.set(name, color);

@@ -42,7 +42,7 @@ const SCROLL_SETTLE_MS = 500;
 // The board's smooth scroll can cross many tiles and take over a second: it is over once no scroll event came for a while.
 const BOARD_QUIET_MS = 150;
 const BOARD_SETTLE_MAX_MS = 2_500;
-const VIRTUAL_COLOR = "#808080";
+const VIRTUAL_COLOR = "#8B93A1";
 // How far outside the board's scroll area a tile starts building its rows.
 const NEAR_MARGIN = "800px 0px";
 // Rows built above and below the body's viewport; a near tile builds about 35 rows instead of all ~200.
@@ -1035,7 +1035,8 @@ function RepoTileImpl({
   }, []);
   const hideMore = useCallback((sha: string) => setMorePop((m) => (m?.sha === sha ? null : m)), []);
 
-  const lx = (lane: number) => laneW * (lane + 1);
+  // An odd stroke width sits on a half pixel so its edges stay on whole pixels.
+  const lx = (lane: number) => laneW * (lane + 1) + (strokeW % 2) / 2;
   const fit = fitCols;
   const stacked = !fit.date && !fit.author;
   // The text columns grow with 글자 크기 so their text keeps fitting; the graph column keeps its lane geometry.
@@ -1217,29 +1218,62 @@ function RepoTileImpl({
         inFromDetail || crosses(ed) ? null : `${ed.virtual ? "v" : ed.color}|${ed.name ?? ""}|${hot?.has(k) ? 1 : 0}`);
       const straight: ReactNode[] = [];
       const curved: ReactNode[] = [];
+      type Pt = [number, number];
+      const mix = (a: Pt, b: Pt, t: number): Pt => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      // De Casteljau: the part of a cubic between t0 and t1.
+      const subCurve = (p: Pt[], t0: number, t1: number): Pt[] => {
+        const split = (q: Pt[], t: number) => {
+          const [a, b, c] = [mix(q[0], q[1], t), mix(q[1], q[2], t), mix(q[2], q[3], t)];
+          const [ab, bc] = [mix(a, b, t), mix(b, c, t)];
+          const m = mix(ab, bc, t);
+          return { left: [q[0], a, ab, m], right: [m, bc, c, q[3]] };
+        };
+        return split(split(p, t0).right, (t1 - t0) / (1 - t0)).left;
+      };
       for (const { first: { ed, k, inFromDetail }, toRow } of runs) {
         const x1 = lx(ed.fromLane);
         const x2 = lx(ed.toLane);
         let d: string;
-        if (inFromDetail) d = `M${x1} 0C${x1} ${(0.75 * ROW) / 2} ${x2} ${(0.25 * ROW) / 2} ${x2} ${ROW / 2}`;
+        let bend: Pt[] | null = null;
+        if (inFromDetail) {
+          bend = x1 === x2 ? null : [[x1, 0], [x1, (0.75 * ROW) / 2], [x2, (0.25 * ROW) / 2], [x2, ROW / 2]];
+          d = `M${x1} 0C${x1} ${(0.75 * ROW) / 2} ${x2} ${(0.25 * ROW) / 2} ${x2} ${ROW / 2}`;
+        }
         else if (crosses(ed)) d = `M${x1} ${ly(ed.fromRow)}V${h}`;
         else {
           const y1 = ly(ed.fromRow);
           const y2 = toRow <= e ? ly(toRow) : h;
+          if (x1 !== x2) bend = [[x1, y1], [x1, y1 + 0.75 * ROW], [x2, y1 + 0.25 * ROW], [x2, y1 + ROW]];
           d = x1 === x2
             ? `M${x1} ${y1}V${y2}`
             : `M${x1} ${y1}C${x1} ${y1 + 0.75 * ROW} ${x2} ${y1 + 0.25 * ROW} ${x2} ${y1 + ROW}${y2 > y1 + ROW ? `V${y2}` : ""}`;
         }
         const w = hot?.has(k) ? strokeW * 2 : strokeW;
-        // A card-colored underlay a pixel wider each side cuts the line beneath where two lines cross.
-        // Butt ends, so a curve's underlay never notches the straight run it flows into.
-        const pair = [
-          <path key={`h${k}`} d={d} stroke="var(--card)" strokeOpacity={0.75} strokeWidth={w + 2} strokeLinecap="butt" fill="none" pointerEvents="none" />,
+        const line = (
           <path key={k} data-wt={ed.fromRow === 0 && items[0]?.sha === WORKTREE ? "" : undefined} d={d} className={ed.name ? "lane-path" : undefined} style={{ stroke: ed.virtual ? VIRTUAL_COLOR : laneColor(ed.color) }} strokeWidth={w} strokeLinecap="round" fill="none">
             {ed.name && <title>{ed.name}</title>}
-          </path>,
-        ];
-        (x1 === x2 ? straight : curved).push(...pair);
+          </path>
+        );
+        if (!bend) {
+          straight.push(line);
+          continue;
+        }
+        // A bend cuts a gap in the lines it passes over, but only once it is clear of the lanes it leaves and enters,
+        // so a fork or a join never shows a notch beside its own dot.
+        const gapW = w + 3;
+        const share = (gapW / 2 + strokeW) / Math.abs(x2 - x1);
+        if (share < 0.5) {
+          let lo = 0;
+          let hi = 0.5;
+          for (let n = 0; n < 20; n++) {
+            const t = (lo + hi) / 2;
+            if (3 * t * t - 2 * t * t * t < share) lo = t;
+            else hi = t;
+          }
+          const [a, b, c, q] = subCurve(bend, hi, 1 - hi);
+          curved.push(<path key={`h${k}`} d={`M${a[0]} ${a[1]}C${b[0]} ${b[1]} ${c[0]} ${c[1]} ${q[0]} ${q[1]}`} stroke="var(--card)" strokeWidth={gapW} fill="none" pointerEvents="none" />);
+        }
+        curved.push(line);
       }
       let wtDot: ReactNode = null;
       const dots = graph.rows.slice(s, e + 1).map((r, k) => {
@@ -1262,7 +1296,7 @@ function RepoTileImpl({
         const on = c.sha === sel.a || c.sha === sel.b;
         return (
           <circle key={c.sha} className="dot" cx={lx(r.lane)} cy={ly(i)} r={on ? dotR + 1 : dotR}
-            style={{ fill: laneColor(r.color) }} stroke="var(--card)" strokeWidth={1} strokeOpacity={0.75} {...handlers}>
+            style={{ fill: laneColor(r.color) }} stroke="var(--card)" strokeWidth={1.5} {...handlers}>
             {title}
           </circle>
         );
