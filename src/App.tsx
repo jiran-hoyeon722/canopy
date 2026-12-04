@@ -18,7 +18,7 @@ import {
 } from "./lib/layout";
 import { useTileDrag } from "./hooks/useTileDrag";
 import { useTileResize } from "./hooks/useTileResize";
-import { repackNow, usePackedGrid } from "./hooks/usePackedGrid";
+import { packedSpan, repackNow, usePackedGrid } from "./hooks/usePackedGrid";
 import { FETCH_INTERVALS, intervalLabel } from "./lib/schedule";
 import { freshView, normalizeFilter, type Filter } from "./lib/filter";
 import { gitIdentity, openIn, type Identity, type RepoLog } from "./lib/git";
@@ -795,7 +795,7 @@ export default function App() {
           )),
           ...([["w", 1, "넓히기"], ["w", -1, "좁히기"], ["h", 1, "높이기"], ["h", -1, "낮추기"]] as const).map(([axis, dir, label]): PaletteCommand => ({
             id: `ctx:grow:${axis}${dir}`, group: n, label: `타일 ${label}`, keywords: [n, "크기", "너비", "높이", "size", "resize"],
-            run: () => resizeFree(ctx, stepTile(sizes[ctx] ?? "normal", cols, custom[ctx], axis, dir, undefined, minW)),
+            run: () => resizeFree(ctx, stepTile(sizes[ctx] ?? "normal", cols, custom[ctx], axis, dir, undefined, minW, packedSpan([...document.querySelectorAll<HTMLElement>(".grid > [data-path]")].find((el) => el.dataset.path === ctx)))),
           })),
           ...(custom[ctx] ? [{ id: "ctx:size:free-reset", group: n, label: "직접 조절한 크기 되돌리기", keywords: [n, "크기", "초기화"], run: () => resizeFree(ctx, { w: null, h: null }) }] : []),
         );

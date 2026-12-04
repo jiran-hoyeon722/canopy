@@ -17,6 +17,7 @@ import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { josa, particle } from "../lib/josa";
 import { ALL_COLUMNS, bodyPx, fitSpan, GRID_GAP, headWraps, HEAD_WRAP_H, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SUB_COLS, sizeLabel, TILE_CHROME, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
 import type { ResizeAxis } from "../hooks/useTileResize";
+import { packedSpan } from "../hooks/usePackedGrid";
 import { highlightRanges } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
 import type { LogState } from "../hooks/useBoard";
@@ -1534,7 +1535,9 @@ function RepoTileImpl({
               if (!dir) return;
               e.preventDefault();
               e.stopPropagation();
-              onResizeFree(repo.path, { w: fitSpan(Math.min(gridCols * SUB_COLS, Math.max(minColSpan, colSpan + dir)), gridCols * SUB_COLS, minColSpan, dir) });
+              // From the width shown, which the packer may have narrowed or widened from colSpan to fill a strip.
+              const from = packedSpan(articleRef.current) ?? colSpan;
+              onResizeFree(repo.path, { w: fitSpan(Math.min(gridCols * SUB_COLS, Math.max(minColSpan, from + dir)), gridCols * SUB_COLS, minColSpan, dir) });
             }} />
           <div className="resize-y" role="separator" aria-orientation="horizontal" tabIndex={-1}
             aria-label={`${repo.name} 높이`} aria-valuemin={MIN_BODY} aria-valuemax={MAX_BODY} aria-valuenow={bodyH}

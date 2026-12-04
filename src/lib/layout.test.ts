@@ -87,12 +87,23 @@ describe("packing", () => {
     expect(at).toEqual([{ x: 0, top: 0, w: 8 }, { x: 8, top: 0, w: 16 }, { x: 0, top: 100, w: 12 }]);
   });
 
-  it("packs preset-only boards exactly as before", () => {
+  it("packs preset-only boards as before unless a leftover is left that no later tile fits", () => {
     const items = [flex(50), flex(150), flex(60, 24), flex(40), flex(70)];
     const plain = items.map(({ w, span }) => ({ w, span }));
     expect(packTiles(items, 24)).toEqual(packTiles(plain, 24));
     // The last tile keeps its width rather than stretching over the free column beside it.
     expect(packTiles([flex(50)], 24)).toEqual([{ x: 0, top: 0, w: 12 }]);
+  });
+
+  it("widens a preset tile beside a leftover only full-width tiles come after", () => {
+    const at = packTiles([flex(50), flex(50, 24), flex(50, 24)], 24);
+    expect(at[0]).toEqual({ x: 0, top: 0, w: 24 });
+  });
+
+  it("doesn't widen a tile for later tiles a search hid", () => {
+    // The hidden 24-track tile would otherwise make the 12-track leftover look unfillable.
+    const at = packTiles([flex(50), { ...flex(50, 24), hidden: true }], 24);
+    expect(at[0]).toEqual({ x: 0, top: 0, w: 12 });
   });
 
   it("never resizes a tile with a width of its own", () => {
@@ -224,6 +235,8 @@ describe("free resize", () => {
     // Steps jump the gap in the way they go, so a step never lands back where it started.
     expect(stepTile("normal", 2, { w: 17 }, "w", 1, undefined, min)).toEqual({ w: 24 });
     expect(stepTile("normal", 2, { w: 24 }, "w", -1, undefined, min)).toEqual({ w: 17 });
+    // A tile the packer narrowed to 7 tracks steps from 7, not from its 12-track preset.
+    expect(stepTile("normal", 2, undefined, "w", 1, 1, min, 7)).toEqual({ w: 8 });
   });
 
   it("clamps heights", () => {

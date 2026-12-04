@@ -1,6 +1,7 @@
 import { flushSync } from "react-dom";
 import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
 import { clampBody, MAX_BODY, MIN_BODY, minSpan, ROW_PX, snapSpan, SUB_COLS, type CustomPatch } from "../lib/layout";
+import { packedSpan } from "./usePackedGrid";
 import { EASE_OUT, holdFlip, layoutRect, reducedMotion, type Box } from "../lib/flip";
 
 export type ResizeAxis = "x" | "y" | "xy";
@@ -81,21 +82,23 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
     const minSpanNow = minSpan(at.cols, gridW, gap);
     const deadFrom = Math.max(minSpanNow, tracks - minSpanNow);
     const dead = axis !== "y" && deadFrom < tracks ? makeDeadZone() : null;
-    // Mid-drag the tile keeps the width the pointer gives it rather than being narrowed or widened to fill a strip.
+    // Once the width changes, the tile keeps the width the pointer gives it rather than being narrowed or widened to fill
+    // a strip. Until then it stays as packed: a tile the packer narrowed starts from the width it is shown at.
     const fixed = { min: tile.dataset.spanMin, max: tile.dataset.spanMax };
+    let fixedNow = false;
+    const shown = packedSpan(tile) ?? at.span;
     const release = holdFlip();
     const before = { span: tile.style.getPropertyValue("--col-span"), body: tile.style.getPropertyValue("--body-h") };
-    let span = at.span;
+    let span = shown;
     let bodyH = at.bodyH;
     let lastX = x0;
     let lastY = y0;
     let raf = 0;
     tile.dataset.resizing = axis;
     const fix = (n: number) => {
-      if (axis === "y") return;
+      fixedNow = true;
       tile.dataset.spanMin = tile.dataset.spanMax = String(n);
     };
-    fix(span);
     document.body.classList.add(`tile-resizing-${axis}`);
 
     // Mid-drag the body grows a commit row at a time (the outline shows the exact size), so the tiles under it are
@@ -142,7 +145,7 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
       if (commit && (lastX !== x0 || lastY !== y0)) apply(true);
       delete tile.dataset.resizing;
       dead?.remove();
-      if (axis !== "y") {
+      if (fixedNow) {
         if (fixed.min === undefined) delete tile.dataset.spanMin;
         else tile.dataset.spanMin = fixed.min;
         if (fixed.max === undefined) delete tile.dataset.spanMax;
@@ -151,7 +154,7 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
       document.body.classList.remove(`tile-resizing-${axis}`);
       stopRef.current = null;
       const patch: CustomPatch = {};
-      if (axis !== "y" && span !== at.span) patch.w = span;
+      if (axis !== "y" && span !== shown) patch.w = span;
       if (axis !== "x" && bodyH !== at.bodyH) patch.h = bodyH;
       const changed = commit && (patch.w !== undefined || patch.h !== undefined);
       if (changed) {

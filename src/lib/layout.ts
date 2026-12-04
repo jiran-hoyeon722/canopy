@@ -59,6 +59,8 @@ export interface PackItem {
   span: number;
   min?: number;
   max?: number;
+  // Hidden by a search: still placed, but never the reason an earlier tile leaves a leftover for it.
+  hidden?: boolean;
 }
 export interface PackSlot {
   x: number;
@@ -77,8 +79,12 @@ export function packTiles(items: PackItem[], tracks: number): PackSlot[] {
     return { want, lo: clamp(min ?? want, 1, want), hi: clamp(max ?? want, want, tracks) };
   });
   // The narrowest any later tile can get: a leftover below that stays empty, so the tile beside it takes it.
+  // With no tile shown after it, a tile keeps its width.
   const later = bounds.map(() => 0);
-  for (let i = bounds.length - 2, m = Infinity; i >= 0; i--) later[i] = m = Math.min(m, bounds[i + 1].lo);
+  for (let i = bounds.length - 2, m = Infinity; i >= 0; i--) {
+    if (!items[i + 1].hidden) m = Math.min(m, bounds[i + 1].lo);
+    later[i] = m === Infinity ? 0 : m;
+  }
   const placed: (PackSlot & { span: number })[] = [];
   const tops = new Set([0]);
   return items.map(({ span }, i) => {
@@ -256,10 +262,11 @@ export function snapSpan(px: number, gridWidth: number, gap: number, cols: numbe
   return fitSpan(clampSpan(pitch > 0 ? (px + gap) / pitch : min, cols, min), cols * SUB_COLS, min);
 }
 
-export function stepTile(size: TileSize, cols: number, custom: TileCustom | undefined, axis: "w" | "h", dir: 1 | -1, step?: number, min = MIN_SPAN): CustomPatch {
+// `shown` is the width the tile is packed at, when the packer narrowed or widened it to fill a strip.
+export function stepTile(size: TileSize, cols: number, custom: TileCustom | undefined, axis: "w" | "h", dir: 1 | -1, step?: number, min = MIN_SPAN, shown?: number): CustomPatch {
   const cur = resolveTile(size, cols, custom, min);
   return axis === "w"
-    ? { w: fitSpan(clampSpan(cur.col + dir * (step ?? WIDTH_STEP), cols, min), cols * SUB_COLS, min, dir) }
+    ? { w: fitSpan(clampSpan((shown ?? cur.col) + dir * (step ?? WIDTH_STEP), cols, min), cols * SUB_COLS, min, dir) }
     : { h: clampBody(cur.bodyH + dir * (step ?? HEIGHT_STEP)) };
 }
 

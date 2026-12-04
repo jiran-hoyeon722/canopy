@@ -959,6 +959,14 @@ describe("RepoTile layout controls", () => {
     expect(onResizeFree).toHaveBeenLastCalledWith("/w/sample", { w: 17 });
   });
 
+  it("steps the width with the keyboard from the width the packer shows", () => {
+    const onResizeFree = vi.fn();
+    const { view } = renderTile({ colSpan: 12, gridCols: 2, minColSpan: 6, onResizeFree, onResizeStart: vi.fn() });
+    (view.container.querySelector("article") as HTMLElement).style.setProperty("--pack-span", "6");
+    fireEvent.keyDown(screen.getByRole("separator", { name: "sample 너비" }), { key: "ArrowRight" });
+    expect(onResizeFree).toHaveBeenCalledWith("/w/sample", { w: 7 });
+  });
+
   it("tells the packer how far a tile may be narrowed or widened to fill a strip", () => {
     const span = (props: object) => {
       const { view } = renderTile({ gridCols: 2, minColSpan: 6, ...props });

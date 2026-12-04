@@ -28,7 +28,9 @@ function Board({ tiles, packed = true }: { tiles: { path: string; w: number; bod
   return (
     <section ref={ref} className={packed ? "grid packed" : "grid"} data-tracks={24}>
       {tiles.map((t) => (
-        <article key={t.path} data-path={t.path} data-span-min={t.min} data-span-max={t.max} style={{ ["--col-span" as string]: t.w, ["--body-h" as string]: `${t.bodyH ?? 320}px` }} />
+        <article key={t.path} data-path={t.path} data-span-min={t.min} data-span-max={t.max} style={{ ["--col-span" as string]: t.w, ["--body-h" as string]: `${t.bodyH ?? 320}px` }}>
+          <div className="resize-x" aria-valuenow={t.w} />
+        </article>
       ))}
     </section>
   );
@@ -109,6 +111,31 @@ describe("usePackedGrid", () => {
     await flush();
     expect(at(view.container, "/b")).toBe("13 1 50");
     expect(span(view.container, "/b")).toBe("12");
+  });
+
+  it("keeps the other tiles' widths while a width is dragged, and lets them fill the strip again on release", async () => {
+    const preset = (path: string) => ({ path, w: 12, min: 6, max: 24 });
+    const el = (c: HTMLElement, path: string) => c.querySelector<HTMLElement>(`[data-path="${path}"]`)!;
+    heights.set("/a", 584).set("/b", 184);
+    const view = render(<Board tiles={[{ path: "/a", w: 18, min: 18, max: 18 }, preset("/b"), preset("/c")]} />);
+    const a = el(view.container, "/a");
+    const b = el(view.container, "/b");
+    expect(b.style.getPropertyValue("--pack-span")).toBe("6");
+    // The width handle reports the width shown, not the 12 React rendered.
+    expect(b.querySelector(".resize-x")!.getAttribute("aria-valuenow")).toBe("6");
+    // A press alone moves nothing.
+    a.dataset.resizing = "x";
+    await flush();
+    expect(at(view.container, "/b")).toBe("19 1 50");
+    // A step to 12 tracks leaves a 12-track strip, but /b keeps 6 tracks until release.
+    a.dataset.spanMin = a.dataset.spanMax = "12";
+    a.style.setProperty("--col-span", "12");
+    await flush();
+    expect(b.style.getPropertyValue("--pack-span")).toBe("6");
+    delete a.dataset.resizing;
+    await flush();
+    expect(b.style.getPropertyValue("--pack-span")).toBe("12");
+    expect(at(view.container, "/b")).toBe("13 1 50");
   });
 
   it("keeps every column through a resize press and a height-only change", async () => {

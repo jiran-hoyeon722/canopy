@@ -4,11 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useTileResize, type ResizeAxis } from "./useTileResize";
 import { MIN_BODY } from "../lib/layout";
 
-function Board({ onCommit }: { onCommit: (path: string, patch: object) => void }) {
+function Board({ onCommit, packSpan }: { onCommit: (path: string, patch: object) => void; packSpan?: number }) {
   const start = useTileResize(onCommit);
   return (
     <div className="grid">
-      <article data-path="/a" data-span-min="7" data-span-max="24" style={{ ["--col-span" as string]: 12, ["--body-h" as string]: "320px", ["--row-span" as string]: 2 }}>
+      <article data-path="/a" data-span-min="7" data-span-max="24" style={{ ["--col-span" as string]: 12, ["--pack-span" as string]: packSpan, ["--body-h" as string]: "320px", ["--row-span" as string]: 2 }}>
         {(["x", "y", "xy"] as ResizeAxis[]).map((axis) => (
           <div key={axis} data-testid={axis} onPointerDown={(e) => start("/a", axis, e, { cols: 2, span: 12, bodyH: 320 })} />
         ))}
@@ -32,16 +32,17 @@ afterEach(() => {
 });
 
 describe("useTileResize", () => {
-  const setup = (axis: ResizeAxis) => {
+  const setup = (axis: ResizeAxis, packSpan?: number) => {
     const onCommit = vi.fn();
-    const view = render(<Board onCommit={onCommit} />);
+    const view = render(<Board onCommit={onCommit} packSpan={packSpan} />);
     const tile = view.container.querySelector<HTMLElement>("[data-path]")!;
     const grid = tile.parentElement!;
     // 2 columns = 24 tracks, 16px gaps: a track plus its gap is (968 + 16) / 24 = 41px; a 12-track tile is 476px.
     Object.defineProperty(grid, "clientWidth", { value: 968 });
     grid.style.columnGap = "16px";
-    vi.spyOn(tile, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 476, height: 400 } as DOMRect);
-    fireEvent.pointerDown(view.getByTestId(axis), { button: 0, clientX: 476, clientY: 400 });
+    const width = 41 * (packSpan ?? 12) - 16;
+    vi.spyOn(tile, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width, height: 400 } as DOMRect);
+    fireEvent.pointerDown(view.getByTestId(axis), { button: 0, clientX: width, clientY: 400 });
     return { onCommit, tile };
   };
 
@@ -140,6 +141,25 @@ describe("useTileResize", () => {
     expect([tile.dataset.spanMin, tile.dataset.spanMax]).toEqual(["15", "15"]);
     act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
     expect([tile.dataset.spanMin, tile.dataset.spanMax]).toEqual(["7", "24"]);
+  });
+
+  it("leaves a tile the packer narrowed as it is on a press, and starts the drag from the width shown", () => {
+    const { onCommit, tile } = setup("x", 6);
+    // Nothing the packer reads changes until the width does, so the board doesn't repack under the press.
+    expect([tile.dataset.spanMin, tile.dataset.spanMax]).toEqual(["7", "24"]);
+    expect(tile.style.getPropertyValue("--col-span")).toBe("12");
+    up();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it("commits a narrowed tile dragged out to its own col-span", () => {
+    const { onCommit, tile } = setup("x", 6);
+    move(41 * 6 - 16 + 41, 400);
+    expect(tile.style.getPropertyValue("--col-span")).toBe("7");
+    move(41 * 12 - 16, 400);
+    expect([tile.dataset.spanMin, tile.dataset.spanMax]).toEqual(["12", "12"]);
+    up();
+    expect(onCommit).toHaveBeenCalledWith("/a", { w: 12 });
   });
 
   it("draws no hatching for a height drag", () => {
