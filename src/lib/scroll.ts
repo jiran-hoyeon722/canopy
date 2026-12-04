@@ -86,3 +86,16 @@ export function anchorSlack(want: number, contentH: number, clientHeight: number
 export function trimSlack(scrollTop: number, contentH: number, clientHeight: number, slack: number) {
   return Math.max(0, Math.min(slack, Math.ceil(scrollTop + clientHeight - contentH)));
 }
+
+// The scrollTop that puts a block of height `size` starting at `top` in the middle of a viewport of height viewH;
+// a block taller than the viewport starts at its top.
+export function centerScrollTop(top: number, size: number, viewH: number) {
+  return Math.max(0, Math.round(size >= viewH ? top : top + size / 2 - viewH / 2));
+}
+
+// Where a smooth scroll to `target` should start: a jump of more than two viewports first lands one viewport short,
+// so the animation covers one screen instead of building every row in between.
+export function glideFrom(scrollTop: number, target: number, viewH: number) {
+  if (Math.abs(target - scrollTop) <= viewH * 2) return scrollTop;
+  return target > scrollTop ? target - viewH : target + viewH;
+}

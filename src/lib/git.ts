@@ -58,7 +58,8 @@ export interface FileChange {
 
 export const scanRepos = (root: string) => invoke<RepoInfo[]>("scan_repos", { root });
 
-export const repoLog = (path: string, limit = 200, filter?: string) => invoke<RepoLog>("repo_log", { path, limit, filter: filter ?? null });
+export const LOG_LIMIT = 200;
+export const repoLog = (path: string, limit = LOG_LIMIT, filter?: string) => invoke<RepoLog>("repo_log", { path, limit, filter: filter ?? null });
 
 export const commitDiff = (path: string, sha: string, compareTo?: string) =>
   invoke<FileChange[]>("commit_diff", { path, sha, compareTo: compareTo ?? null });
