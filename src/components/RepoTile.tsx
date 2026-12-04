@@ -66,6 +66,8 @@ export interface DiffRequest {
   range: string;
   files: FileChange[];
   path: string;
+  // The commitDiff arguments behind `files`, so the viewer can read each file's full text for coloring.
+  source?: { repo: string; sha: string; compareTo: string | null };
 }
 
 export interface TileSearch {
@@ -957,7 +959,7 @@ function RepoTileImpl({
           {cur?.error && <p className="error pad">{cur.error}</p>}
           {list.map((f) => (
             <div key={f.path} className="file-row">
-              <button className="file-item" data-tip={`${f.path} diff 보기`} onClick={() => onOpenDiff({ repoName: repo.name, range: label, files: list, path: f.path })}>
+              <button className="file-item" data-tip={`${f.path} diff 보기`} onClick={() => onOpenDiff({ repoName: repo.name, range: label, files: list, path: f.path, source: diffBase ? { repo: repo.path, sha: diffBase, compareTo: diffTarget ?? null } : undefined })}>
                 <span className={`st st-${f.status}`}>{f.status}</span>
                 <span className="trunc grow">
                   <span className="dim">{f.path.slice(0, f.path.lastIndexOf("/") + 1)}</span>

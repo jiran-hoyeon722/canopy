@@ -1,8 +1,10 @@
+mod editor_theme;
 mod git;
 mod terminal;
 mod watch;
 
-use git::{FileChange, Identity, RepoFingerprint, RepoInfo, RepoLog};
+use editor_theme::EditorTheme;
+use git::{DiffSides, FileChange, Identity, RepoFingerprint, RepoInfo, RepoLog};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use terminal::{Spawn, TermEvent, Terminals};
@@ -30,6 +32,17 @@ async fn open_in(path: String, target: String) -> Result<(), String> {
 #[tauri::command]
 async fn commit_diff(path: String, sha: String, compare_to: Option<String>) -> Result<Vec<FileChange>, String> {
     blocking(move || git::diff(&path, &sha, compare_to.as_deref())).await
+}
+
+#[tauri::command]
+async fn diff_sides(path: String, sha: String, compare_to: Option<String>, file: String, old_file: Option<String>) -> Result<DiffSides, String> {
+    blocking(move || git::diff_sides(&path, &sha, compare_to.as_deref(), &file, old_file.as_deref())).await
+}
+
+// Read-only: the editor's settings.json and theme files, never anything outside its known folders.
+#[tauri::command]
+async fn editor_theme(app: String, dark: bool) -> Result<EditorTheme, String> {
+    blocking(move || editor_theme::resolve_for(&app, dark)).await
 }
 
 #[tauri::command]
@@ -119,7 +132,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            scan_repos, repo_log, commit_diff, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in,
+            scan_repos, repo_log, commit_diff, diff_sides, editor_theme, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in,
             terminal_open, terminal_write, terminal_resize, terminal_ack, terminal_close
         ])
         .build(tauri::generate_context!())

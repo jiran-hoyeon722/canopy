@@ -8,6 +8,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
 import { ThemePanel } from "./components/ThemePanel";
 import { TooltipLayer } from "./components/Tooltip";
+import { APP_NAMES, BUILTIN_THEMES, diffFontHint, ensureEditors, normalizeChoice, refreshEditors, setFollowFont, setThemeChoice, useDiffAppearance } from "./lib/editorTheme";
 import { aboutSection, FontSizeControl, ModalDialog, SettingsPage, type SettingSection } from "./components/Settings";
 import { formatAgo } from "./lib/time";
 import { applyOrder, sortPaths, type SortMode } from "./lib/order";
@@ -123,6 +124,16 @@ export default function App() {
   const [freshSnap, setFreshSnap] = useState<string[] | null>(null);
   const [help, setHelp] = useState(false);
   const [settings, setSettings] = useState(false);
+  const diffLook = useDiffAppearance();
+  // The editor's settings are read again each time this page opens; no file watching.
+  useEffect(() => {
+    if (settings) void refreshEditors();
+  }, [settings]);
+  // Read once the board has settled, so the first diff already opens in the editor's font.
+  useEffect(() => {
+    const t = setTimeout(ensureEditors, 800);
+    return () => clearTimeout(t);
+  }, []);
   const [toast, setToast] = useState<Toast | null>(null);
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -809,6 +820,31 @@ export default function App() {
           }],
         },
       ],
+    },
+    {
+      id: "diff", nav: "보드", title: "코드 보기", icon: "code", description: "diff 창의 구문 강조 색과 글꼴",
+      groups: [{
+        title: "구문 강조",
+        items: [
+          {
+            id: "diffTheme", label: "색 테마", keywords: ["theme", "테마", "vscode", "cursor", "syntax", "highlight", "하이라이트", "색상"],
+            hint: diffLook.theme?.note ?? (diffLook.theme ? `지금 쓰는 테마: ${diffLook.theme.label}` : "에디터 테마를 읽는 중…"),
+            control: (
+              <select className="select" aria-label="구문 강조 테마" value={diffLook.choice} onChange={(e) => { const v = normalizeChoice(e.target.value); if (v) setThemeChoice(v); }}>
+                {(["code", "cursor"] as const).map((app) => (
+                  <option key={app} value={app}>{APP_NAMES[app]} 테마 따르기{diffLook.loaded && !diffLook.editors[app]?.installed ? " (설치 안 됨)" : ""}</option>
+                ))}
+                {BUILTIN_THEMES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+              </select>
+            ),
+          },
+          {
+            id: "diffFont", label: "에디터 글꼴 따르기", keywords: ["font", "글꼴", "폰트", "ligature", "합자", "vscode"],
+            hint: diffFontHint(diffLook.fontSource, diffLook.followFont),
+            control: <input type="checkbox" className="set-check" aria-label="에디터 글꼴 따르기" checked={diffLook.followFont} onChange={(e) => setFollowFont(e.target.checked)} />,
+          },
+        ],
+      }],
     },
     {
       id: "sync", nav: "보드", title: "동기화", icon: "refresh", description: "원격 저장소의 변경을 확인하는 방식",
