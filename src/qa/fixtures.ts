@@ -207,6 +207,7 @@ export function fromSnapshot(snap: Snapshot): MockRepo[] {
       repo.commits.set(c.sha, c);
       for (const ref of refs) repo.refs.push({ name: ref.name, kind: ref.kind, sha: c.sha });
     }
+    repo.gitOrder = new Map(commits.map((c, i) => [c.sha, i]));
     Object.assign(repo, { head, branch, uncommitted, aheadBehind: ahead === null || behind === null ? null : [ahead, behind] });
     return repo;
   });

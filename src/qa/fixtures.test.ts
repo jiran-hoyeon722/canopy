@@ -154,6 +154,27 @@ describe("fromSnapshot", () => {
     expect(again.commits).toEqual(log.commits);
     expect([again.head, again.branch, again.uncommitted]).toEqual([log.head, log.branch, log.uncommitted]);
   });
+
+  it("keeps git's order from a real snapshot instead of re-sorting by author time", () => {
+    const at = (sha: string, time: number, parents: string[]) => ({ sha, parents, author: "a", email: "a@x", time, subject: sha, refs: [] });
+    const commits = [
+      { ...at("c3", 10, ["c2"]), refs: [{ name: "main", kind: "local" as const, isHead: true }] },
+      at("c2", 30, ["c1"]),
+      at("c1", 20, []),
+    ];
+    const log = { head: "c3", branch: "main", uncommitted: 0, fingerprint: "", ahead: null, behind: null, commits };
+    const [repo] = fromSnapshot({ version: 1, root: "/r", createdAt: "", repos: [{ path: "/r/x", name: "x", log }] });
+    expect(buildLog(repo).commits.map((c) => c.sha)).toEqual(["c3", "c2", "c1"]);
+
+    newCommit(repo, NOW);
+    const { sha: fetched } = fetchUpdate(repo, NOW + 1000, 1);
+    rewriteHistory(repo, 2);
+    const shas = buildLog(repo, 5000).commits.map((c) => c.sha);
+    expect(shas.slice(-2)).toEqual(["c2", "c1"]);
+    expect(shas.indexOf(fetched)).toBeLessThan(shas.indexOf("c2"));
+    const pos = new Map(shas.map((s, i) => [s, i]));
+    for (const c of buildLog(repo, 5000).commits) for (const p of c.parents) expect(pos.get(p)!).toBeGreaterThan(pos.get(c.sha)!);
+  });
 });
 
 function buildLogSafe(r: Parameters<typeof buildLog>[0]) {
