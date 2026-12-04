@@ -136,7 +136,7 @@ pnpm dev:mock          # http://localhost:1430
 
 | URL 파라미터 | 뜻 |
 |------|------|
-| `?fixture=synthetic` | 합성 레포 (기본 62개: 큰 레포·병합·태그·원격 브랜치·작업 중 변경, 빈 레포·분리된 HEAD·오류 레포 포함) |
+| `?fixture=synthetic` | 합성 레포 (기본 62개: 큰 레포·병합·태그·원격 브랜치·작업 중 변경, 빈 레포·분리된 HEAD·오류 레포·서브모듈 사본·linked worktree 포함) |
 | `?fixture=real` | `.qa/fixtures.json` 스냅샷. 파일이 있으면 파라미터 없이도 이쪽을 씁니다 |
 | `?repos=N` | 레포 개수 |
 | `?empty=1` | 스캔 폴더 없이 시작 (빈 화면 확인용) |

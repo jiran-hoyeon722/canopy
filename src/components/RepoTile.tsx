@@ -138,6 +138,14 @@ interface Selection {
 // The count comes from git status over the whole repo; under a path filter it says so instead of claiming the changes touch that path.
 const wtLabel = (n: number, filtered: boolean) => `작업 중 변경 ${n}개${filtered ? " (레포 전체)" : ""}`;
 
+function identityBadge({ kind, linkedTo }: RepoInfo): { label: string; tip: string } | null {
+  if (kind === "repo" || !linkedTo) return null;
+  const host = linkedTo.split(/[\\/]/).filter(Boolean).pop() ?? linkedTo;
+  return kind === "submodule"
+    ? { label: `서브모듈 · ${host}`, tip: `${host} 저장소에 포함된 서브모듈 사본입니다 (${linkedTo}). 원본 저장소의 로컬 브랜치·작업 내용은 여기 보이지 않습니다.` }
+    : { label: `worktree · ${host}`, tip: `${host}의 linked worktree입니다 (${linkedTo}). 브랜치는 원본 저장소와 공유합니다.` };
+}
+
 const selKey = (a: string, b: string | null, range?: boolean) => `${a}|${b ?? ""}${range ? "|range" : ""}`;
 
 function Skeleton({ cols }: { cols: string }) {
@@ -1157,6 +1165,7 @@ function RepoTileImpl({
   };
 
   const branchLabel = data ? data.branch ?? (data.head ? DETACHED : null) : null;
+  const identity = identityBadge(repo);
   const top = data?.commits[0];
   const cmpDisabled = !!menu && (!sel.a || sel.a === menu.sha);
   const wtCmpDisabled = !!menu && (menu.sha === WORKTREE || !data?.head);
@@ -1293,6 +1302,7 @@ function RepoTileImpl({
           {!!data?.uncommitted && <span className="stat dirty" title={`커밋되지 않은 변경 ${data.uncommitted}개`}>● {data.uncommitted}</span>}
           {top && <span className="stat dim" title={`마지막 커밋 ${formatFull(top.time)}`}>{formatCommitAgo(top.time, nowMs)}</span>}
           {periodic && <span className="periodic" title="이 레포는 파일 감시를 하지 못해 2분마다 확인합니다">주기 갱신</span>}
+          {identity && <span className="repo-kind-slot"><span className="repo-kind" tabIndex={0} title="" data-tip={identity.tip}>{identity.label}</span></span>}
         </div>
       </header>
 

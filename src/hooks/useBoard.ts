@@ -57,7 +57,8 @@ async function runPool<T>(items: T[], size: number, task: (item: T) => Promise<u
   );
 }
 
-const samePaths = (a: RepoInfo[], b: RepoInfo[]) => a.length === b.length && a.every((r, i) => r.path === b[i].path && r.name === b[i].name);
+const samePaths = (a: RepoInfo[], b: RepoInfo[]) =>
+  a.length === b.length && a.every((r, i) => r.path === b[i].path && r.name === b[i].name && r.kind === b[i].kind && r.linkedTo === b[i].linkedTo);
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((s, i) => s === b[i]);
 
 export function useBoard() {

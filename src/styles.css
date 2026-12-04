@@ -257,6 +257,12 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 @keyframes chip-out { to { opacity: 0; } }
 @keyframes chip-ring { from { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(122, 162, 255, 0.35); } }
 .periodic { flex: none; font-size: calc(10px * var(--fs)); padding: 0 5px; border-radius: 4px; background: #232833; color: var(--dim); }
+/* A zero-basis slot takes only the room left on the sub line, so the badge truncates without nudging the chip or stats. */
+.repo-kind-slot { flex: 1 1 0; min-width: 0; display: flex; container-type: inline-size; }
+.repo-kind { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(10px * var(--fs)); padding: 0 5px; border-radius: 4px; border: 1px solid var(--line-3); color: var(--dim); }
+.repo-kind:focus-visible { outline-offset: -2px; }
+/* Too narrow for even one letter: an empty bordered stub says nothing, so drop it. */
+@container (max-width: 28px) { .repo-kind { display: none; } }
 .slow-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--dim); }
 .warn-icon { flex: none; display: inline-flex; color: #e5c07b; }
 .tile-head { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px 10px 14px; border-bottom: 1px solid var(--line-2); }

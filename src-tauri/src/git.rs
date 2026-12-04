@@ -19,6 +19,10 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct RepoInfo {
     pub path: String,
     pub name: String,
+    /// "repo", "submodule" or "worktree" (a linked worktree).
+    pub kind: &'static str,
+    /// The superproject's working tree for a submodule, the main checkout for a linked worktree.
+    pub linked_to: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -175,9 +179,12 @@ pub fn scan(root: &str, depth: u8) -> Result<Vec<RepoInfo>, String> {
 fn walk(dir: &Path, depth: u8, found: &mut Vec<RepoInfo>) {
     // Keep descending after a hit: a workspace folder is often itself a repo holding other repos.
     if dir.join(".git").exists() {
+        let (kind, linked_to) = repo_kind(dir);
         found.push(RepoInfo {
             path: dir.to_string_lossy().into_owned(),
             name: dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            kind,
+            linked_to,
         });
     }
     if depth == 0 {
@@ -193,6 +200,53 @@ fn walk(dir: &Path, depth: u8, found: &mut Vec<RepoInfo>) {
             walk(&entry.path(), depth - 1, found);
         }
     }
+}
+
+// Reads the .git file and the folder it points at instead of running git: a scan of 60 repos stays a few file reads.
+// A submodule that still keeps its own .git folder (added from an existing clone, never absorbed) reads as a plain repo.
+fn repo_kind(dir: &Path) -> (&'static str, Option<String>) {
+    let plain = ("repo", None);
+    let Some(git_dir) = linked_git_dir(dir) else { return plain };
+    if let Ok(common) = fs::read_to_string(git_dir.join("commondir")) {
+        let Ok(common) = fs::canonicalize(git_dir.join(common.trim())) else { return plain };
+        let main = if common.file_name().is_some_and(|n| n == ".git") {
+            common.parent().map(Path::to_path_buf).unwrap_or(common)
+        } else {
+            // A worktree of a submodule: its common dir sits in .git/modules and names the checkout in core.worktree.
+            core_worktree(&common).unwrap_or(common)
+        };
+        return ("worktree", Some(main.to_string_lossy().into_owned()));
+    }
+    let names: Vec<_> = git_dir.components().map(|c| c.as_os_str()).collect();
+    let Some(at) = names.windows(2).position(|w| w[0] == ".git" && w[1] == "modules") else { return plain };
+    // The superproject is the nearest repo above whose git folder holds this one under modules/, so a repo in between is skipped.
+    let owner = dir.ancestors().skip(1).find(|a| {
+        let own = if a.join(".git").is_dir() { fs::canonicalize(a.join(".git")).ok() } else { linked_git_dir(a) };
+        own.is_some_and(|g| git_dir.starts_with(g.join("modules")))
+    });
+    let sup = owner.map(Path::to_path_buf).unwrap_or_else(|| names[..at].iter().collect());
+    ("submodule", Some(sup.to_string_lossy().into_owned()))
+}
+
+fn linked_git_dir(dir: &Path) -> Option<PathBuf> {
+    let dot_git = fs::read_to_string(dir.join(".git")).ok()?;
+    let target = dot_git.lines().next()?.strip_prefix("gitdir:")?;
+    fs::canonicalize(dir.join(target.trim())).ok()
+}
+
+fn core_worktree(git_dir: &Path) -> Option<PathBuf> {
+    let config = fs::read_to_string(git_dir.join("config")).ok()?;
+    let mut in_core = false;
+    for line in config.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_core = line.eq_ignore_ascii_case("[core]");
+        } else if let Some((key, value)) = line.split_once('=').filter(|_| in_core) {
+            if key.trim().eq_ignore_ascii_case("worktree") {
+                return fs::canonicalize(git_dir.join(value.trim().trim_matches('"'))).ok();
+            }
+        }
+    }
+    None
 }
 
 fn parse_refs(decoration: &str, head_branch: Option<&str>) -> Vec<GitRef> {
@@ -737,6 +791,43 @@ mod tests {
         sh(&repo, &["stash", "-q"]);
         fs::write(repo.join("b.txt"), "feature\nchanged\n").unwrap();
         repo
+    }
+
+    #[test]
+    fn scan_tells_submodules_and_linked_worktrees_apart() {
+        let root = std::env::temp_dir().join(format!("rgb-kind-{}-{}", std::process::id(), unique()));
+        let init = |dir: &Path| {
+            fs::create_dir_all(dir).unwrap();
+            sh(dir, &["init", "-q", "-b", "main"]);
+            sh(dir, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "one"]);
+        };
+        let (lib, sup, main) = (root.join("lib"), root.join("super"), root.join("main"));
+        init(&lib);
+        init(&sup);
+        init(&main);
+        sh(&sup, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", lib.to_str().unwrap(), "packages/lib"]);
+        sh(&main, &["worktree", "add", "-q", "-b", "wt", root.join("main-wt").to_str().unwrap()]);
+        let sub = sup.join("packages/lib");
+        sh(&sub, &["worktree", "add", "-q", "-b", "wt", root.join("sub-wt").to_str().unwrap()]);
+        // An unrelated repo between the submodule and its superproject must not be taken for the superproject.
+        sh(&sup.join("packages"), &["init", "-q"]);
+
+        let found = scan(root.to_str().unwrap(), 3).unwrap();
+        let kind = |name: &str| {
+            let path = root.join(name);
+            let r = found.iter().find(|r| Path::new(&r.path) == path).unwrap_or_else(|| panic!("{name} not scanned"));
+            (r.kind, r.linked_to.as_deref().map(|p| fs::canonicalize(p).unwrap()))
+        };
+        let canon = |p: &Path| Some(fs::canonicalize(p).unwrap());
+        assert_eq!(kind("lib"), ("repo", None));
+        assert_eq!(kind("main"), ("repo", None));
+        assert_eq!(kind("super"), ("repo", None));
+        assert_eq!(kind("super/packages/lib"), ("submodule", canon(&sup)));
+        assert_eq!(kind("super/packages"), ("repo", None));
+        assert_eq!(kind("main-wt"), ("worktree", canon(&main)));
+        assert_eq!(kind("sub-wt"), ("worktree", canon(&sub)), "a submodule's worktree points at the submodule checkout");
+
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]

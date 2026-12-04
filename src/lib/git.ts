@@ -40,9 +40,14 @@ export interface RepoFingerprint {
   uncommitted: number;
 }
 
+export type RepoKind = "repo" | "submodule" | "worktree";
+
 export interface RepoInfo {
   path: string;
   name: string;
+  kind: RepoKind;
+  /** The superproject's working tree for a submodule, the main checkout for a linked worktree. */
+  linkedTo: string | null;
 }
 
 export interface FileChange {
