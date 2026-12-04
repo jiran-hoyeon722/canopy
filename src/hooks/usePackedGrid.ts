@@ -6,9 +6,9 @@ const px = (el: HTMLElement, name: string) => parseFloat(el.style.getPropertyVal
 
 // Places the tiles of a `.grid.packed` on its PACK_UNIT rows through --pack-col / --pack-row / --row-span, written straight
 // to the elements so React never re-renders for it.
-// Re-packs only when what the user set changes: tiles shown and their order, widths, body heights, the column count.
-// Anything else that changes a height (detail panel, a banner, an offscreen tile rendering, a height drag in progress)
-// only restacks: tiles under the one that changed move up or down, none moves sideways.
+// Re-packs only when tiles shown, their order, their widths or the column count change. Anything that changes only a
+// height (a height drag or step, the detail panel, a banner, an offscreen tile rendering) restacks: tiles under the one
+// that changed move up or down, none moves sideways.
 export function usePackedGrid() {
   const stop = useRef<(() => void) | null>(null);
   useEffect(() => () => stop.current?.(), []);
@@ -45,8 +45,7 @@ export function usePackedGrid() {
     const pack = () => {
       const tracks = Number(grid.dataset.tracks) || 1;
       const list = tiles();
-      // A tile being resized keeps its old height in the shape, so a height drag restacks and the drop re-packs.
-      const next = [tracks, ...list.map((el) => `${el.dataset.path}|${px(el, "--col-span")}|${el.dataset.resizing ? "~" : px(el, "--body-h")}`)].join("\n");
+      const next = [tracks, ...list.map((el) => `${el.dataset.path}|${px(el, "--col-span")}`)].join("\n");
       if (!grid.classList.contains("packed")) {
         shape = "";
         slots.clear();
@@ -65,10 +64,14 @@ export function usePackedGrid() {
     const ro = new ResizeObserver(() => (shape ? restack() : pack()));
     const watch = (el: HTMLElement) => {
       ro.observe(el);
-      mo.observe(el, { attributes: true, attributeFilter: ["style", "data-resizing"] });
+      mo.observe(el, { attributes: true, attributeFilter: ["style"] });
     };
     const mo = new MutationObserver((records) => {
-      for (const r of records) r.addedNodes.forEach((n) => isTile(n) && watch(n));
+      for (const r of records) {
+        r.addedNodes.forEach((n) => isTile(n) && watch(n));
+        // ResizeObserver holds its targets, so a tile a filter or search took away would otherwise stay in memory.
+        r.removedNodes.forEach((n) => isTile(n) && n.parentNode !== grid && ro.unobserve(n));
+      }
       pack();
     });
     mo.observe(grid, { childList: true, attributes: true, attributeFilter: ["class", "data-tracks"] });

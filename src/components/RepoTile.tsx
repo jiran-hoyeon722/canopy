@@ -14,7 +14,7 @@ import { minuteClock, useClockWhile } from "../lib/clock";
 import { anchorSlack, anchoredScrollTop, clampMenu, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { josa, particle } from "../lib/josa";
-import { ALL_COLUMNS, bodyPx, GRID_GAP, headWraps, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SUB_COLS, sizeLabel, TILE_CHROME, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
+import { ALL_COLUMNS, bodyPx, GRID_GAP, headWraps, HEAD_WRAP_H, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SUB_COLS, sizeLabel, TILE_CHROME, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
 import type { ResizeAxis } from "../hooks/useTileResize";
 import { highlightRanges } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
@@ -1048,6 +1048,9 @@ function RepoTileImpl({
     requestAnimationFrame(() => labelBtn.current?.focus());
   };
 
+  // The height an offscreen tile is packed by until it renders; the wrap is decided from widths, so it is known already.
+  const chromeH = Math.round(TILE_CHROME * fontScale) + (headWrap ? HEAD_WRAP_H : 0);
+
   return (
     <article ref={articleRef} data-path={repo.path}
       style={{
@@ -1055,8 +1058,8 @@ function RepoTileImpl({
         ...(maxed ? {} : {
           ["--col-span" as string]: colSpan, ["--body-h" as string]: `${bodyH}px`, ["--detail-h" as string]: `${detailOpen ? detailH : 0}px`,
           gridColumn: "var(--pack-col, auto) / span var(--col-span)",
-          gridRow: `var(--pack-row, auto) / span var(--row-span, ${packSpan(bodyH + Math.round(TILE_CHROME * fontScale), GRID_GAP)})`,
-          containIntrinsicSize: `auto ${bodyH + Math.round(TILE_CHROME * fontScale) - 2}px`,
+          gridRow: `var(--pack-row, auto) / span var(--row-span, ${packSpan(bodyH + chromeH, GRID_GAP)})`,
+          containIntrinsicSize: `auto ${bodyH + chromeH - 2}px`,
         }),
       }}
       className={`tile size-${size}${customH ? " sized" : ""}${drop ? ` drop-${drop}` : ""}${ROW < baseRow ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${dimmed ? " dimmed" : ""}${seen ? " seen" : ""}`}

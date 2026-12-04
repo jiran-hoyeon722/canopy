@@ -4,12 +4,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePackedGrid } from "./usePackedGrid";
 
 let fire: () => void = () => {};
+const observed = new Set<Element>();
 class FakeResizeObserver {
   constructor(cb: () => void) {
     fire = cb;
   }
-  observe() {}
-  disconnect() {}
+  observe(el: Element) {
+    observed.add(el);
+  }
+  unobserve(el: Element) {
+    observed.delete(el);
+  }
+  disconnect() {
+    observed.clear();
+  }
 }
 
 const heights = new Map<string, number>();
@@ -34,6 +42,7 @@ const at = (c: HTMLElement, path: string) => {
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", FakeResizeObserver);
   heights.clear();
+  observed.clear();
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
     return heights.get(this.dataset.path ?? "") ?? 0;
   });
@@ -82,6 +91,34 @@ describe("usePackedGrid", () => {
     view.rerender(<Board tiles={[tiles[1], { path: "/a", w: 24 }, tiles[2]]} />);
     await flush();
     expect(at(view.container, "/a")).toBe("1 151 50");
+  });
+
+  it("keeps every column through a resize press and a height-only change", async () => {
+    const view = render(<Board tiles={tiles} />);
+    const cols = () => ["/a", "/b", "/c"].map((p) => at(view.container, p).split(" ")[0]);
+    const before = cols();
+    // Heights measured now would pack /c beside /a, so any re-pack shows up as a column change.
+    heights.set("/a", 784);
+    const a = view.container.querySelector<HTMLElement>('[data-path="/a"]')!;
+    a.dataset.resizing = "y";
+    await flush();
+    delete a.dataset.resizing;
+    await flush();
+    expect(cols()).toEqual(before);
+    view.rerender(<Board tiles={[{ ...tiles[0], bodyH: 520 }, tiles[1], tiles[2]]} />);
+    await flush();
+    expect(cols()).toEqual(before);
+    expect(at(view.container, "/c")).toBe("1 201 50");
+  });
+
+  it("stops watching tiles that left the grid", async () => {
+    const view = render(<Board tiles={tiles} />);
+    const b = view.container.querySelector('[data-path="/b"]')!;
+    expect(observed.has(b)).toBe(true);
+    view.rerender(<Board tiles={[tiles[2], tiles[0]]} />);
+    await flush();
+    expect(observed.has(b)).toBe(false);
+    expect([...observed].map((el) => (el as HTMLElement).dataset.path).sort()).toEqual(["/a", "/c"]);
   });
 
   it("leaves the grid alone while it is not packed", () => {

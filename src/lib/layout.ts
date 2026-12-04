@@ -31,6 +31,7 @@ export function normalizePaths(v: unknown): string[] {
 // Packing: the grid's rows are PACK_UNIT px tall with no row gap, and usePackedGrid places each tile on them by its
 // measured height (packTiles), so a short tile no longer leaves the rest of a tall row empty. Holes are filled densely,
 // so the on-screen order can differ from the saved order that keyboard moves, [ ] navigation and the drop line follow.
+// Tiles are never reordered to fill a hole, so mixed custom widths can still leave a strip no later tile fits in.
 // bodyRows is the commit rows the body shows.
 export function tileSpan(size: TileSize, cols: number): { col: number; bodyRows: number } {
   switch (size) {
@@ -48,6 +49,8 @@ export function tileSpan(size: TileSize, cols: number): { col: number; bodyRows:
 export const PACK_UNIT = 4;
 // A tile's height besides its body (header, column header row, border) at font scale 1; only a first guess before measuring.
 export const TILE_CHROME = 101;
+// What a header adds when its tools move to a second line: a 28px icon row and the 4px gap above it.
+export const HEAD_WRAP_H = 32;
 export const packSpan = (tileH: number, gap: number, unit = PACK_UNIT) => Math.max(1, Math.ceil((tileH + gap) / unit));
 
 export interface PackItem {
