@@ -12,11 +12,12 @@ import { aboutSection, FontSizeControl, ModalDialog, SettingsPage, type SettingS
 import { formatAgo } from "./lib/time";
 import { applyOrder, sortPaths, type SortMode } from "./lib/order";
 import {
-  GRID_GAP, mergeOrder, minSpan, MIN_SPAN, moveBy, moveTo, normalizeCustom, normalizePaths, resolveTile, sameOrder, normalizeSizes, stepTile, SUB_COLS, TILE_SIZES, withCustom,
+  GRID_GAP, mergeOrder, minSpan, MIN_SPAN, moveBy, moveTo, normalizeCustom, normalizePaths, resolveTile, sameOrder, normalizeSizes, PACK_UNIT, stepTile, SUB_COLS, TILE_SIZES, withCustom,
   type CustomPatch, type DropSide, type TileCustom, type TileSize,
 } from "./lib/layout";
 import { useTileDrag } from "./hooks/useTileDrag";
 import { useTileResize } from "./hooks/useTileResize";
+import { usePackedGrid } from "./hooks/usePackedGrid";
 import { FETCH_INTERVALS, intervalLabel } from "./lib/schedule";
 import { freshView, normalizeFilter, type Filter } from "./lib/filter";
 import { gitIdentity, openIn, type Identity, type RepoLog } from "./lib/git";
@@ -50,7 +51,7 @@ const SHORTCUTS: [string, string][] = [
   ["x  /  Space", "비교할 커밋 표시 (처음은 기준, 다음은 비교)"],
   ["⇧F10", "커밋 메뉴"],
   ["h", "현재 브랜치 위치(HEAD)로 이동 (타일 안에서)"],
-  ["[  ]", "이전 · 다음 레포"],
+  ["[  ]", "이전 · 다음 레포 (화면 배치가 아닌 저장된 순서)"],
   ["/  ⌘F", "검색"],
   ["Enter  ⌘G", "다음 검색 결과 (⇧ 이전)"],
   ["⌘R", "동기화"],
@@ -343,6 +344,7 @@ export default function App() {
   colsRef.current = cols;
   const gridEl = useRef<HTMLElement | null>(null);
   const gridRo = useRef<ResizeObserver | null>(null);
+  const packGrid = usePackedGrid();
   const measureGrid = useCallback(() => {
     const el = gridEl.current;
     if (el) setMinW(minSpan(colsRef.current, el.clientWidth, parseFloat(getComputedStyle(el).columnGap) || GRID_GAP));
@@ -351,12 +353,13 @@ export default function App() {
     gridRo.current?.disconnect();
     gridRo.current = null;
     gridEl.current = el;
+    packGrid(el);
     if (!el) return;
     measureGrid();
     if (typeof ResizeObserver === "undefined") return;
     gridRo.current = new ResizeObserver(measureGrid);
     gridRo.current.observe(el);
-  }, [measureGrid]);
+  }, [measureGrid, packGrid]);
   useLayoutEffect(measureGrid, [cols, measureGrid]);
   const resetSizes = (size?: TileSize) => transition(() => {
     setSizes(size ? Object.fromEntries(board.repos.map((r) => [r.path, size])) : {});
@@ -970,7 +973,7 @@ export default function App() {
         )}
 
         {visible.length === 0 ? renderEmpty() : (
-          <section ref={gridRef} className="grid" aria-label="레포 그래프" style={{ gridTemplateColumns: `repeat(${maxed ? 1 : cols * SUB_COLS}, minmax(0, 1fr))` }}>
+          <section ref={gridRef} className={`grid${maxed ? "" : " packed"}`} aria-label="레포 그래프" data-tracks={maxed ? 1 : cols * SUB_COLS} style={{ gridTemplateColumns: `repeat(${maxed ? 1 : cols * SUB_COLS}, minmax(0, 1fr))`, gridAutoRows: maxed ? undefined : `${PACK_UNIT}px` }}>
             {visible.map((r) => {
               const m = matches.get(r.path);
               const size = sizes[r.path] ?? "normal";
@@ -1007,7 +1010,6 @@ export default function App() {
                   onSettled={onTileSettled}
                   size={size}
                   colSpan={span.col}
-                  rowSpan={span.row}
                   bodyH={span.bodyH}
                   gridCols={cols}
                   minColSpan={minW}

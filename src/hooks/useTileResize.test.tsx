@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useTileResize, type ResizeAxis } from "./useTileResize";
-import { MIN_BODY, rowSpanFor } from "../lib/layout";
+import { MIN_BODY } from "../lib/layout";
 
 function Board({ onCommit }: { onCommit: (path: string, patch: object) => void }) {
   const start = useTileResize(onCommit);
@@ -65,12 +65,10 @@ describe("useTileResize", () => {
     expect(onCommit).toHaveBeenCalledWith("/a", { h: MIN_BODY });
   });
 
-  it("keeps the row span in step with the previewed height", () => {
+  it("leaves the row span to the grid packer", () => {
     const { tile } = setup("y");
     move(476, 400 + 26 * 12);
-    expect(tile.style.getPropertyValue("--row-span")).toBe(String(rowSpanFor(320 + 26 * 12)));
-    expect(tile.style.getPropertyValue("--row-span")).toBe("4");
-    move(476, 400);
+    expect(tile.style.getPropertyValue("--body-h")).toBe(`${320 + 26 * 12}px`);
     expect(tile.style.getPropertyValue("--row-span")).toBe("2");
   });
 

@@ -6,6 +6,7 @@ import { HEAD_EVENT, RepoTile, REVEAL_EVENT } from "./RepoTile";
 import type { FileChange, RepoLog } from "../lib/git";
 import type { LogState } from "../hooks/useBoard";
 import { commit, repoLog } from "../lib/fixtures";
+import { GRID_GAP, packSpan, TILE_CHROME } from "../lib/layout";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -884,18 +885,18 @@ describe("RepoTile layout controls", () => {
   });
 
   it("spans grid cells by size and marks the drop target", () => {
-    const { view } = renderTile({ size: "wide", colSpan: 36, rowSpan: 2, drop: "left" });
+    const { view } = renderTile({ size: "wide", colSpan: 36, bodyH: 320, customH: true, drop: "left" });
     const tile = view.container.querySelector("article") as HTMLElement;
-    expect(tile.style.gridColumn).toBe("span var(--col-span)");
+    expect(tile.style.gridColumn).toBe("var(--pack-col, auto) / span var(--col-span)");
     expect(tile.style.getPropertyValue("--col-span")).toBe("36");
-    expect(tile.style.gridRow).toBe("span var(--row-span)");
-    expect(tile.style.getPropertyValue("--row-span")).toBe("2");
+    // Until the packer has measured it, the tile spans its estimated height: body, header and the gap under it.
+    expect(tile.style.gridRow).toBe(`var(--pack-row, auto) / span var(--row-span, ${packSpan(320 + TILE_CHROME, GRID_GAP)})`);
     expect(tile.className).toContain("size-wide");
     expect(tile.className).toContain("drop-left");
   });
 
   it("hides layout controls and spans while maximized", () => {
-    const { view } = renderTile({ maxed: true, colSpan: 2, rowSpan: 4 });
+    const { view } = renderTile({ maxed: true, colSpan: 2 });
     expect(screen.queryByRole("button", { name: "sample 옮기기" })).toBeNull();
     expect(screen.queryByRole("button", { name: /타일 크기/ })).toBeNull();
     expect(screen.queryByRole("separator")).toBeNull();
@@ -921,7 +922,8 @@ describe("RepoTile layout controls", () => {
     const tile = view.container.querySelector("article") as HTMLElement;
     expect(tile.className).toContain("sized");
     expect(tile.style.getPropertyValue("--body-h")).toBe("320px");
-    expect(body(view.container).style.height).toBe("var(--body-h)");
+    expect(body(view.container).style.height).toBe("calc(var(--body-h) + var(--detail-h))");
+    expect(tile.style.getPropertyValue("--detail-h")).toBe("0px");
     expect(width.tabIndex).toBe(-1);
     expect(height.tabIndex).toBe(-1);
     // Out of the Tab order, so the tips must not promise arrow keys; the palette commands are the keyboard path.
