@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   bodyPx, clampBody, dropSide, MAX_BODY, mergeOrder, MIN_BODY, MIN_SPAN, moveBy, moveTo, nextSize, normalizeCustom, normalizePaths, normalizeSizes,
-  resolveTile, rowColumns, rowSpanFor, sameOrder, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, headWraps,
+  packSpan, packTiles, resolveTile, restackTiles, rowColumns, sameOrder, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, headWraps,
 } from "./layout";
 
 describe("moveTo", () => {
@@ -38,11 +38,51 @@ describe("tileSpan", () => {
     expect(tileSpan("large", 3).col).toBe(2);
     expect(tileSpan("large", 1).col).toBe(1);
     expect(tileSpan("wide", 3).col).toBe(3);
-    expect(tileSpan("normal", 3)).toMatchObject({ col: 1, row: 2 });
+    expect(tileSpan("normal", 3)).toMatchObject({ col: 1, bodyRows: 12 });
+  });
+});
+
+describe("packing", () => {
+  it("spans the rows a tile and the gap under it need, rounding up", () => {
+    expect(packSpan(421, 16, 4)).toBe(110);
+    expect(packSpan(422, 16, 4)).toBe(110);
+    expect(packSpan(425, 16, 4)).toBe(111);
+    expect(packSpan(0, 0, 4)).toBe(1);
   });
 
-  it("stacks two small tiles in one normal tile's height", () => {
-    expect(tileSpan("small", 2).row * 2).toBe(tileSpan("normal", 2).row);
+  it("puts a tile right under a shorter neighbour instead of under the tallest one in its row", () => {
+    // Two columns of 12 tracks: a short tile beside a tall one, then two more.
+    const at = packTiles([{ w: 12, span: 50 }, { w: 12, span: 150 }, { w: 12, span: 60 }, { w: 12, span: 40 }], 24);
+    expect(at).toEqual([{ x: 0, top: 0 }, { x: 12, top: 0 }, { x: 0, top: 50 }, { x: 0, top: 110 }]);
+  });
+
+  it("fills a hole an earlier tile left when a later one fits, like dense grid flow", () => {
+    // A 16-track tile leaves 8 tracks free beside it; a full-width tile goes below, then an 8-track tile fills the hole.
+    const at = packTiles([{ w: 16, span: 100 }, { w: 24, span: 50 }, { w: 8, span: 60 }], 24);
+    expect(at).toEqual([{ x: 0, top: 0 }, { x: 0, top: 100 }, { x: 16, top: 0 }]);
+  });
+
+  it("clamps a width wider than the grid", () => {
+    expect(packTiles([{ w: 30, span: 10 }, { w: 12, span: 10 }], 24)).toEqual([{ x: 0, top: 0 }, { x: 0, top: 10 }]);
+  });
+
+  it("restacks only the tiles under one that grew or shrank, keeping their columns", () => {
+    const items = [{ w: 12, span: 50 }, { w: 12, span: 150 }, { w: 12, span: 60 }, { w: 24, span: 40 }];
+    const slots = packTiles(items, 24).map((p, i) => ({ ...p, ...items[i] }));
+    expect(slots.map((s) => s.top)).toEqual([0, 0, 50, 150]);
+    // The first tile opens its detail panel: the tile under it and the full-width one move down, the right column stays.
+    expect(restackTiles(slots, [100, 150, 60, 40])).toEqual([0, 0, 100, 160]);
+    expect(restackTiles(slots, [50, 150, 60, 40])).toEqual([0, 0, 50, 150]);
+    // Shorter than packed pulls up the tile under it; the full-width one still clears the tall right column.
+    expect(restackTiles(slots, [20, 150, 60, 40])).toEqual([0, 0, 20, 150]);
+  });
+
+  it("keeps the slack a tile was packed with when restacking", () => {
+    // The 8-track tile filled the hole beside the 16-track one, so nothing above it in its own tracks.
+    const items = [{ w: 16, span: 100 }, { w: 12, span: 30 }, { w: 8, span: 20 }, { w: 8, span: 20 }];
+    const slots = packTiles(items, 24).map((p, i) => ({ ...p, ...items[i] }));
+    expect(slots.map(({ x, top }) => [x, top])).toEqual([[0, 0], [0, 100], [16, 0], [16, 20]]);
+    expect(restackTiles(slots, [100, 30, 50, 20])).toEqual([0, 100, 0, 50]);
   });
 });
 
@@ -100,18 +140,16 @@ describe("sameOrder", () => {
 
 describe("free resize", () => {
   it("defaults to the preset in grid tracks and preset body height", () => {
-    expect(resolveTile("normal", 2)).toEqual({ col: SUB_COLS, row: 2, bodyH: bodyPx(12), customW: false, customH: false });
+    expect(resolveTile("normal", 2)).toEqual({ col: SUB_COLS, bodyH: bodyPx(12), customW: false, customH: false });
     expect(resolveTile("wide", 3).col).toBe(3 * SUB_COLS);
-    expect(resolveTile("large", 3)).toMatchObject({ col: 2 * SUB_COLS, row: 4 });
+    expect(resolveTile("large", 3)).toMatchObject({ col: 2 * SUB_COLS, bodyH: bodyPx(27) });
   });
 
   it("lets a manual size override the preset and clamps width to the column count", () => {
-    expect(resolveTile("large", 3, { w: 18 })).toMatchObject({ col: 18, row: 4, customW: true, customH: false });
+    expect(resolveTile("large", 3, { w: 18 })).toMatchObject({ col: 18, customW: true, customH: false });
     expect(resolveTile("normal", 1, { w: 30 }).col).toBe(SUB_COLS);
     const t = resolveTile("normal", 2, { h: bodyPx(24) });
-    expect(t).toMatchObject({ bodyH: bodyPx(24), row: 4, customH: true });
-    expect(resolveTile("small", 2, { h: MIN_BODY }).row).toBe(1);
-    expect(t.row).toBe(rowSpanFor(t.bodyH));
+    expect(t).toMatchObject({ bodyH: bodyPx(24), customH: true });
   });
 
   it("snaps a dragged width to the nearest track", () => {

@@ -28,22 +28,81 @@ export function normalizePaths(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((p): p is string => typeof p === "string") : [];
 }
 
-// Row spans are relative: rows are sized from content (no grid-auto-rows, since header height varies with banners and
-// filter lines), so a small tile's body is sized to take about half of a normal tile's two rows. Alignment is approximate
-// and bodies stretch to fill their cells. Dense flow fills gaps, so the on-screen order can differ from the saved order
-// that keyboard moves, [ ] navigation and the drop line follow.
-// bodyRows is the commit rows the body shows before the grid stretches it.
-export function tileSpan(size: TileSize, cols: number): { col: number; row: number; bodyRows: number } {
+// Packing: the grid's rows are PACK_UNIT px tall with no row gap, and usePackedGrid places each tile on them by its
+// measured height (packTiles), so a short tile no longer leaves the rest of a tall row empty. Holes are filled densely,
+// so the on-screen order can differ from the saved order that keyboard moves, [ ] navigation and the drop line follow.
+// bodyRows is the commit rows the body shows.
+export function tileSpan(size: TileSize, cols: number): { col: number; bodyRows: number } {
   switch (size) {
     case "small":
-      return { col: 1, row: 1, bodyRows: 4 };
+      return { col: 1, bodyRows: 4 };
     case "large":
-      return { col: Math.min(2, cols), row: 4, bodyRows: 27 };
+      return { col: Math.min(2, cols), bodyRows: 27 };
     case "wide":
-      return { col: cols, row: 2, bodyRows: 12 };
+      return { col: cols, bodyRows: 12 };
     default:
-      return { col: 1, row: 2, bodyRows: 12 };
+      return { col: 1, bodyRows: 12 };
   }
+}
+
+export const PACK_UNIT = 4;
+// A tile's height besides its body (header, column header row, border) at font scale 1; only a first guess before measuring.
+export const TILE_CHROME = 101;
+export const packSpan = (tileH: number, gap: number, unit = PACK_UNIT) => Math.max(1, Math.ceil((tileH + gap) / unit));
+
+export interface PackItem {
+  // Width in grid tracks, height in PACK_UNIT rows (gap included).
+  w: number;
+  span: number;
+}
+export interface PackSlot {
+  x: number;
+  top: number;
+}
+
+// Each tile in order takes the topmost, then leftmost, place it fits, holes left by earlier tiles included (CSS grid's
+// dense flow). Only the bottoms of placed tiles can be a new top, so that is all it tries.
+export function packTiles(items: PackItem[], tracks: number): PackSlot[] {
+  const placed: (PackItem & PackSlot)[] = [];
+  const tops = new Set([0]);
+  return items.map(({ w: want, span }) => {
+    const w = Math.min(tracks, Math.max(1, want));
+    for (const top of [...tops].sort((a, b) => a - b)) {
+      const busy = new Array<boolean>(tracks).fill(false);
+      for (const p of placed) if (p.top < top + span && p.top + p.span > top) busy.fill(true, p.x, p.x + p.w);
+      let run = 0;
+      for (let x = 0; x < tracks; x++) {
+        run = busy[x] ? 0 : run + 1;
+        if (run < w) continue;
+        const slot = { x: x - w + 1, top };
+        placed.push({ ...slot, w, span });
+        tops.add(top + span);
+        return slot;
+      }
+    }
+    throw new Error("unreachable: the lowest bottom always has a free row");
+  });
+}
+
+// Keeps the packed columns but lets real heights move whatever sits below a tile in its tracks, so a tile growing or
+// shrinking (detail panel, a banner, a header settling, a height drag) moves only the tiles under it, never one sideways.
+// A tile keeps the slack it was packed with above it, so equal heights give back the packed layout.
+export function restackTiles(slots: (PackItem & PackSlot)[], spans: number[]): number[] {
+  const tops = slots.map((s) => s.top);
+  const byTop = slots.map((_, i) => i).sort((a, b) => slots[a].top - slots[b].top || slots[a].x - slots[b].x);
+  byTop.forEach((i, k) => {
+    const a = slots[i];
+    let packed = 0;
+    let now = 0;
+    for (const j of byTop.slice(0, k)) {
+      const b = slots[j];
+      if (b.top >= a.top || b.x >= a.x + a.w || a.x >= b.x + b.w) continue;
+      packed = Math.max(packed, b.top + b.span);
+      now = Math.max(now, tops[j] + spans[j]);
+    }
+    tops[i] = now + a.top - packed;
+  });
+  return tops;
 }
 
 export const sameOrder = (a: string[], b: string[]) => a.length === b.length && a.every((p, i) => p === b[i]);
@@ -98,9 +157,6 @@ export interface TileCustom {
 }
 export type CustomPatch = { w?: number | null; h?: number | null };
 
-// A manual height picks the row span nearest a preset with that many rows.
-export const rowSpanFor = (bodyH: number) => Math.max(1, Math.round((bodyH - 8) / ROW_PX / 6));
-
 export const clampSpan = (w: number, cols: number, min = MIN_SPAN) => Math.min(cols * SUB_COLS, Math.max(min, Math.round(w)));
 
 export const GRID_GAP = 16;
@@ -148,7 +204,6 @@ export function resolveTile(size: TileSize, cols: number, custom?: TileCustom, m
   const bodyH = custom?.h ?? bodyPx(base.bodyRows);
   return {
     col: custom?.w !== undefined ? clampSpan(custom.w, cols, min) : base.col * SUB_COLS,
-    row: custom?.h !== undefined ? rowSpanFor(bodyH) : base.row,
     bodyH,
     customW: custom?.w !== undefined,
     customH: custom?.h !== undefined,

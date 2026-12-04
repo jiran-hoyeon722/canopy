@@ -14,7 +14,7 @@ import { minuteClock, useClockWhile } from "../lib/clock";
 import { anchorSlack, anchoredScrollTop, clampMenu, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { josa, particle } from "../lib/josa";
-import { ALL_COLUMNS, bodyPx, headWraps, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SUB_COLS, sizeLabel, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
+import { ALL_COLUMNS, bodyPx, GRID_GAP, headWraps, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SUB_COLS, sizeLabel, TILE_CHROME, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
 import type { ResizeAxis } from "../hooks/useTileResize";
 import { highlightRanges } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
@@ -101,7 +101,6 @@ interface Props {
   size?: TileSize;
   // In grid tracks, SUB_COLS per column.
   colSpan?: number;
-  rowSpan?: number;
   // The body's height in px with the detail closed; it is the same in both densities, the compact one fits more rows.
   bodyH?: number;
   gridCols?: number;
@@ -166,7 +165,7 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
 function RepoTileImpl({
   repo, label, onLabel, log, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, dimmed, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
-  size = "normal", colSpan = SUB_COLS, rowSpan = 2, bodyH: givenBodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, minColSpan = MIN_SPAN, customW, customH, drop, onDragStart, onMove, onResize,
+  size = "normal", colSpan = SUB_COLS, bodyH: givenBodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, minColSpan = MIN_SPAN, customW, customH, drop, onDragStart, onMove, onResize,
   onResizeStart, onResizeFree, onTerminal,
 }: Props) {
   const [sel, setSel] = useState<Selection>({ a: null, b: null });
@@ -1054,9 +1053,10 @@ function RepoTileImpl({
       style={{
         viewTransitionName: transitionName(repo.path), ["--row-h" as string]: `${ROW}px`,
         ...(maxed ? {} : {
-          ["--col-span" as string]: colSpan, ["--body-h" as string]: `${bodyH}px`, ["--row-span" as string]: rowSpan,
-          gridColumn: "span var(--col-span)", gridRow: "span var(--row-span)",
-          ...(customH ? { containIntrinsicSize: `auto ${bodyH + 100}px` } : {}),
+          ["--col-span" as string]: colSpan, ["--body-h" as string]: `${bodyH}px`, ["--detail-h" as string]: `${detailOpen ? detailH : 0}px`,
+          gridColumn: "var(--pack-col, auto) / span var(--col-span)",
+          gridRow: `var(--pack-row, auto) / span var(--row-span, ${packSpan(bodyH + Math.round(TILE_CHROME * fontScale), GRID_GAP)})`,
+          containIntrinsicSize: `auto ${bodyH + Math.round(TILE_CHROME * fontScale) - 2}px`,
         }),
       }}
       className={`tile size-${size}${customH ? " sized" : ""}${drop ? ` drop-${drop}` : ""}${ROW < baseRow ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${dimmed ? " dimmed" : ""}${seen ? " seen" : ""}`}
@@ -1242,7 +1242,7 @@ function RepoTileImpl({
           <button className="new-pill" data-tip="맨 위의 새 커밋으로 이동" onClick={jumpToNew}>↑ 새 커밋 {pendingCount}</button>
         </div>
       )}
-      <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: detailOpen ? `calc(var(--body-h) + ${detailH}px)` : "var(--body-h)" }}>
+      <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: "calc(var(--body-h) + var(--detail-h))" }}>
         {!data && log?.error && <p className="error pad">{log.error}</p>}
         {((firstLoad && skeleton) || (items.length > 0 && !near)) && <Skeleton cols={cols} />}
         {data && items.length === 0 && <p className="hint pad">{pathFilter ? "이 경로를 바꾼 커밋이 없습니다." : "아직 커밋이 없습니다."}</p>}
