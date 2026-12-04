@@ -47,7 +47,7 @@ describe("ThemePanel", () => {
   });
 
   it("warns when custom colors are too dark for the tile", () => {
-    const custom = [...LANE_COLORS];
+    const custom = [...LANE_PRESETS.find((p) => p.id === "vivid")!.colors];
     custom[0] = "#222222";
     render(<ThemePanel theme={{ preset: CUSTOM, custom }} onChange={vi.fn()} />);
     expect(screen.getByText(/1개 색이 배경 대비/)).toBeTruthy();
