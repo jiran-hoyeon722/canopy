@@ -8,7 +8,7 @@ function Board({ onCommit }: { onCommit: (path: string, patch: object) => void }
   const start = useTileResize(onCommit);
   return (
     <div className="grid">
-      <article data-path="/a" style={{ ["--col-span" as string]: 12, ["--body-h" as string]: "320px", ["--row-span" as string]: 2 }}>
+      <article data-path="/a" data-span-min="7" data-span-max="24" style={{ ["--col-span" as string]: 12, ["--body-h" as string]: "320px", ["--row-span" as string]: 2 }}>
         {(["x", "y", "xy"] as ResizeAxis[]).map((axis) => (
           <div key={axis} data-testid={axis} onPointerDown={(e) => start("/a", axis, e, { cols: 2, span: 12, bodyH: 320 })} />
         ))}
@@ -116,5 +116,35 @@ describe("useTileResize", () => {
     expect(tile.style.getPropertyValue("--body-h")).toBe("330px");
     await Promise.resolve();
     expect(document.querySelector(".resize-frame")).toBeNull();
+  });
+
+  it("skips widths that would leave a strip no tile fits in, and hatches them while dragging", () => {
+    const { onCommit, tile } = setup("x");
+    // 18 tracks would leave 6, narrower than the 7-track floor: the tile shows 17 until the pointer is nearer 24.
+    move(41 * 18 - 16, 400);
+    expect(tile.style.getPropertyValue("--col-span")).toBe("17");
+    const dead = document.querySelector<HTMLElement>(".resize-dead")!;
+    // From the 17-track edge to the grid's right edge.
+    expect(dead.style.left).toBe(`${41 * 17 - 16}px`);
+    expect(dead.style.width).toBe(`${41 * 7}px`);
+    move(41 * 22 - 16, 400);
+    expect(tile.style.getPropertyValue("--col-span")).toBe("24");
+    up();
+    expect(onCommit).toHaveBeenCalledWith("/a", { w: 24 });
+    expect(document.querySelector(".resize-dead")).toBeNull();
+  });
+
+  it("holds the dragged tile at the width it is given and lets the packer flex it again after", () => {
+    const { tile } = setup("x");
+    move(476 + 41 * 3, 400);
+    expect([tile.dataset.spanMin, tile.dataset.spanMax]).toEqual(["15", "15"]);
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect([tile.dataset.spanMin, tile.dataset.spanMax]).toEqual(["7", "24"]);
+  });
+
+  it("draws no hatching for a height drag", () => {
+    setup("y");
+    move(476, 600);
+    expect(document.querySelector(".resize-dead")).toBeNull();
   });
 });

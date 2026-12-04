@@ -893,7 +893,7 @@ describe("RepoTile layout controls", () => {
   it("spans grid cells by size", () => {
     const { view } = renderTile({ size: "wide", colSpan: 36, bodyH: 320, customH: true });
     const tile = view.container.querySelector("article") as HTMLElement;
-    expect(tile.style.gridColumn).toBe("var(--pack-col, auto) / span var(--col-span)");
+    expect(tile.style.gridColumn).toBe("var(--pack-col, auto) / span var(--pack-span, var(--col-span))");
     expect(tile.style.getPropertyValue("--col-span")).toBe("36");
     // Until the packer has measured it, the tile spans its estimated height: body, header and the gap under it.
     expect(tile.style.gridRow).toBe(`var(--pack-row, auto) / span var(--row-span, ${packSpan(320 + TILE_CHROME, GRID_GAP)})`);
@@ -946,6 +946,31 @@ describe("RepoTile layout controls", () => {
     fireEvent.keyDown(width, { key: "ArrowLeft" });
     fireEvent.keyDown(width, { key: "ArrowRight" });
     expect(onResizeFree.mock.calls).toEqual([["/w/sample", { w: 7 }], ["/w/sample", { w: 8 }]]);
+  });
+
+  it("steps the width with the keyboard over widths that would leave a strip no tile fits in", () => {
+    const onResizeFree = vi.fn();
+    const { view } = renderTile({ colSpan: 17, gridCols: 2, minColSpan: 7, customW: true, onResizeFree, onResizeStart: vi.fn() });
+    fireEvent.keyDown(screen.getByRole("separator", { name: "sample 너비" }), { key: "ArrowRight" });
+    expect(onResizeFree).toHaveBeenCalledWith("/w/sample", { w: 24 });
+    view.unmount();
+    renderTile({ colSpan: 24, gridCols: 2, minColSpan: 7, customW: true, onResizeFree, onResizeStart: vi.fn() });
+    fireEvent.keyDown(screen.getByRole("separator", { name: "sample 너비" }), { key: "ArrowLeft" });
+    expect(onResizeFree).toHaveBeenLastCalledWith("/w/sample", { w: 17 });
+  });
+
+  it("tells the packer how far a tile may be narrowed or widened to fill a strip", () => {
+    const span = (props: object) => {
+      const { view } = renderTile({ gridCols: 2, minColSpan: 6, ...props });
+      const el = view.container.querySelector("article") as HTMLElement;
+      const out = [el.dataset.spanMin, el.dataset.spanMax];
+      view.unmount();
+      return out;
+    };
+    expect(span({ size: "normal", colSpan: 12 })).toEqual(["6", "24"]);
+    expect(span({ size: "large", colSpan: 24 })).toEqual(["24", "24"]);
+    // The width the user chose is kept as it is.
+    expect(span({ size: "normal", colSpan: 18, customW: true })).toEqual(["18", "18"]);
   });
 
   it("shows a manual size on the size button and clears it on the first click", () => {

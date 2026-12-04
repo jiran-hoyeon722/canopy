@@ -23,12 +23,12 @@ class FakeResizeObserver {
 
 const heights = new Map<string, number>();
 
-function Board({ tiles, packed = true }: { tiles: { path: string; w: number; bodyH?: number }[]; packed?: boolean }) {
+function Board({ tiles, packed = true }: { tiles: { path: string; w: number; bodyH?: number; min?: number; max?: number }[]; packed?: boolean }) {
   const ref = usePackedGrid();
   return (
     <section ref={ref} className={packed ? "grid packed" : "grid"} data-tracks={24}>
       {tiles.map((t) => (
-        <article key={t.path} data-path={t.path} style={{ ["--col-span" as string]: t.w, ["--body-h" as string]: `${t.bodyH ?? 320}px` }} />
+        <article key={t.path} data-path={t.path} data-span-min={t.min} data-span-max={t.max} style={{ ["--col-span" as string]: t.w, ["--body-h" as string]: `${t.bodyH ?? 320}px` }} />
       ))}
     </section>
   );
@@ -93,6 +93,22 @@ describe("usePackedGrid", () => {
     view.rerender(<Board tiles={[tiles[1], { path: "/a", w: 24 }, tiles[2]]} />);
     await flush();
     expect(at(view.container, "/a")).toBe("1 151 50");
+  });
+
+  it("narrows a preset tile into the strip a custom width left, and gives it its width back when the strip goes", async () => {
+    const custom = { path: "/a", w: 18, min: 18, max: 18 };
+    const preset = (path: string) => ({ path, w: 12, min: 6, max: 24 });
+    const span = (c: HTMLElement, path: string) => c.querySelector<HTMLElement>(`[data-path="${path}"]`)!.style.getPropertyValue("--pack-span");
+    heights.set("/a", 584).set("/b", 184);
+    const view = render(<Board tiles={[custom, preset("/b"), preset("/c")]} />);
+    expect(at(view.container, "/b")).toBe("19 1 50");
+    expect(at(view.container, "/c")).toBe("19 51 50");
+    expect(span(view.container, "/b")).toBe("6");
+    expect(span(view.container, "/a")).toBe("18");
+    view.rerender(<Board tiles={[{ path: "/a", w: 12, min: 6, max: 24 }, preset("/b"), preset("/c")]} />);
+    await flush();
+    expect(at(view.container, "/b")).toBe("13 1 50");
+    expect(span(view.container, "/b")).toBe("12");
   });
 
   it("keeps every column through a resize press and a height-only change", async () => {

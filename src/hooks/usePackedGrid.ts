@@ -4,6 +4,7 @@ import { flipArmed, measure, playFlip } from "../lib/flip";
 
 const isTile = (n: Node): n is HTMLElement => n instanceof HTMLElement && !!n.dataset.path;
 const px = (el: HTMLElement, name: string) => parseFloat(el.style.getPropertyValue(name)) || 0;
+const num = (v: string | undefined) => (v ? Number(v) || undefined : undefined);
 
 const previews = new WeakMap<HTMLElement, string[]>();
 const repackers = new WeakMap<HTMLElement, (quiet?: boolean) => void>();
@@ -23,8 +24,9 @@ export function repackNow(grid: HTMLElement) {
   repackers.get(grid)?.(true);
 }
 
-// Places the tiles of a `.grid.packed` on its PACK_UNIT rows through --pack-col / --pack-row / --row-span, written straight
-// to the elements so React never re-renders for it.
+// Places the tiles of a `.grid.packed` on its PACK_UNIT rows through --pack-col / --pack-span / --pack-row / --row-span,
+// written straight to the elements so React never re-renders for it. A tile may be packed narrower or wider than its
+// --col-span, within its data-span-min / data-span-max, to fill a strip a custom width left.
 // Re-packs only when tiles shown, their order, their widths or the column count change. Anything that changes only a
 // height (a height drag or step, the detail panel, a banner, an offscreen tile rendering) restacks: tiles under the one
 // that changed move up or down, none moves sideways.
@@ -64,6 +66,7 @@ export function usePackedGrid() {
       const first = !quiet && flipArmed() ? measure(list) : null;
       restackTiles(at, spans).forEach((top, i) => {
         write(list[i], "--pack-col", at[i].x + 1);
+        write(list[i], "--pack-span", at[i].w);
         write(list[i], "--pack-row", top + 1);
         write(list[i], "--row-span", spans[i]);
       });
@@ -74,7 +77,7 @@ export function usePackedGrid() {
     const pack = () => {
       const tracks = Number(grid.dataset.tracks) || 1;
       const list = tiles();
-      const next = [tracks, ...list.map((el) => `${el.dataset.path}|${px(el, "--col-span")}`)].join("\n");
+      const next = [tracks, ...list.map((el) => `${el.dataset.path}|${px(el, "--col-span")}|${el.dataset.spanMin}|${el.dataset.spanMax}`)].join("\n");
       if (!grid.classList.contains("packed")) {
         shape = "";
         slots.clear();
@@ -84,16 +87,21 @@ export function usePackedGrid() {
       shape = next;
       const g = gap();
       // The detail panel is passing, so it is left out of the height a tile is packed by.
-      const items = list.map((el) => ({ w: px(el, "--col-span") || tracks, span: packSpan(el.offsetHeight - px(el, "--detail-h"), g) }));
+      const items = list.map((el) => ({
+        w: px(el, "--col-span") || tracks,
+        span: packSpan(el.offsetHeight - px(el, "--detail-h"), g),
+        min: num(el.dataset.spanMin),
+        max: num(el.dataset.spanMax),
+      }));
       const at = packTiles(items, tracks);
-      slots = new Map(list.map((el, i) => [el, { ...items[i], ...at[i], w: Math.min(tracks, Math.max(1, items[i].w)) }]));
+      slots = new Map(list.map((el, i) => [el, { ...items[i], ...at[i] }]));
       restack();
     };
 
     const ro = new ResizeObserver(() => (shape ? restack() : pack()));
     const watch = (el: HTMLElement) => {
       ro.observe(el);
-      mo.observe(el, { attributes: true, attributeFilter: ["style"] });
+      mo.observe(el, { attributes: true, attributeFilter: ["style", "data-span-min", "data-span-max"] });
     };
     const mo = new MutationObserver((records) => {
       for (const r of records) {

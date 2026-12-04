@@ -19,6 +19,16 @@ function makeFrame(box: Box) {
 const placeFrame = (frame: HTMLElement, b: Box) =>
   Object.assign(frame.style, { left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px` });
 
+// The widths a drag can't stop at, since they would leave a strip beside the tile no tile fits in: hatched, so the
+// jump to full width (or back to `min` tracks short of it) is expected rather than a surprise.
+function makeDeadZone() {
+  const zone = document.createElement("div");
+  zone.className = "resize-dead";
+  zone.setAttribute("aria-hidden", "true");
+  document.body.appendChild(zone);
+  return zone;
+}
+
 // Shrinks or grows the outline onto the size the tile settled on, then lets it go.
 function settleFrame(frame: HTMLElement, to: Box) {
   if (reducedMotion() || typeof frame.animate !== "function") return frame.remove();
@@ -67,6 +77,12 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
     const minW = minSpan(at.cols, gridW, gap) * pitch - gap;
     const maxW = gridW;
     const frame = makeFrame(r0);
+    const tracks = at.cols * SUB_COLS;
+    const minSpanNow = minSpan(at.cols, gridW, gap);
+    const deadFrom = Math.max(minSpanNow, tracks - minSpanNow);
+    const dead = axis !== "y" && deadFrom < tracks ? makeDeadZone() : null;
+    // Mid-drag the tile keeps the width the pointer gives it rather than being narrowed or widened to fill a strip.
+    const fixed = { min: tile.dataset.spanMin, max: tile.dataset.spanMax };
     const release = holdFlip();
     const before = { span: tile.style.getPropertyValue("--col-span"), body: tile.style.getPropertyValue("--body-h") };
     let span = at.span;
@@ -75,6 +91,11 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
     let lastY = y0;
     let raf = 0;
     tile.dataset.resizing = axis;
+    const fix = (n: number) => {
+      if (axis === "y") return;
+      tile.dataset.spanMin = tile.dataset.spanMax = String(n);
+    };
+    fix(span);
     document.body.classList.add(`tile-resizing-${axis}`);
 
     // Mid-drag the body grows a commit row at a time (the outline shows the exact size), so the tiles under it are
@@ -89,9 +110,16 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
         width: axis === "y" ? now.width : Math.min(maxW, Math.max(minW, w0 + lastX - x0)),
         height: axis === "x" ? now.height : h0 + clampBody(at.bodyH + lastY - y0) - at.bodyH,
       });
+      if (dead) {
+        const edge = (n: number) => now.left + n * pitch - gap;
+        placeFrame(dead, { left: edge(deadFrom), top: now.top, width: edge(tracks) - edge(deadFrom), height: now.height });
+      }
       if (axis !== "y") {
         const next = snapSpan(w0 + lastX - x0, gridW, gap, at.cols);
-        if (next !== span) tile.style.setProperty("--col-span", String((span = next)));
+        if (next !== span) {
+          fix(next);
+          tile.style.setProperty("--col-span", String((span = next)));
+        }
       }
       if (axis !== "x") {
         const next = clampBody(at.bodyH + lastY - y0);
@@ -113,6 +141,13 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
       cancelAnimationFrame(raf);
       if (commit && (lastX !== x0 || lastY !== y0)) apply(true);
       delete tile.dataset.resizing;
+      dead?.remove();
+      if (axis !== "y") {
+        if (fixed.min === undefined) delete tile.dataset.spanMin;
+        else tile.dataset.spanMin = fixed.min;
+        if (fixed.max === undefined) delete tile.dataset.spanMax;
+        else tile.dataset.spanMax = fixed.max;
+      }
       document.body.classList.remove(`tile-resizing-${axis}`);
       stopRef.current = null;
       const patch: CustomPatch = {};
