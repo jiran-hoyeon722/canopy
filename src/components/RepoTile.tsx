@@ -235,6 +235,11 @@ function RepoTileImpl({
   const holdRows = useRef(false);
   holdRows.current = !!(maxed || activeMatch || sel.a || menu || closing);
   const keptScroll = useRef(0);
+  // display:none drops the body's scroll offset, so a tile the search hides keeps it here until it is shown again.
+  const hiddenScroll = useRef<number | null>(null);
+  const searchHiddenRef = useRef(searchHidden);
+  if (searchHidden && hiddenScroll.current === null) hiddenScroll.current = bodyRef.current?.scrollTop ?? 0;
+  searchHiddenRef.current = searchHidden;
   const [fitCols, setFitCols] = useState<RowColumns>(ALL_COLUMNS);
   const fitInput = useRef({ graphW: 0, fontScale });
   const [headWrap, setHeadWrap] = useState(false);
@@ -461,7 +466,7 @@ function RepoTileImpl({
     const io = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(
       (entries) => {
         if (entries[entries.length - 1].isIntersecting) return setNear(true);
-        if (holdRows.current || el.contains(document.activeElement)) return;
+        if (holdRows.current || searchHiddenRef.current || el.contains(document.activeElement)) return;
         keptScroll.current = bodyRef.current?.scrollTop ?? 0;
         setNear(false);
       },
@@ -514,8 +519,14 @@ function RepoTileImpl({
     keptScroll.current = 0;
   }, [near]);
 
+  useLayoutEffect(() => {
+    if (searchHidden) return;
+    if (hiddenScroll.current && bodyRef.current) bodyRef.current.scrollTop = hiddenScroll.current;
+    hiddenScroll.current = null;
+  }, [searchHidden]);
+
   // A scroll set from code (live-update anchoring, a restored position) moves the row window before paint, not a frame later.
-  useLayoutEffect(syncView, [data, near, ROW, maxed, syncView]);
+  useLayoutEffect(syncView, [data, near, ROW, maxed, searchHidden, syncView]);
 
   useEffect(() => {
     const el = articleRef.current;
