@@ -23,7 +23,7 @@ import { FETCH_INTERVALS, intervalLabel } from "./lib/schedule";
 import { freshView, normalizeFilter, type Filter } from "./lib/filter";
 import { gitIdentity, openIn, type Identity, type RepoLog } from "./lib/git";
 import type { PaletteCommand } from "./lib/palette";
-import { armFlip, measureSeen, playFade, playFlip, stopFade, stopFlip, type Box } from "./lib/flip";
+import { armFlip, freezeFlip, measureSeen, playFade, playFlip, stopFade, stopFlip, type Box } from "./lib/flip";
 import { normalizeDensity, normalizeZoom, stepZoom, zoomLabel, type Density } from "./lib/zoom";
 import { FONT_MAX, FONT_MIN, fontScale, rowHeight } from "./lib/font";
 import { useFontSize } from "./hooks/useFontSize";
@@ -95,9 +95,11 @@ const inTermPanel = (el: Element) => !!el.closest(".term-panel");
 // While one tile is maxed the others stay mounted, hidden by .grid.has-max, so restoring re-renders only that tile.
 // The ones on screen when it was maxed fade out pinned where they stood; restoring cancels that and fades them back in.
 const pinned = new Set<HTMLElement>();
-const PIN_PROPS = ["position", "left", "top", "width", "height", "margin", "visibility", "pointer-events", "z-index"];
-const pin = (el: HTMLElement, b: Box) => {
-  Object.assign(el.style, { position: "fixed", left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px`, margin: "0", visibility: "visible", pointerEvents: "none", zIndex: "0" });
+const PIN_PROPS = ["position", "left", "top", "width", "height", "margin", "visibility", "pointer-events", "z-index", "clip-path"];
+// Fixed, so out of the board's clipping: `view` (where the board now shows, below the toolbar) clips it instead.
+const pin = (el: HTMLElement, b: Box, view: { top: number; bottom: number; left: number; right: number }) => {
+  const clip = [view.top - b.top, b.left + b.width - view.right, b.top + b.height - view.bottom, view.left - b.left].map((n) => `${Math.max(0, n)}px`);
+  Object.assign(el.style, { position: "fixed", left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px`, margin: "0", visibility: "visible", pointerEvents: "none", zIndex: "0", clipPath: `inset(${clip.join(" ")})` });
   pinned.add(el);
 };
 const unpin = (el: HTMLElement) => {
@@ -222,13 +224,18 @@ export default function App() {
   // Grid ↔ maxed and column changes: the tiles on screen are measured now, and the layout effect below slides them
   // from there once the change has committed (FLIP).
   const morph = useRef<{ maxed: string | null; cols: number; prev: string | null; first: Map<HTMLElement, Box> } | null>(null);
+  // Always bumped with a morph, so one that only undoes a pending one still commits and its layout effect still runs.
+  const [, bumpMorph] = useState(0);
   const morphTo = useCallback((next: string | null, nextCols: number) => {
     const prev = maxedRef.current;
-    if (prev === next && colsNow.current === nextCols) return;
+    const pending = morph.current;
+    if ((pending ? pending.maxed : prev) === next && (pending ? pending.cols : colsNow.current) === nextCols) return;
     const main = mainRef.current;
     const grid = main?.querySelector<HTMLElement>(".grid");
     const tiles = grid ? gridTiles(grid) : [];
-    const first = main && !reduced() ? measureSeen(tiles, main.getBoundingClientRect()) : new Map<HTMLElement, Box>();
+    const seen = main && !reduced() ? measureSeen(tiles, main.getBoundingClientRect()) : new Map<HTMLElement, Box>();
+    for (const el of seen.keys()) freezeFlip(el);
+    const first = new Map([...(pending?.first ?? []), ...seen]);
     if (!prev && next && main) {
       gridScroll.current = main.scrollTop;
       // Hidden tiles keep their width, so nothing inside them re-measures or re-renders while one is maxed.
@@ -237,10 +244,15 @@ export default function App() {
       tiles.forEach((el, i) => el.style.setProperty("--keep-w", `${widths[i]}px`));
     }
     morph.current = { maxed: next, cols: nextCols, prev, first };
+    // The grid keeps its width across a column change, so the narrowest tile for the new count is known now: set with
+    // the change, the tiles render once at their new spans instead of again from measureGrid's layout effect.
+    const minW = grid && nextCols !== colsNow.current ? minSpan(nextCols, grid.clientWidth, parseFloat(getComputedStyle(grid).columnGap) || GRID_GAP) : 0;
     // The click paints its own feedback first; the board's re-render can then yield to input while it builds.
     startTransition(() => {
       setMaxed(next);
       setCols(nextCols);
+      if (minW) setMinW(minW);
+      bumpMorph((n) => n + 1);
     });
   }, [setCols]);
   useLayoutEffect(() => {
@@ -269,17 +281,22 @@ export default function App() {
     // The maxed tile only moves (its size snaps); the others fade rather than fly across the board.
     if (tile) playFlip([tile], m.first);
     if (m.maxed) {
+      const view = main.getBoundingClientRect();
+      const shown = { top: grid.getBoundingClientRect().top, bottom: view.bottom, left: view.left, right: view.right };
       for (const [el, box] of m.first) {
         if (el === tile) continue;
-        pin(el, box);
+        stopFlip(el);
+        pin(el, box, shown);
         playFade(el, 0, () => unpin(el));
       }
     } else {
       for (const el of measureSeen(gridTiles(grid), main.getBoundingClientRect()).keys()) if (el !== tile) playFade(el, 1);
     }
   });
-  const setMax = useCallback((next: string | null) => morphTo(next, colsNow.current), [morphTo]);
-  const onToggleMax = useCallback((path: string) => setMax(maxedRef.current === path ? null : path), [setMax]);
+  const setMax = useCallback((next: string | null) => morphTo(next, morph.current ? morph.current.cols : colsNow.current), [morphTo]);
+  // What is maxed once a pending morph commits, so a second click or Esc before then acts on it.
+  const maxedNow = () => (morph.current ? morph.current.maxed : maxedRef.current);
+  const onToggleMax = useCallback((path: string) => setMax(maxedNow() === path ? null : path), [setMax]);
   const onLabel = useCallback((path: string, label: RepoLabel | null) => setLabels((prev) => withLabel(prev, path, label)), [setLabels]);
   const pickCols = (n: number) => morphTo(null, n);
   const unmax = () => setMax(null);
@@ -639,7 +656,7 @@ export default function App() {
       else if (e.key === "?") setHelp((h) => !h);
       else if (e.key === "[") focusTile(-1);
       else if (e.key === "]") focusTile(1);
-      else if (e.key === "Escape" && maxed) unmax();
+      else if (e.key === "Escape" && maxedNow()) unmax();
       else return;
       e.preventDefault();
     };

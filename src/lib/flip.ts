@@ -111,6 +111,17 @@ export function stopFlip(el: HTMLElement) {
   heading.delete(el);
 }
 
+// Holds `el`'s running slide where it is now, for a caller that has just measured it and plays its own slide from that
+// box once its change commits; otherwise the slide would move on meanwhile and the new one would start behind it.
+export function freezeFlip(el: HTMLElement) {
+  const run = heading.get(el);
+  if (!run || run.anim.playState !== "running") return;
+  const t = run.anim.currentTime;
+  run.anim.pause();
+  // pause() alone takes hold on the next frame, a frame further along than what was just measured.
+  run.anim.currentTime = t;
+}
+
 // Plays each element from its `first` box to wherever the layout now puts it. Reads all boxes before writing any.
 // An element already sliding to the slot it still has keeps going instead of starting over.
 export function playFlip(els: HTMLElement[], first: Map<HTMLElement, Box>, opts: { duration?: number; skip?: HTMLElement } = {}) {
@@ -128,7 +139,7 @@ export function playFlip(els: HTMLElement[], first: Map<HTMLElement, Box>, opts:
     const f = first.get(el)!;
     const dx = f.left - last[i].left;
     const dy = f.top - last[i].top;
-    if (live) run.anim.cancel();
+    run?.anim.cancel();
     heading.delete(el);
     if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
     // Tiles that start and end far off screen just move; nobody would see the slide.
