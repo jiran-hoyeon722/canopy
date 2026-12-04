@@ -127,7 +127,7 @@ export default function App() {
   const [filter, setFilter] = useStored<Filter>("rgb.filter", "all", normalizeFilter);
   const [cols, setCols] = useStored<number>("rgb.cols", 2, (v) => ([1, 2, 3].includes(v as number) ? (v as number) : 2));
   const [showRemote, setShowRemote] = useStored<boolean>("rgb.showRemote", true, (v) => v !== false);
-  const [muteMerges, setMuteMerges] = useStored<boolean>("rgb.muteMerges", false, (v) => v === true);
+  const [muteMerges, setMuteMerges] = useStored<boolean>("rgb.muteMerges", true, (v) => v === true);
   const [muteNonAncestors, setMuteNonAncestors] = useStored<boolean>("rgb.muteNonAncestors", false, (v) => v === true);
   const [coachSeen, setCoachSeen] = useStored<boolean>("rgb.coachSeen", false, (v) => v === true);
   const [maxed, setMaxed] = useState<string | null>(null);
@@ -906,7 +906,7 @@ export default function App() {
               control: <input type="checkbox" className="set-check" aria-label="원격 브랜치 표시" checked={showRemote} onChange={(e) => setShowRemote(e.target.checked)} />,
             },
             {
-              id: "muteMerges", label: "머지 커밋 흐리게", hint: "머지 커밋 행을 옅게 그립니다. HEAD 행은 그대로 둡니다", keywords: ["merge"],
+              id: "muteMerges", label: "머지 커밋 흐리게", hint: "머지 커밋의 설명 글자를 옅게 표시합니다. 그래프 점·선과 브랜치 라벨, HEAD 행은 그대로 둡니다", keywords: ["merge"],
               control: <input type="checkbox" className="set-check" aria-label="머지 커밋 흐리게" checked={muteMerges} onChange={(e) => setMuteMerges(e.target.checked)} />,
             },
             {

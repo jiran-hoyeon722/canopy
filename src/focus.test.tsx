@@ -98,8 +98,10 @@ describe("focus and keyboard", () => {
     expect(screen.queryByRole("dialog", { name: "키보드 단축키" })).toBeNull();
     // Settings changed on the page reach the board and are saved.
     fireEvent.click(screen.getByRole("button", { name: "그래프" }));
+    // On by default, as in Git Graph.
+    expect((screen.getByRole("checkbox", { name: "머지 커밋 흐리게" }) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByRole("checkbox", { name: "머지 커밋 흐리게" }));
-    expect(localStorage.getItem("rgb.muteMerges")).toBe("true");
+    expect(localStorage.getItem("rgb.muteMerges")).toBe("false");
 
     fireEvent.keyDown(page, { key: "Escape" });
     expect(screen.queryByRole("region", { name: "환경설정" })).toBeNull();

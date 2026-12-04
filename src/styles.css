@@ -313,7 +313,7 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 .badge:hover { background: #2a3a60; }
 .tile-body { flex: 1 1 auto; position: relative; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; padding-bottom: 8px; transition: height var(--dur-med) var(--ease-out); }
 .new-pill-wrap { position: relative; height: 0; z-index: 3; display: grid; column-gap: 8px; padding: 0 10px 0 0; }
-.new-pill { grid-column: 2; justify-self: end; position: relative; bottom: 25px; white-space: nowrap; height: 22px; padding: 0 10px; border-radius: 999px; border: 0; background: var(--accent); color: #0d1530; font-size: calc(12px * var(--fs)); font-weight: 600; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4); animation: chip-in var(--dur-fast) var(--ease-out); }
+.new-pill { grid-column: 2; justify-self: end; position: relative; bottom: calc((30px * var(--fs) + 22px) / 2); white-space: nowrap; height: 22px; padding: 0 10px; border-radius: 999px; border: 0; background: var(--accent); color: #0d1530; font-size: calc(12px * var(--fs)); font-weight: 600; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4); animation: chip-in var(--dur-fast) var(--ease-out); }
 .skeleton { padding-top: 0; }
 .sk-row { pointer-events: none; }
 .sk-dot { justify-self: start; margin-left: 8px; width: 8px; height: 8px; border-radius: 50%; background: #2a2f39; }
@@ -325,13 +325,14 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 .graph .dot { pointer-events: auto; cursor: pointer; }
 .graph .lane-path { pointer-events: stroke; }
 
-.grow-row { width: 100%; height: var(--row-h, 26px); display: grid; align-items: center; column-gap: 8px; padding: 0 10px 0 0; font-size: calc(12px * var(--fs)); }
-.head-row { height: 28px; font-size: calc(11px * var(--fs)); color: var(--dim); border-bottom: 1px solid var(--line); }
-.head-row > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.head-row .pl { padding-left: 10px; }
+.grow-row { width: 100%; height: var(--row-h, 26px); display: grid; align-items: center; column-gap: 8px; padding: 0 10px 0 0; font-size: calc(13px * var(--fs)); }
+.head-row { height: calc(30px * var(--fs)); font-size: calc(12px * var(--fs)); font-weight: 600; color: var(--text-2); border-bottom: 1px solid var(--line-3); }
+.head-row > span { align-self: stretch; line-height: calc(30px * var(--fs) - 1px); text-align: center; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* Column rules live only in the header; the rows below stay unruled. */
+.head-row > span + span { box-shadow: inset 1px 0 0 var(--line-2); }
 .commit-row { border: 0; background: transparent; color: var(--text-2); text-align: left; cursor: pointer; user-select: none; transition: background-color var(--dur-instant) var(--ease-std), color var(--dur-instant) var(--ease-std); }
 .commit-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.commit-row:hover { background: #1c2029; }
+.commit-row:hover { background: #22262e; }
 .commit-row.fresh { background: rgba(122, 162, 255, 0.06); }
 .commit-row.on { background: var(--accent-bg); }
 .commit-row.cmp { background: #2b2545; }
@@ -343,15 +344,15 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 .commit-row.row-hi { animation: row-hi 3s linear backwards; }
 @keyframes row-in { from { transform: translateY(-8px); opacity: 0; } }
 @keyframes row-hi { 0%, 50% { background: rgba(122, 162, 255, 0.18); } }
-.desc { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; color: #e1e4ea; }
+.desc { display: flex; align-items: center; gap: calc(7px * var(--fs)); min-width: 0; overflow: hidden; color: var(--text-2); }
 .desc .subject { flex: 1 1 8ch; min-width: 8ch; }
-.desc .wt { color: var(--muted); font-style: italic; }
-.commit-row.faint > span { opacity: 0.55; }
+.desc .wt { color: var(--text); font-style: normal; font-weight: 600; }
+/* Dimming is for text only: ref labels on a dimmed row keep full strength. */
+.commit-row.faint .subject, .commit-row.faint > span:not(.desc) { opacity: 0.5; }
 .commit-row.rng { background: rgba(155, 125, 255, 0.1); }
 /* Press: a light wash over whatever the row's state colour is (plain, selected, compared, fresh, matched). */
 .commit-row:active, .commit-row.match.on:active { background-image: linear-gradient(rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.06)); }
-.tile.dense .pill { height: calc(15px * var(--fs)); font-size: calc(10px * var(--fs)); }
-.tile.dense .grow-row { font-size: calc(11.5px * var(--fs)); }
+.tile.dense .grow-row { font-size: calc(12px * var(--fs)); }
 .detail-lanes span.hot { width: 4px; margin-left: -1px; }
 .icon-btn.on { color: var(--accent); background: var(--accent-bg); }
 .path-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 14px; font-size: calc(12px * var(--fs)); color: var(--text-2); background: #161a22; border-bottom: 1px solid var(--line-2); }
@@ -370,21 +371,26 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 .file-row:hover .file-filter, .file-filter:focus-visible { opacity: 1; }
 
 /* Pills grow from zero up to their own width, so space is shared evenly and the longest name is the one cut short. */
-.pill { --c: #7aa2ff; flex: 1000 1 0; min-width: 4ch; height: calc(18px * var(--fs)); padding: 0 6px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--c) 60%, transparent); background: color-mix(in srgb, var(--c) 20%, transparent); color: color-mix(in srgb, var(--c) 45%, #ffffff); font-size: calc(11px * var(--fs)); font-weight: 500; display: inline-flex; align-items: center; gap: 4px; max-width: max-content; overflow: hidden; white-space: nowrap; }
-.pill-label { min-width: 0; max-width: calc(180px * var(--fs)); overflow: hidden; text-overflow: ellipsis; }
+/* A neutral label a shade above the tile, its lane colour carried only by the icon cell on the left.
+   Its floor keeps a few letters past the icon cell, but never at the cost of the subject's 8ch. */
+.pill { --c: #8b93a1; flex: 1000 1 0; min-width: min(calc(var(--row-h, 26px) * 0.74 + 9px * var(--fs) + 4ch), calc(100% - 8ch - 7px * var(--fs))); max-width: max-content; height: calc(var(--row-h, 26px) * 0.82); display: inline-flex; align-items: center; padding: 0; overflow: hidden; white-space: nowrap; border: 1px solid #5a5f69; border-radius: calc(4px * var(--fs)); background: color-mix(in srgb, #ffffff 5%, var(--card)); color: var(--text-2); font-size: inherit; font-weight: 400; }
+.pill-icon { flex: none; align-self: stretch; width: calc(var(--row-h, 26px) * 0.74); border-radius: calc(4px * var(--fs) - 1px) 0 0 calc(4px * var(--fs) - 1px); background: var(--c); color: var(--card); display: grid; place-items: center; }
+.pill-icon svg { height: calc(var(--row-h, 26px) * 0.48); width: auto; }
+.pill-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 calc(4px * var(--fs)) 0 calc(5px * var(--fs)); }
+/* In a narrow tile the remote name gives way before the branch name does; its padding sits on the inner span so it is clipped away too. */
+.pill-twin { flex: 0 1000 auto; min-width: 0; overflow: hidden; align-self: stretch; display: flex; align-items: center; border-left: 1px solid #5a5f69; color: var(--dim); }
+.pill-twin > span { padding: 0 calc(5px * var(--fs)); }
 /* Short names (main, develop) stay whole and long ones give way; among long ones the HEAD branch gives way last. */
-.pill.head { min-width: min(7ch, 50%); font-weight: 700; box-shadow: 0 0 0 1px var(--c) inset; }
+.pill.head { min-width: min(calc(var(--row-h, 26px) * 0.74 + 9px * var(--fs) + 7ch), 50%); font-weight: 600; }
 .pill.short { flex: none; }
-.pill-sync { flex: none; font-size: calc(10px * var(--fs)); opacity: 0.8; }
-.pill-more { --c: #8b93a1; flex: none; min-width: 0; cursor: default; }
-.pill-pop { position: fixed; z-index: 25; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 6px; max-width: 280px; border-radius: 8px; background: #1b1f27; border: 1px solid #2f3541; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); animation: chip-in var(--dur-fast) var(--ease-out); pointer-events: none; }
+.pill.short:has(> .pill-twin) { flex-shrink: 1; }
+.pill-more { flex: none; min-width: 0; padding: 0 6px; cursor: default; }
+.pill-pop { position: fixed; z-index: 25; font-size: calc(13px * var(--fs)); display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 6px; max-width: 280px; border-radius: 8px; background: #1b1f27; border: 1px solid #2f3541; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); animation: chip-in var(--dur-fast) var(--ease-out); pointer-events: none; }
 .pill-pop .pill { flex: none; max-width: 260px; }
-.pill-pop .pill-label { max-width: none; }
 .tooltip { position: fixed; z-index: 50; max-width: 280px; padding: 5px 8px; border-radius: 6px; background: #232833; border: 1px solid #333a47; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); color: var(--text); font-size: calc(12px * var(--fs)); line-height: 1.4; white-space: pre-line; overflow-wrap: anywhere; pointer-events: none; animation: chip-in var(--dur-fast) var(--ease-out); }
 .tooltip.leaving { opacity: 0; transition: opacity var(--dur-instant) var(--ease-in); }
 .pill-flash { animation: pill-hi 3s linear; }
 @keyframes pill-hi { 0%, 40% { box-shadow: 0 0 0 2px var(--c); } }
-.pill-tag { border: 1px dashed var(--dim); background: transparent; color: var(--text-2); }
 
 .detail-wrap { position: relative; display: grid; grid-template-rows: 1fr; animation: detail-open var(--dur-med) var(--ease-out); }
 .detail-wrap.closing { animation: detail-close var(--dur-fast) var(--ease-in) forwards; }

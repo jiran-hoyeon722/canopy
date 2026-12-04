@@ -81,12 +81,31 @@ describe("pill sizing in a crowded row", () => {
     expect(f.grow).toBeGreaterThan(0);
     expect(f.basis).toBe("0");
     expect(pill["max-width"]).toBe("max-content");
-    expect(rule(".pill-label")["max-width"]).toMatch(/var\(--fs\)/);
+    // No fixed cap on the name: a maximised tile shows it whole, a narrow one cuts it by flex shrinking.
+    expect(rule(".pill-label")["max-width"]).toBeUndefined();
+    expect(rule(".pill-label")["text-overflow"]).toBe("ellipsis");
   });
 
   it("keeps short pills whole and lets popover pills size to their text", () => {
     expect(rule(".pill.short").flex).toBe("none");
     expect(rule(".pill-pop .pill").flex).toBe("none");
+  });
+
+  it("sizes the label and its icon cell from the row height, so density and font size carry them", () => {
+    expect(rule(".pill").height).toMatch(/var\(--row-h/);
+    expect(rule(".pill-icon").width).toMatch(/var\(--row-h/);
+    expect(rule(".tile.dense .pill")).toEqual({});
+  });
+
+  it("keeps a few letters of the name, past the icon cell and its padding, in a narrow tile", () => {
+    const cell = "var(--row-h, 26px) * 0.74";
+    const pad = "9px * var(--fs)";
+    expect(rule(".pill-icon").width).toBe(`calc(${cell})`);
+    expect(rule(".pill")["min-width"]).toBe(`min(calc(${cell} + ${pad} + 4ch), calc(100% - 8ch - 7px * var(--fs)))`);
+    expect(rule(".pill.head")["min-width"]).toBe(`min(calc(${cell} + ${pad} + 7ch), 50%)`);
+    const twin = flex(rule(".pill-twin").flex);
+    expect(twin.shrink).toBeGreaterThan(1);
+    expect(rule(".pill-twin")["min-width"]).toBe("0");
   });
 
   it("does not override the shared pill flex elsewhere", () => {

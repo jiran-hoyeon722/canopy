@@ -2,13 +2,24 @@ import { describe, expect, it } from "vitest";
 import { LANE_COLORS, laneColor } from "./graph";
 import {
   colorDistance, contrastRatio, CUSTOM, DEFAULT_THEME, LANE_PRESETS, laneVars, lowContrast, MIN_CONTRAST, MIN_DISTANCE,
-  normalizeLaneTheme, pickPreset, resetCustom, setCustomColor, themeColors, TILE_BG,
+  normalizeLaneTheme, pickPreset, presetColors, resetCustom, setCustomColor, themeColors, TILE_BG,
 } from "./theme";
 
+// Git Graph's own colours are kept as published; lanes are only lines, dots and icon cells, never text.
+const TEXT_SAFE = LANE_PRESETS.filter((p) => p.id !== "gitgraph");
+
 describe("lane presets", () => {
-  it("keeps the pastel palette as the default", () => {
-    expect(DEFAULT_THEME.preset).toBe("pastel");
-    expect(themeColors(DEFAULT_THEME)).toEqual(LANE_COLORS);
+  it("defaults to the Git Graph palette, listed first", () => {
+    expect(DEFAULT_THEME.preset).toBe("gitgraph");
+    expect(LANE_PRESETS[0].id).toBe("gitgraph");
+    expect(themeColors(DEFAULT_THEME)).toEqual([
+      "#0085D9", "#D9008F", "#00D90A", "#D98500", "#A300D9", "#FF0000", "#00D9CC", "#E138E8", "#85D900", "#DC5B23", "#6F24D6", "#FFCC00",
+    ]);
+  });
+
+  it("keeps pastel as a preset of its own", () => {
+    expect(presetColors("pastel")[0]).toBe("#4DA8FF");
+    expect(presetColors("pastel")).not.toEqual(presetColors("gitgraph"));
   });
 
   it.each(LANE_PRESETS.map((p) => [p.id, p] as const))("%s has one valid color per lane", (_, p) => {
@@ -16,8 +27,7 @@ describe("lane presets", () => {
     for (const c of p.colors) expect(c).toMatch(/^#[0-9A-F]{6}$/);
   });
 
-  // The default copies Git Graph's own palette as-is, so only the alternatives promise 4.5:1.
-  it.each(LANE_PRESETS.filter((p) => p.id !== DEFAULT_THEME.preset).map((p) => [p.id, p] as const))("%s reads at 4.5:1 or better on the tile background", (_, p) => {
+  it.each(TEXT_SAFE.map((p) => [p.id, p] as const))("%s reads at 4.5:1 or better on the tile background", (_, p) => {
     for (const c of p.colors) expect(contrastRatio(c, TILE_BG)).toBeGreaterThanOrEqual(MIN_CONTRAST);
     expect(lowContrast(p.colors)).toBe(0);
   });
@@ -73,6 +83,10 @@ describe("theme state", () => {
     for (const v of [null, 3, "vivid", {}, { preset: "nope" }]) expect(normalizeLaneTheme(v)).toEqual(DEFAULT_THEME);
   });
 
+  it("keeps a user who already picked pastel on pastel", () => {
+    expect(normalizeLaneTheme({ preset: "pastel", custom: null })).toEqual({ preset: "pastel", custom: null });
+  });
+
   it("keeps a stored preset and drops a broken custom list", () => {
     expect(normalizeLaneTheme({ preset: "vivid", custom: ["#fff"] })).toEqual({ preset: "vivid", custom: null });
   });
@@ -83,7 +97,7 @@ describe("theme state", () => {
   });
 
   it("does not select custom without colors", () => {
-    expect(normalizeLaneTheme({ preset: CUSTOM, custom: null }).preset).toBe("pastel");
+    expect(normalizeLaneTheme({ preset: CUSTOM, custom: null }).preset).toBe("gitgraph");
   });
 
   it("starts custom from the colors on screen, then keeps the user's edits", () => {
@@ -97,9 +111,10 @@ describe("theme state", () => {
   });
 
   it("does not mutate the preset when editing a color", () => {
+    const before = [...presetColors(DEFAULT_THEME.preset)];
     const t = setCustomColor(DEFAULT_THEME, 0, "#000000");
     expect(t.preset).toBe(CUSTOM);
-    expect(LANE_COLORS[0]).toBe("#0085D9");
+    expect(presetColors(DEFAULT_THEME.preset)).toEqual(before);
   });
 
   it("ignores invalid colors and lanes", () => {
@@ -109,7 +124,7 @@ describe("theme state", () => {
   });
 
   it("resets custom colors to the default palette", () => {
-    expect(resetCustom()).toEqual({ preset: CUSTOM, custom: [...LANE_COLORS] });
+    expect(resetCustom()).toEqual({ preset: CUSTOM, custom: [...presetColors(DEFAULT_THEME.preset)] });
   });
 });
 

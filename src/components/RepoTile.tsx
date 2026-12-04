@@ -21,7 +21,7 @@ import { packedSpan } from "../hooks/usePackedGrid";
 import { highlightRanges } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
 import type { LogState } from "../hooks/useBoard";
-import { Icon } from "./Icon";
+import { Icon, RefIcon } from "./Icon";
 import { EASE_STD, FLIP_MS, SETTLE_MS as FLIP_SETTLE_MS } from "../lib/flip";
 
 const BASE_ROW = ROW_PX;
@@ -186,20 +186,31 @@ const sameRefs = (a: Commit["refs"], b: Commit["refs"]) =>
 const sameCommit = (a: Commit, b: Commit) =>
   a === b || (a.sha === b.sha && a.subject === b.subject && a.author === b.author && a.time === b.time && sameRefs(a.refs, b.refs));
 
+// The lane-coloured icon cell, the name, and the remote's name when local and remote sit on one commit.
+function PillBody({ p, showRemote }: { p: Pill; showRemote: boolean }) {
+  return (
+    <>
+      <span className="pill-icon" aria-hidden="true"><RefIcon name={p.kind === "tag" ? "tag" : "branch"} /></span>
+      <span className="pill-label">{p.label}</span>
+      {p.remote && showRemote && (
+        <span className="pill-twin" aria-label={`${josa(p.remote, "와/과")} 같은 커밋`}><span>{p.remote.slice(0, p.remote.indexOf("/"))}</span></span>
+      )}
+    </>
+  );
+}
+
 // What a row shows, apart from where it sits in the list: a new log brings new commit objects and shifts every index,
 // and only the rows whose own content changed should be built again.
 const RowContent = memo(function RowContent({ c, isWt, showRemote, detached, fit, color, flashRefs, terms, shaHit, nowMs, onMore, onLess }: RowContentProps) {
   const { shown, hidden } = splitPills(toPills(c.refs, showRemote, detached), fit.pills);
-  const pillStyle = (p: Pill) => (p.kind === "tag" ? undefined : { ["--c" as string]: color });
   return (
     <>
       <span />
       <span className="desc">
         {shown.map((p) => (
           <span key={p.key} title={p.key === HEAD_PILL ? "분리된 HEAD: 지금 체크아웃된 커밋" : p.remote && showRemote ? `${p.label} · ${josa(p.remote, "와/과")} 같은 커밋` : p.label}
-            className={`pill pill-${p.kind}${p.isHead ? " head" : ""}${p.label.length <= SHORT_PILL ? " short" : ""}${pillMoved(p, flashRefs) ? " pill-flash" : ""}`} style={pillStyle(p)}>
-            <span className="pill-label">{p.label}</span>
-            {p.remote && showRemote && <span className="pill-sync" aria-label={`${josa(p.remote, "와/과")} 같은 커밋`}>⇅</span>}
+            className={`pill pill-${p.kind}${p.isHead ? " head" : ""}${p.label.length <= SHORT_PILL ? " short" : ""}${pillMoved(p, flashRefs) ? " pill-flash" : ""}`} style={{ ["--c" as string]: color }}>
+            <PillBody p={p} showRemote={showRemote} />
           </span>
         ))}
         {hidden.length > 0 && (
@@ -1640,11 +1651,10 @@ function RepoTileImpl({
       )}
 
       {morePop && createPortal(
-        <div className="pill-pop" role="tooltip" style={{ left: morePop.left, top: morePop.top }}>
+        <div className="pill-pop" role="tooltip" style={{ left: morePop.left, top: morePop.top, ["--row-h" as string]: `${ROW}px` }}>
           {morePop.pills.map((p) => (
-            <span key={p.key} className={`pill pill-${p.kind}${p.isHead ? " head" : ""}`} style={p.kind === "tag" ? undefined : { ["--c" as string]: morePop.color }}>
-              <span className="pill-label">{p.label}</span>
-              {p.remote && showRemote && <span className="pill-sync">⇅</span>}
+            <span key={p.key} className={`pill pill-${p.kind}${p.isHead ? " head" : ""}`} style={{ ["--c" as string]: morePop.color }}>
+              <PillBody p={p} showRemote={showRemote} />
             </span>
           ))}
         </div>,
