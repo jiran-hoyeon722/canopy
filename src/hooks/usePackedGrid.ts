@@ -6,7 +6,7 @@ const isTile = (n: Node): n is HTMLElement => n instanceof HTMLElement && !!n.da
 const px = (el: HTMLElement, name: string) => parseFloat(el.style.getPropertyValue(name)) || 0;
 
 const previews = new WeakMap<HTMLElement, string[]>();
-const repackers = new WeakMap<HTMLElement, () => void>();
+const repackers = new WeakMap<HTMLElement, (quiet?: boolean) => void>();
 
 // Packs the grid as if its tiles were in this order (a drag in progress) without React or the saved order hearing of
 // it; null goes back to the DOM order. `repack: false` leaves the tiles where they are, for a commit that is about to
@@ -15,6 +15,12 @@ export function previewOrder(grid: HTMLElement, order: string[] | null, repack =
   if (order) previews.set(grid, order);
   else previews.delete(grid);
   if (repack) repackers.get(grid)?.();
+}
+
+// Packs the grid now, before paint, without sliding anything: for a caller that measured the tiles before its own
+// change and plays the slide itself.
+export function repackNow(grid: HTMLElement) {
+  repackers.get(grid)?.(true);
 }
 
 // Places the tiles of a `.grid.packed` on its PACK_UNIT rows through --pack-col / --pack-row / --row-span, written straight
@@ -32,6 +38,7 @@ export function usePackedGrid() {
     if (!grid || typeof ResizeObserver === "undefined") return;
     let slots = new Map<HTMLElement, PackItem & PackSlot>();
     let shape = "";
+    let quiet = false;
     const tiles = () => {
       const list = [...grid.children].filter(isTile);
       const order = previews.get(grid);
@@ -54,7 +61,7 @@ export function usePackedGrid() {
       const g = gap();
       const spans = list.map((el) => packSpan(el.offsetHeight, g));
       const at = list.map((el) => slots.get(el)!);
-      const first = flipArmed() ? measure(list) : null;
+      const first = !quiet && flipArmed() ? measure(list) : null;
       restackTiles(at, spans).forEach((top, i) => {
         write(list[i], "--pack-col", at[i].x + 1);
         write(list[i], "--pack-row", top + 1);
@@ -99,7 +106,14 @@ export function usePackedGrid() {
     mo.observe(grid, { childList: true, attributes: true, attributeFilter: ["class", "data-tracks"] });
     tiles().forEach(watch);
     pack();
-    repackers.set(grid, pack);
+    repackers.set(grid, (q = false) => {
+      quiet = q;
+      try {
+        pack();
+      } finally {
+        quiet = false;
+      }
+    });
     stop.current = () => {
       mo.disconnect();
       ro.disconnect();

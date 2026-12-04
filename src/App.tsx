@@ -1,4 +1,4 @@
-import { lazy, Suspense, type CSSProperties, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, startTransition, Suspense, type CSSProperties, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useBoard, useStored } from "./hooks/useBoard";
@@ -18,13 +18,12 @@ import {
 } from "./lib/layout";
 import { useTileDrag } from "./hooks/useTileDrag";
 import { useTileResize } from "./hooks/useTileResize";
-import { usePackedGrid } from "./hooks/usePackedGrid";
+import { repackNow, usePackedGrid } from "./hooks/usePackedGrid";
 import { FETCH_INTERVALS, intervalLabel } from "./lib/schedule";
 import { freshView, normalizeFilter, type Filter } from "./lib/filter";
 import { gitIdentity, openIn, type Identity, type RepoLog } from "./lib/git";
 import type { PaletteCommand } from "./lib/palette";
-import { withViewTransition } from "./lib/transition";
-import { armFlip } from "./lib/flip";
+import { armFlip, measureSeen, playFade, playFlip, stopFade, stopFlip, type Box } from "./lib/flip";
 import { normalizeDensity, normalizeZoom, stepZoom, zoomLabel, type Density } from "./lib/zoom";
 import { FONT_MAX, FONT_MIN, fontScale, rowHeight } from "./lib/font";
 import { useFontSize } from "./hooks/useFontSize";
@@ -92,6 +91,20 @@ const unwatchedNames = (list: string[], repos: { path: string; name: string }[],
 };
 
 const inTermPanel = (el: Element) => !!el.closest(".term-panel");
+
+// While one tile is maxed the others stay mounted, hidden by .grid.has-max, so restoring re-renders only that tile.
+// The ones on screen when it was maxed fade out pinned where they stood; restoring cancels that and fades them back in.
+const pinned = new Set<HTMLElement>();
+const PIN_PROPS = ["position", "left", "top", "width", "height", "margin", "visibility", "pointer-events", "z-index"];
+const pin = (el: HTMLElement, b: Box) => {
+  Object.assign(el.style, { position: "fixed", left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px`, margin: "0", visibility: "visible", pointerEvents: "none", zIndex: "0" });
+  pinned.add(el);
+};
+const unpin = (el: HTMLElement) => {
+  for (const p of PIN_PROPS) el.style.removeProperty(p);
+  pinned.delete(el);
+};
+const gridTiles = (grid: HTMLElement) => [...grid.children].filter((n): n is HTMLElement => n instanceof HTMLElement && !!n.dataset.path);
 
 const tileEl = (path: string, sha?: string) => {
   const tile = [...document.querySelectorAll<HTMLElement>("[data-path]")].find((n) => n.dataset.path === path);
@@ -200,30 +213,75 @@ export default function App() {
     return () => window.clearInterval(t);
   }, []);
 
-  // Grid ↔ maxed and column changes morph through a View Transition where the engine has one.
-  const transition = useCallback((update: () => void, after?: () => void) =>
-    withViewTransition(() => flushSync(update), { reduced: reduced(), after }), []);
   const maxedRef = useRef(maxed);
   maxedRef.current = maxed;
+  const colsNow = useRef(cols);
+  colsNow.current = cols;
   // Where the board was scrolled before maximizing, so restoring puts the user back where they were.
   const gridScroll = useRef(0);
-  const setMax = useCallback((next: string | null) => {
+  // Grid ↔ maxed and column changes: the tiles on screen are measured now, and the layout effect below slides them
+  // from there once the change has committed (FLIP).
+  const morph = useRef<{ maxed: string | null; cols: number; prev: string | null; first: Map<HTMLElement, Box> } | null>(null);
+  const morphTo = useCallback((next: string | null, nextCols: number) => {
     const prev = maxedRef.current;
-    if (prev === next) return;
+    if (prev === next && colsNow.current === nextCols) return;
     const main = mainRef.current;
-    if (!prev && main) gridScroll.current = main.scrollTop;
-    transition(() => setMaxed(next), () => {
-      const path = next ?? prev;
-      const tile = path ? tileEl(path) : undefined;
-      if (main) main.scrollTop = next ? 0 : gridScroll.current;
-      if (!next) tile?.scrollIntoView?.({ block: "nearest" });
+    const grid = main?.querySelector<HTMLElement>(".grid");
+    const tiles = grid ? gridTiles(grid) : [];
+    const first = main && !reduced() ? measureSeen(tiles, main.getBoundingClientRect()) : new Map<HTMLElement, Box>();
+    if (!prev && next && main) {
+      gridScroll.current = main.scrollTop;
+      // Hidden tiles keep their width, so nothing inside them re-measures or re-renders while one is maxed.
+      // All read before any is written, so the writes don't force a layout per tile.
+      const widths = tiles.map((el) => el.offsetWidth);
+      tiles.forEach((el, i) => el.style.setProperty("--keep-w", `${widths[i]}px`));
+    }
+    morph.current = { maxed: next, cols: nextCols, prev, first };
+    // The click paints its own feedback first; the board's re-render can then yield to input while it builds.
+    startTransition(() => {
+      setMaxed(next);
+      setCols(nextCols);
+    });
+  }, [setCols]);
+  useLayoutEffect(() => {
+    const m = morph.current;
+    if (m && (m.maxed !== maxed || m.cols !== cols)) return;
+    morph.current = null;
+    if (!maxed) for (const el of [...pinned]) {
+      unpin(el);
+      if (!m) stopFade(el);
+    }
+    if (!m) return;
+    const main = mainRef.current;
+    const grid = main?.querySelector<HTMLElement>(".grid");
+    if (grid) repackNow(grid);
+    const path = m.maxed ?? m.prev;
+    const tile = path ? tileEl(path) : undefined;
+    if (m.maxed !== m.prev) {
+      if (main) main.scrollTop = m.maxed ? 0 : gridScroll.current;
+      if (tile) stopFlip(tile);
+      if (!m.maxed) tile?.scrollIntoView?.({ block: "nearest" });
       // The toolbar's 바둑판으로 돌아가기 hides itself once used; keep keyboard users on the tile they were looking at.
       tile?.querySelector<HTMLElement>("[data-max-toggle]")?.focus({ preventScroll: true });
-    });
-  }, [transition]);
+    }
+    if (!main || !grid || !m.first.size) return;
+    if (m.maxed === m.prev) return playFlip([...m.first.keys()], m.first);
+    // The maxed tile only moves (its size snaps); the others fade rather than fly across the board.
+    if (tile) playFlip([tile], m.first);
+    if (m.maxed) {
+      for (const [el, box] of m.first) {
+        if (el === tile) continue;
+        pin(el, box);
+        playFade(el, 0, () => unpin(el));
+      }
+    } else {
+      for (const el of measureSeen(gridTiles(grid), main.getBoundingClientRect()).keys()) if (el !== tile) playFade(el, 1);
+    }
+  });
+  const setMax = useCallback((next: string | null) => morphTo(next, colsNow.current), [morphTo]);
   const onToggleMax = useCallback((path: string) => setMax(maxedRef.current === path ? null : path), [setMax]);
   const onLabel = useCallback((path: string, label: RepoLabel | null) => setLabels((prev) => withLabel(prev, path, label)), [setLabels]);
-  const pickCols = (n: number) => transition(() => setCols(n));
+  const pickCols = (n: number) => morphTo(null, n);
   const unmax = () => setMax(null);
 
   useEffect(() => {
@@ -277,9 +335,9 @@ export default function App() {
   const freshRows = filter === "fresh" ? freshView(ordered.map((r) => r.path), freshSnap, board.freshCount) : [];
   const seenInFilter = new Set(freshRows.filter((r) => r.seen).map((r) => r.path));
   const inFresh = new Set(freshRows.map((r) => r.path));
-  const visible = maxed
-    ? board.repos.filter((r) => r.path === maxed)
-    : ordered.filter((r) => (filter === "fresh" ? inFresh.has(r.path) : passes(r.path, filter)));
+  const filtered = ordered.filter((r) => (filter === "fresh" ? inFresh.has(r.path) : passes(r.path, filter)));
+  const visible = maxed ? board.repos.filter((r) => r.path === maxed) : filtered;
+  const gridRepos = maxed && !filtered.some((r) => r.path === maxed) ? [...filtered, ...visible] : filtered;
 
   const orderedPaths = ordered.map((r) => r.path);
   const visiblePaths = visible.map((r) => r.path);
@@ -359,14 +417,12 @@ export default function App() {
   const startResize = useTileResize(resizeFree);
   // The narrowest a tile may get, in tracks of the grid as it is now wide; keyboard, palette and saved widths all honour it.
   const [minW, setMinW] = useState(MIN_SPAN);
-  const colsRef = useRef(cols);
-  colsRef.current = cols;
   const gridEl = useRef<HTMLElement | null>(null);
   const gridRo = useRef<ResizeObserver | null>(null);
   const packGrid = usePackedGrid();
   const measureGrid = useCallback(() => {
     const el = gridEl.current;
-    if (el) setMinW(minSpan(colsRef.current, el.clientWidth, parseFloat(getComputedStyle(el).columnGap) || GRID_GAP));
+    if (el) setMinW(minSpan(colsNow.current, el.clientWidth, parseFloat(getComputedStyle(el).columnGap) || GRID_GAP));
   }, []);
   const gridRef = useCallback((el: HTMLElement | null) => {
     gridRo.current?.disconnect();
@@ -472,12 +528,13 @@ export default function App() {
   }, [searching]);
 
   // Tiles that come into view (search narrowed, refined or cleared) fade in rather than popping.
-  const prevShown = useRef<{ paths: Set<string>; searching: boolean } | null>(null);
+  const prevShown = useRef<{ paths: Set<string>; searching: boolean; maxed: string | null } | null>(null);
   useLayoutEffect(() => {
     const prev = prevShown.current;
     const now = new Set(shownKey ? shownKey.split("\n") : []);
-    prevShown.current = { paths: now, searching };
-    if (!prev || reduced()) return;
+    prevShown.current = { paths: now, searching, maxed };
+    // Maximizing and restoring fade the tiles on screen themselves (morphTo).
+    if (!prev || reduced() || prev.maxed !== maxed) return;
     const entering = searching && !prev.searching;
     for (const el of document.querySelectorAll<HTMLElement>(".grid > .tile")) {
       const path = el.dataset.path!;
@@ -486,7 +543,7 @@ export default function App() {
         el.animate?.([{ opacity: 0 }, { opacity: getComputedStyle(el).opacity }], { duration: 200, easing: "cubic-bezier(0.2, 0, 0, 1)" });
       }
     }
-  }, [shownKey, searching]);
+  }, [shownKey, searching, maxed]);
   const activeTarget = cursor >= 0 ? targets[cursor] ?? null : null;
 
   useEffect(() => setCursor(-1), [parsed]);
@@ -515,7 +572,7 @@ export default function App() {
   };
 
   const focusTile = (dir: 1 | -1) => {
-    const tiles = [...document.querySelectorAll<HTMLElement>(".grid [data-path]:not([hidden])")];
+    const tiles = [...document.querySelectorAll<HTMLElement>(".grid:not(.has-max) [data-path]:not([hidden]), .grid [data-path].maxed")];
     if (!tiles.length) return;
     const cur = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-path]");
     const i = cur ? tiles.indexOf(cur) : -1;
@@ -738,7 +795,7 @@ export default function App() {
       // A pointer resting on a tile should not change what ⌘K then Enter does, so this comes after the global actions.
       ...(!ctx && hover && board.repos.some((r) => r.path === hover) ? [headCmd(hover, repoName(hover))] : []),
       ...chips.map(([id, label]): PaletteCommand => ({ id: `filter:${id}`, group: "필터", label: `필터: ${label}`, keywords: ["보기"], run: () => pickFilter(id) })),
-      ...[1, 2, 3].map((n): PaletteCommand => ({ id: `cols:${n}`, group: "보기", label: `${n}열로 보기`, keywords: ["열", "column", "레이아웃"], run: () => transition(() => { setMaxed(null); setCols(n); }) })),
+      ...[1, 2, 3].map((n): PaletteCommand => ({ id: `cols:${n}`, group: "보기", label: `${n}열로 보기`, keywords: ["열", "column", "레이아웃"], run: () => morphTo(null, n) })),
       { id: "sizes:reset", group: "보기", label: "레이아웃: 모든 타일 보통 크기", keywords: ["크기", "프리셋", "초기화"], run: () => resetSizes() },
       { id: "sizes:small", group: "보기", label: "레이아웃: 모든 타일 작게", keywords: ["크기", "프리셋", "한눈에"], run: () => resetSizes("small") },
       { id: "remote", group: "보기", label: showRemote ? "원격 브랜치 숨기기" : "원격 브랜치 표시", keywords: ["remote", "origin"], run: () => setShowRemote(!showRemote) },
@@ -1011,8 +1068,8 @@ export default function App() {
         )}
 
         {visible.length === 0 ? renderEmpty() : (
-          <section ref={gridRef} className={`grid${maxed ? "" : " packed"}`} aria-label="레포 그래프" data-tracks={maxed ? 1 : cols * SUB_COLS} style={{ gridTemplateColumns: `repeat(${maxed ? 1 : cols * SUB_COLS}, minmax(0, 1fr))`, gridAutoRows: maxed ? undefined : `${PACK_UNIT}px` }}>
-            {visible.map((r) => {
+          <section ref={gridRef} className={`grid${maxed ? " has-max" : " packed"}`} aria-label="레포 그래프" data-tracks={maxed ? 1 : cols * SUB_COLS} style={{ gridTemplateColumns: `repeat(${maxed ? 1 : cols * SUB_COLS}, minmax(0, 1fr))`, gridAutoRows: maxed ? undefined : `${PACK_UNIT}px` }}>
+            {gridRepos.map((r) => {
               const m = matches.get(r.path);
               const size = sizes[r.path] ?? "normal";
               const span = resolveTile(size, cols, custom[r.path], minW);

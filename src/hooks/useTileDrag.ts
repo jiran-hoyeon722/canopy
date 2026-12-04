@@ -62,7 +62,7 @@ function makeGhost(tile: HTMLElement, box: Box) {
   ghost.inert = true;
   Object.assign(ghost.style, {
     left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`,
-    viewTransitionName: "none", gridColumn: "", gridRow: "",
+    gridColumn: "", gridRow: "",
   });
   document.body.appendChild(ghost);
   const from = tile.querySelector<HTMLElement>(".tile-body");

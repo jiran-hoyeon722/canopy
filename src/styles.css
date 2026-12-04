@@ -1,3 +1,10 @@
+/* A tile's grid placement, set per tile from JS: not inherited, so re-packing restyles the tiles and not every row in them. */
+@property --pack-col { syntax: "*"; inherits: false; }
+@property --pack-row { syntax: "*"; inherits: false; }
+@property --row-span { syntax: "*"; inherits: false; }
+@property --col-span { syntax: "*"; inherits: false; }
+@property --keep-w { syntax: "*"; inherits: false; }
+
 :root {
   --fs: 1;
   --bg: #111318;
@@ -210,6 +217,10 @@ button:disabled { cursor: not-allowed; }
 .grid.packed { row-gap: 0; }
 .tile { transition: box-shadow var(--dur-fast) var(--ease-std), opacity var(--dur-med) var(--ease-std); background: var(--card); border: 1px solid var(--line-2); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; content-visibility: auto; contain-intrinsic-size: auto calc(360px * var(--fs)); }
 .tile[hidden] { display: none; }
+/* The rest of the board while one tile is maxed: out of view and out of flow, but still laid out at its own width so
+   nothing inside re-measures; morphTo pins the ones that were on screen in place while they fade. */
+.grid.has-max > .tile:not(.maxed) { position: absolute; top: -100000px; left: 0; width: var(--keep-w, auto); visibility: hidden; }
+.grid.has-max > .tile.maxed { z-index: 1; }
 .tile.seen { opacity: 0.75; }
 .tile.changed { box-shadow: inset 3px 0 0 var(--accent); }
 /* The slot a dragged tile will land in: the tile itself, emptied, while a copy follows the pointer. */
@@ -453,8 +464,6 @@ body.term-resizing, body.term-resizing * { cursor: ns-resize !important; user-se
 /* The Hangul syllable still being typed, over the cursor cell until it is sent. */
 .term-preedit { position: absolute; z-index: 10; pointer-events: none; white-space: pre; text-decoration: underline; text-underline-offset: 2px; }
 .term-preedit[hidden] { display: none; }
-
-::view-transition-group(*) { animation-duration: 300ms; animation-timing-function: cubic-bezier(0.2, 0, 0, 1); }
 
 /* Last so it wins over the animated rules above. */
 @media (prefers-reduced-motion: reduce) {
