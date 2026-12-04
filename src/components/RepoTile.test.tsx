@@ -1261,7 +1261,61 @@ describe("RepoTile jump to HEAD", () => {
   it("says so when HEAD is older than the loaded commits", () => {
     const { view } = setup(state(repoLog(base.commits, { head: "0000000f" })));
     fireEvent.click(screen.getByRole("button", { name: "현재 브랜치 위치로 이동" }));
-    expect(note(view.container)).toBe("HEAD 커밋은 불러온 최근 커밋 3개 밖에 있습니다 · 0000000");
+    expect(note(view.container)).toBe("HEAD 커밋이 불러온 최근 커밋 3개 범위 밖에 있습니다 · 0000000");
+  });
+
+  it("does not blame the path filter alone when a full filtered log may have cut HEAD off", () => {
+    const full = repoLog(long.commits.filter((c) => c.sha !== sha(150)), { head: sha(150) });
+    const { view } = setup({ data: { ...full, commits: [...full.commits, commit("x0000000", [], 1, [], "끝")] }, loading: false, filter: "src/" });
+    fireEvent.click(screen.getByRole("button", { name: "현재 브랜치 위치로 이동" }));
+    expect(note(view.container)).toBe("HEAD 커밋이 경로 필터에 걸러졌거나 불러온 최근 커밋 200개 범위 밖에 있습니다 · w000015");
+  });
+
+  it("says the graph failed to load instead of still loading when the log errored", () => {
+    const { view } = setup({ loading: false, error: "fatal: bad object HEAD" });
+    act(() => {
+      view.container.querySelector("article")!.dispatchEvent(new CustomEvent(HEAD_EVENT));
+    });
+    expect(note(view.container)).toBe("그래프를 읽지 못해 HEAD로 이동할 수 없습니다");
+  });
+
+  it("keeps an empty live region mounted so the note is announced when it appears", () => {
+    const { view } = setup(state(repoLog(base.commits, { head: "0000000f" })));
+    const region = view.container.querySelector(".head-note-wrap[aria-live=polite]")!;
+    expect(region.textContent).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "현재 브랜치 위치로 이동" }));
+    expect(view.container.querySelector(".head-note-wrap[aria-live=polite]")).toBe(region);
+    expect(region.textContent).toMatch(/범위 밖/);
+  });
+
+  it("keeps the sub line's native path tooltip off the branch chip", () => {
+    setup(state(long));
+    expect(screen.getByRole("button", { name: "feature: 현재 브랜치 위치로 이동" }).getAttribute("title")).toBe("");
+  });
+
+  it("waits for the board to finish scrolling to the tile before highlighting HEAD", () => {
+    vi.useFakeTimers();
+    const main = document.body.appendChild(document.createElement("main"));
+    main.className = "main";
+    const view = render(
+      <RepoTile repo={{ path: "/w/sample", name: "sample" }} maxed={false} showRemote freshCount={0} fetching={false} log={state(long)}
+        onToggleMax={vi.fn()} onMarkSeen={vi.fn()} onRefresh={vi.fn()} onFetch={vi.fn()} onOpenDiff={vi.fn()} />,
+      { container: main },
+    );
+    act(() => {
+      view.container.querySelector("article")!.dispatchEvent(new CustomEvent(HEAD_EVENT, { detail: { board: true } }));
+    });
+    expect(document.activeElement).toBe(row("줄 150번"));
+    expect(row("줄 150번").className).not.toContain("row-hi");
+    act(() => vi.advanceTimersByTime(100));
+    fireEvent.scroll(main);
+    act(() => vi.advanceTimersByTime(100));
+    expect(row("줄 150번").className).not.toContain("row-hi");
+    act(() => vi.advanceTimersByTime(100));
+    expect(row("줄 150번").className).toContain("row-hi");
+    view.unmount();
+    main.remove();
+    vi.useRealTimers();
   });
 });
 

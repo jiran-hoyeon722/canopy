@@ -598,8 +598,11 @@ export default function App() {
   const jumpToHead = (path: string) => {
     const tile = tileEl(path);
     if (!tile) return;
+    const view = mainRef.current?.getBoundingClientRect();
+    const r = tile.getBoundingClientRect();
+    const board = !!view && !reduced() && (r.top < view.top || r.bottom > view.bottom);
     tile.scrollIntoView?.({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
-    tile.dispatchEvent(new CustomEvent(HEAD_EVENT));
+    tile.dispatchEvent(new CustomEvent(HEAD_EVENT, { detail: { board } }));
   };
 
   const open = (path: string, target: "finder" | "terminal") =>
@@ -615,7 +618,6 @@ export default function App() {
     const headCmd = (p: string, n: string): PaletteCommand => (
       { id: "ctx:head", group: n, label: "현재 브랜치 위치로 이동", hint: "h", keywords: [n, "HEAD", "브랜치", "branch", "체크아웃", "현재"], run: () => jumpToHead(p) }
     );
-    if (!ctx && hover && board.repos.some((r) => r.path === hover)) list.push(headCmd(hover, repoName(hover)));
     if (ctx) {
       const n = repoName(ctx);
       list.push(
@@ -650,6 +652,8 @@ export default function App() {
       { id: "search", group: "동작", label: "커밋·레포 검색", hint: "/", keywords: ["찾기", "search"], run: focusSearch },
       ...(shownChanged.length ? [{ id: "changed", group: "동작", label: `다음 변경된 레포로 이동 (${shownChanged.length})`, keywords: ["변경", "업데이트", "이동"], run: jumpToChanged }] : []),
       ...(freshTotal > 0 ? [{ id: "seen", group: "동작", label: "새 커밋 모두 확인", keywords: ["읽음"], run: board.markAllSeen }] : []),
+      // A pointer resting on a tile should not change what ⌘K then Enter does, so this comes after the global actions.
+      ...(!ctx && hover && board.repos.some((r) => r.path === hover) ? [headCmd(hover, repoName(hover))] : []),
       ...chips.map(([id, label]): PaletteCommand => ({ id: `filter:${id}`, group: "필터", label: `필터: ${label}`, keywords: ["보기"], run: () => pickFilter(id) })),
       ...[1, 2, 3].map((n): PaletteCommand => ({ id: `cols:${n}`, group: "보기", label: `${n}열로 보기`, keywords: ["열", "column", "레이아웃"], run: () => transition(() => { setMaxed(null); setCols(n); }) })),
       { id: "sizes:reset", group: "보기", label: "레이아웃: 모든 타일 보통 크기", keywords: ["크기", "프리셋", "초기화"], run: () => resetSizes() },

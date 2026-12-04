@@ -3,7 +3,7 @@ import {
   type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { commitDiff, shortSha, WORKTREE, type Commit, type FileChange, type RepoInfo, type RepoLog } from "../lib/git";
+import { commitDiff, LOG_LIMIT, shortSha, WORKTREE, type Commit, type FileChange, type RepoInfo, type RepoLog } from "../lib/git";
 import { ancestorEdges, faintRows, laneColor, layoutRepo, straightRuns, type GraphEdge } from "../lib/graph";
 import { DETACHED, diffLogs, hasChange } from "../lib/logdiff";
 import { childRow, clampRow, isTypingTarget, parentRow } from "../lib/nav";
@@ -38,6 +38,9 @@ const COPIED_MS = 800;
 const HEAD_NOTE_MS = 4_000;
 // WebKit has no scrollend event; a smooth scroll of one tile body is over well within this.
 const SCROLL_SETTLE_MS = 500;
+// The board's smooth scroll can cross many tiles and take over a second: it is over once no scroll event came for a while.
+const BOARD_QUIET_MS = 150;
+const BOARD_SETTLE_MAX_MS = 2_500;
 const VIRTUAL_COLOR = "#8B93A1";
 // How far outside the board's scroll area a tile starts building its rows.
 const NEAR_MARGIN = "800px 0px";
@@ -48,6 +51,7 @@ const OVERSCAN = 10;
 // A CustomEvent whose detail is a sha also builds that row when it is outside the tile body's viewport.
 export const REVEAL_EVENT = "rgb-reveal";
 // Dispatched on a tile element to scroll its body to the checked-out commit, as its h key does.
+// A detail of { board: true } says the board is still scrolling to the tile, so the highlight waits for that too.
 export const HEAD_EVENT = "rgb-head";
 
 // Shared by every tile: a fetch-all that updates many repos animates at most three of them.
@@ -197,7 +201,8 @@ function RepoTileImpl({
   const [viewTop, setViewTop] = useState(0);
   const [viewH, setViewH] = useState(0);
   const [revealSha, setRevealSha] = useState<string | null>(null);
-  const [headNote, setHeadNote] = useState<{ text: string } | null>(null);
+  const [headNote, setHeadNote] = useState<{ text: string; id: number } | null>(null);
+  const headNoteId = useRef(0);
   const ROW = rowH;
   const rowPx = useRef(ROW);
   rowPx.current = ROW;
@@ -465,7 +470,7 @@ function RepoTileImpl({
       if (typeof sha === "string") setRevealSha(sha);
     });
     el.addEventListener(REVEAL_EVENT, reveal);
-    const head = () => jumpRef.current();
+    const head = (e: Event) => jumpRef.current((e as CustomEvent<{ board?: boolean } | null>).detail?.board === true);
     el.addEventListener(HEAD_EVENT, head);
     // Rooted at the board's scroller: a margin on the viewport would still be clipped by it.
     const io = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(
@@ -638,8 +643,28 @@ function RepoTileImpl({
     later(run, SCROLL_SETTLE_MS);
   };
 
+  const afterBoardScroll = (scroller: HTMLElement, fn: () => void) => {
+    let done = false;
+    let gen = 0;
+    const run = () => {
+      if (done) return;
+      done = true;
+      scroller.removeEventListener("scroll", onScroll);
+      scroller.removeEventListener("scrollend", run);
+      fn();
+    };
+    const onScroll = () => {
+      const mine = ++gen;
+      later(() => { if (mine === gen) run(); }, BOARD_QUIET_MS);
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    scroller.addEventListener("scrollend", run);
+    onScroll();
+    later(run, BOARD_SETTLE_MAX_MS);
+  };
+
   const noteHead = (text: string) => {
-    const note = { text };
+    const note = { text, id: ++headNoteId.current };
     setHeadNote(note);
     later(() => setHeadNote((n) => (n === note ? null : n)), HEAD_NOTE_MS);
   };
@@ -657,15 +682,17 @@ function RepoTileImpl({
   };
 
   // Centers the checked-out commit in the body, highlights it and moves the row cursor there.
-  const jumpToHead = () => {
+  const jumpToHead = (boardScrolling = false) => {
     const head = data?.head;
-    if (!data) return noteHead("그래프를 불러오는 중입니다");
+    if (!data) return noteHead(log?.error ? "그래프를 읽지 못해 HEAD로 이동할 수 없습니다" : "그래프를 불러오는 중입니다");
     if (!head) return noteHead("아직 커밋이 없어 HEAD가 없습니다");
     const i = indexOf.get(head);
     if (i === undefined) {
-      return noteHead(pathFilter
-        ? `HEAD 커밋은 경로 필터에 걸러져 보이지 않습니다 · ${shortSha(head)}`
-        : `HEAD 커밋은 불러온 최근 커밋 ${data.commits.length}개 밖에 있습니다 · ${shortSha(head)}`);
+      const sha = shortSha(head);
+      // A filtered log shorter than the limit holds every matching commit, so HEAD was filtered out, not cut off.
+      if (pathFilter && data.commits.length < LOG_LIMIT) return noteHead(`HEAD 커밋은 경로 필터에 걸러져 보이지 않습니다 · ${sha}`);
+      if (pathFilter) return noteHead(`HEAD 커밋이 경로 필터에 걸러졌거나 불러온 최근 커밋 ${data.commits.length}개 범위 밖에 있습니다 · ${sha}`);
+      return noteHead(`HEAD 커밋이 불러온 최근 커밋 ${data.commits.length}개 범위 밖에 있습니다 · ${sha}`);
     }
     setHeadNote(null);
     // The open detail follows the cursor, as with j/k; a comparison stays put.
@@ -679,25 +706,28 @@ function RepoTileImpl({
     el?.focus({ preventScroll: true });
     const body = bodyRef.current;
     const smooth = !reducedMotion();
+    const board = articleRef.current?.closest<HTMLElement>(".main");
+    // Highlight once every scroll that brings the row into view has landed, or half of the fade plays off screen.
+    const waits: ((done: () => void) => void)[] = [];
+    if (smooth && board && (boardScrolling || maxed || !body)) waits.push((done) => afterBoardScroll(board, done));
     if (maxed || !body) {
       // A maxed body grows to fit its rows and the board scrolls instead.
-      const scroller = articleRef.current?.closest<HTMLElement>(".main");
       el?.scrollIntoView?.({ block: "center", behavior: smooth ? "smooth" : "auto" });
-      if (smooth && scroller) afterScroll(scroller, () => flashAgain(head));
-      else flashAgain(head);
-      return;
+    } else {
+      const open = follow ? head : sel.a;
+      const top = rowTop({ shas: items.map((c) => c.sha), openSha: open, row: ROW, detail: detailH }, i);
+      const target = centerScrollTop(top, open === head ? ROW + detailH : ROW, body.clientHeight);
+      if (!smooth || Math.abs(target - body.scrollTop) < 1 || typeof body.scrollTo !== "function") {
+        body.scrollTop = target;
+      } else {
+        body.scrollTop = glideFrom(body.scrollTop, target, body.clientHeight);
+        waits.push((done) => afterScroll(body, done));
+        body.scrollTo({ top: target, behavior: "smooth" });
+      }
     }
-    const open = follow ? head : sel.a;
-    const top = rowTop({ shas: items.map((c) => c.sha), openSha: open, row: ROW, detail: detailH }, i);
-    const target = centerScrollTop(top, open === head ? ROW + detailH : ROW, body.clientHeight);
-    if (!smooth || Math.abs(target - body.scrollTop) < 1 || typeof body.scrollTo !== "function") {
-      body.scrollTop = target;
-      flashAgain(head);
-      return;
-    }
-    body.scrollTop = glideFrom(body.scrollTop, target, body.clientHeight);
-    afterScroll(body, () => flashAgain(head));
-    body.scrollTo({ top: target, behavior: "smooth" });
+    let left = waits.length;
+    if (!left) return flashAgain(head);
+    waits.forEach((wait) => wait(() => { if (--left === 0) flashAgain(head); }));
   };
   const jumpRef = useRef(jumpToHead);
   jumpRef.current = jumpToHead;
@@ -708,6 +738,7 @@ function RepoTileImpl({
     e.preventDefault();
     jumpToHead();
   };
+  const onJumpClick = () => jumpToHead();
 
   // Touching the tile counts as having seen what changed in it.
   const acknowledge = () => {
@@ -1183,7 +1214,7 @@ function RepoTileImpl({
           )}
           </div>
           <div ref={toolsRef} className="tile-tools">
-            <button className="icon-btn" aria-label="현재 브랜치 위치로 이동" aria-keyshortcuts="h" data-tip="현재 브랜치 위치(HEAD)로 이동 · h" onClick={jumpToHead} disabled={!data?.head}>
+            <button className="icon-btn" aria-label="현재 브랜치 위치로 이동" aria-keyshortcuts="h" data-tip="현재 브랜치 위치(HEAD)로 이동 · h" onClick={onJumpClick} disabled={!data?.head}>
               <Icon name="locate" />
             </button>
             <button className={`icon-btn${fetchError ? " danger" : ""}`} aria-label="git fetch" data-tip={fetchError ? `fetch 실패: ${fetchError}` : "이 레포에서 git fetch로 원격 변경 확인"} onClick={() => onFetch(repo.path)} disabled={fetching}>
@@ -1233,8 +1264,9 @@ function RepoTileImpl({
         <div className="tile-sub" title={repo.path}>
           {branchLabel ? (
             <>
-              <button type="button" className="chip-swap chip-jump" aria-label={`${branchLabel}: 현재 브랜치 위치로 이동`} aria-keyshortcuts="h"
-                data-tip="현재 브랜치 위치(HEAD)로 이동 · h" onClick={jumpToHead}>
+              {/* An empty title keeps the sub line's native path tooltip from stacking on this one. */}
+              <button type="button" className="chip-swap chip-jump" title="" aria-label={`${branchLabel}: 현재 브랜치 위치로 이동`} aria-keyshortcuts="h"
+                data-tip="현재 브랜치 위치(HEAD)로 이동 · h" onClick={onJumpClick}>
                 {chipOut && <span key={`out-${chipOut.key}`} className="branch-chip chip-out" aria-hidden="true">{chipOut.label}</span>}
                 <span key={chipFlash} className={`branch-chip${chipFlash ? " flash" : ""}`}>{branchLabel}</span>
               </button>
@@ -1348,11 +1380,10 @@ function RepoTileImpl({
         )}
       </div>
 
-      {headNote && (
-        <div className="head-note-wrap">
-          <span className="head-note" role="status">{headNote.text}</span>
-        </div>
-      )}
+      {/* Mounted empty so screen readers announce the text when it appears. */}
+      <div className="head-note-wrap" aria-live="polite" aria-atomic="true">
+        {headNote && <span key={headNote.id} className="head-note">{headNote.text}</span>}
+      </div>
 
       {!maxed && onResizeStart && onResizeFree && (
         <>
