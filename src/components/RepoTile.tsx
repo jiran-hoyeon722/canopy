@@ -195,7 +195,7 @@ function PillBody({ p, showRemote }: { p: Pill; showRemote: boolean }) {
       <span className="pill-icon" aria-hidden="true"><RefIcon name={p.kind === "tag" ? "tag" : "branch"} /></span>
       <span className="pill-label">{p.label}</span>
       {p.remote && showRemote && (
-        <span className="pill-twin" aria-label={`${josa(p.remote, "와/과")} 같은 커밋`}>{p.remote.slice(0, p.remote.indexOf("/"))}</span>
+        <span className="pill-twin" aria-label={`${josa(p.remote, "와/과")} 같은 커밋`}><span>{p.remote.slice(0, p.remote.indexOf("/"))}</span></span>
       )}
     </>
   );
@@ -1589,7 +1589,7 @@ function RepoTileImpl({
       )}
 
       {morePop && createPortal(
-        <div className="pill-pop" role="tooltip" style={{ left: morePop.left, top: morePop.top }}>
+        <div className="pill-pop" role="tooltip" style={{ left: morePop.left, top: morePop.top, ["--row-h" as string]: `${ROW}px` }}>
           {morePop.pills.map((p) => (
             <span key={p.key} className={`pill pill-${p.kind}${p.isHead ? " head" : ""}`} style={{ ["--c" as string]: morePop.color }}>
               <PillBody p={p} showRemote={showRemote} />

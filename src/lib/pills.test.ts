@@ -97,6 +97,17 @@ describe("pill sizing in a crowded row", () => {
     expect(rule(".tile.dense .pill")).toEqual({});
   });
 
+  it("keeps a few letters of the name, past the icon cell and its padding, in a narrow tile", () => {
+    const cell = "var(--row-h, 26px) * 0.74";
+    const pad = "9px * var(--fs)";
+    expect(rule(".pill-icon").width).toBe(`calc(${cell})`);
+    expect(rule(".pill")["min-width"]).toBe(`min(calc(${cell} + ${pad} + 4ch), calc(100% - 8ch - 7px * var(--fs)))`);
+    expect(rule(".pill.head")["min-width"]).toBe(`min(calc(${cell} + ${pad} + 7ch), 50%)`);
+    const twin = flex(rule(".pill-twin").flex);
+    expect(twin.shrink).toBeGreaterThan(1);
+    expect(rule(".pill-twin")["min-width"]).toBe("0");
+  });
+
   it("does not override the shared pill flex elsewhere", () => {
     for (const sel of [".pill.head", ".tile.dense .pill"]) {
       const r = rule(sel);
