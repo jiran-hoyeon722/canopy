@@ -17,6 +17,8 @@ const DWELL_MS = 60;
 export const REORDER_PX = 10;
 export const REVERT_PX = 32;
 const RECENT = 4;
+// Room the lifted card keeps from the board's edges.
+const EDGE_PAD = 8;
 
 export function mayReorder(next: string, recent: string[], from: { x: number; y: number } | null, x: number, y: number): boolean {
   if (!from) return true;
@@ -49,6 +51,33 @@ export function edgeScroll(y: number, top: number, bottom: number, dt: number): 
   if (dist === Infinity) return 0;
   const k = (1 - Math.max(0, dist) / zone) ** 2;
   return Math.sign(y - (top + bottom) / 2) * k * SCROLL_MAX * dt;
+}
+
+// The shift along one axis that keeps a card at [start, start + size] inside [lo, hi]. Where the card already starts
+// outside, or can't fit, the range stretches to include no shift at all, so picking it up never makes it jump.
+export function clampShift(d: number, start: number, size: number, lo: number, hi: number): number {
+  const a = lo - start;
+  const b = hi - start - size;
+  return Math.min(Math.max(d, Math.min(a, b, 0)), Math.max(a, b, 0));
+}
+
+// Where the lifted card may go: the board's visible box less its classic scrollbars, inset by EDGE_PAD.
+export function cardBounds(scroller: HTMLElement | null, r = scroller?.getBoundingClientRect()) {
+  const view =
+    scroller && r && r.width > 0 && r.height > 0
+      ? {
+          left: r.left + scroller.clientLeft,
+          top: r.top + scroller.clientTop,
+          right: scroller.clientWidth > 0 ? r.left + scroller.clientLeft + scroller.clientWidth : r.right,
+          bottom: scroller.clientHeight > 0 ? r.top + scroller.clientTop + scroller.clientHeight : r.bottom,
+        }
+      : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  return {
+    left: Math.max(0, view.left) + EDGE_PAD,
+    top: Math.max(0, view.top) + EDGE_PAD,
+    right: Math.min(window.innerWidth, view.right) - EDGE_PAD,
+    bottom: Math.min(window.innerHeight, view.bottom) - EDGE_PAD,
+  };
 }
 
 // A light copy of the tile that follows the pointer; the tile itself stays in the grid as the slot it will land in.
@@ -157,14 +186,21 @@ export function useTileDrag(onDrop: (path: string, target: string, side: DropSid
       const dt = prevT ? Math.min(50, Math.max(0, t - prevT)) : 16;
       prevT = t;
       t0 ||= t;
-      if (scroller) {
-        const r = scroller.getBoundingClientRect();
+      const r = scroller?.getBoundingClientRect();
+      if (scroller && r) {
         const dy = edgeScroll(lastY, r.top, r.bottom, dt);
         if (dy) scroller.scrollTop += dy;
       }
+      // Read every frame so a window resize or the terminal panel opening mid-drag moves the limits with the board.
+      const bounds = cardBounds(scroller, r);
       const lift = reduced ? 1 : Math.min(1, (t - t0) / LIFT_MS);
       const scale = 1 + (LIFT_SCALE - 1) * (1 - (1 - lift) ** 3);
-      ghost.style.transform = `translate3d(${lastX - x0}px, ${lastY - y0}px, 0) scale(${scale})`;
+      // Measured at full lift so the card doesn't creep inward while it grows.
+      const gx = (box0.width * (LIFT_SCALE - 1)) / 2;
+      const gy = (box0.height * (LIFT_SCALE - 1)) / 2;
+      const dx = clampShift(lastX - x0, box0.left - gx, box0.width + 2 * gx, bounds.left, bounds.right);
+      const dy = clampShift(lastY - y0, box0.top - gy, box0.height + 2 * gy, bounds.top, bounds.bottom);
+      ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`;
       retarget(t);
       raf = requestAnimationFrame(frame);
     };

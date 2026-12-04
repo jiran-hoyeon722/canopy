@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { edgeScroll, hitTile, mayReorder, REORDER_PX, REVERT_PX, useTileDrag } from "./useTileDrag";
+import { cardBounds, clampShift, edgeScroll, hitTile, mayReorder, REORDER_PX, REVERT_PX, useTileDrag } from "./useTileDrag";
 
 const shown = vi.hoisted(() => ({ orders: [] as (string[] | null)[] }));
 vi.mock("./usePackedGrid", async (orig) => {
@@ -91,6 +91,37 @@ describe("edgeScroll", () => {
   });
 });
 
+describe("clampShift", () => {
+  it("follows the pointer inside the bounds and stops the card at either edge", () => {
+    expect(clampShift(50, 100, 200, 0, 1000)).toBe(50);
+    expect(clampShift(900, 100, 200, 0, 1000)).toBe(700);
+    expect(clampShift(-500, 100, 200, 0, 1000)).toBe(-100);
+  });
+
+  it("never moves a card that starts outside or can't fit at pick-up", () => {
+    // Half off the right edge: it may go further left, not further out.
+    expect(clampShift(0, 900, 200, 0, 1000)).toBe(0);
+    expect(clampShift(50, 900, 200, 0, 1000)).toBe(0);
+    expect(clampShift(-300, 900, 200, 0, 1000)).toBe(-300);
+    // Taller than the board.
+    expect(clampShift(0, 100, 2000, 0, 800)).toBe(0);
+    expect(clampShift(-5000, 100, 2000, 0, 800)).toBe(-1300);
+  });
+});
+
+describe("cardBounds", () => {
+  it("keeps the card off a classic scrollbar and inside the window", () => {
+    const el = document.createElement("div");
+    Object.defineProperties(el, { clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: 385 }, clientHeight: { value: 300 } });
+    const r = { left: 0, top: 40, right: 400, bottom: 340, width: 400, height: 300 } as DOMRect;
+    expect(cardBounds(el, r)).toEqual({ left: 8, top: 48, right: 377, bottom: Math.min(window.innerHeight, 340) - 8 });
+  });
+
+  it("falls back to the window when there is no board", () => {
+    expect(cardBounds(null)).toEqual({ left: 8, top: 8, right: window.innerWidth - 8, bottom: window.innerHeight - 8 });
+  });
+});
+
 describe("mayReorder", () => {
   it("waits for the pointer to travel after a reorder, further to bring an order back", () => {
     expect(mayReorder("x", [], null, 0, 0)).toBe(true);
@@ -123,6 +154,45 @@ describe("useTileDrag", () => {
     expect(document.body.classList.contains("tile-dragging")).toBe(false);
     expect(document.querySelector(".tile-ghost")).toBeNull();
     expect(a.dataset.placeholder).toBeUndefined();
+  });
+
+  it("keeps the lifted card inside the board while the pointer runs past its edge", () => {
+    const onDrop = vi.fn();
+    const view = render(<Board onDrop={onDrop} />);
+    const main = view.container.querySelector<HTMLElement>(".main")!;
+    vi.spyOn(main, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300 } as DOMRect);
+    const a = view.container.querySelector<HTMLElement>("[data-path='/a']")!;
+    vi.spyOn(a, "getBoundingClientRect").mockReturnValue({ left: 50, top: 50, right: 150, bottom: 150, width: 100, height: 100 } as DOMRect);
+    fireEvent.pointerDown(view.getByText("/a"), { button: 0, clientX: 60, clientY: 60 });
+    const ghost = () => (document.querySelector(".tile-ghost") as HTMLElement).style.transform;
+    move(110, 90);
+    tick(1);
+    expect(ghost()).toMatch(/^translate3d\(50px, 30px, 0(px)?\)/);
+    move(2000, 2000);
+    tick(1);
+    // 8px inside the board, counting the 1px each side the 2% lift adds.
+    expect(ghost()).toMatch(/^translate3d\(241px, 141px, 0(px)?\)/);
+    move(-500, -500);
+    tick(1);
+    expect(ghost()).toMatch(/^translate3d\(-41px, -41px, 0(px)?\)/);
+    up();
+  });
+
+  it("follows the board when it shrinks mid-drag", () => {
+    const view = render(<Board onDrop={vi.fn()} />);
+    const main = view.container.querySelector<HTMLElement>(".main")!;
+    const rect = vi.spyOn(main, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300 } as DOMRect);
+    const a = view.container.querySelector<HTMLElement>("[data-path='/a']")!;
+    vi.spyOn(a, "getBoundingClientRect").mockReturnValue({ left: 50, top: 50, right: 150, bottom: 150, width: 100, height: 100 } as DOMRect);
+    fireEvent.pointerDown(view.getByText("/a"), { button: 0, clientX: 60, clientY: 60 });
+    const ghost = () => (document.querySelector(".tile-ghost") as HTMLElement).style.transform;
+    move(2000, 60);
+    tick(1);
+    expect(ghost()).toMatch(/^translate3d\(241px, 0px, 0(px)?\)/);
+    rect.mockReturnValue({ left: 0, top: 0, right: 300, bottom: 300, width: 300, height: 300 } as DOMRect);
+    tick(1);
+    expect(ghost()).toMatch(/^translate3d\(141px, 0px, 0(px)?\)/);
+    up();
   });
 
   it("doesn't reorder for a tile the pointer only brushed past", () => {
