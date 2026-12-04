@@ -61,6 +61,25 @@ export function clampShift(d: number, start: number, size: number, lo: number, h
   return Math.min(Math.max(d, Math.min(a, b, 0)), Math.max(a, b, 0));
 }
 
+// Where the lifted card may go: the board's visible box less its classic scrollbars, inset by EDGE_PAD.
+export function cardBounds(scroller: HTMLElement | null, r = scroller?.getBoundingClientRect()) {
+  const view =
+    scroller && r && r.width > 0 && r.height > 0
+      ? {
+          left: r.left + scroller.clientLeft,
+          top: r.top + scroller.clientTop,
+          right: scroller.clientWidth > 0 ? r.left + scroller.clientLeft + scroller.clientWidth : r.right,
+          bottom: scroller.clientHeight > 0 ? r.top + scroller.clientTop + scroller.clientHeight : r.bottom,
+        }
+      : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  return {
+    left: Math.max(0, view.left) + EDGE_PAD,
+    top: Math.max(0, view.top) + EDGE_PAD,
+    right: Math.min(window.innerWidth, view.right) - EDGE_PAD,
+    bottom: Math.min(window.innerHeight, view.bottom) - EDGE_PAD,
+  };
+}
+
 // A light copy of the tile that follows the pointer; the tile itself stays in the grid as the slot it will land in.
 function makeGhost(tile: HTMLElement, box: Box) {
   const ghost = tile.cloneNode(true) as HTMLElement;
@@ -113,7 +132,6 @@ export function useTileDrag(onDrop: (path: string, target: string, side: DropSid
     let grid: HTMLElement | null = null;
     let ghost: HTMLElement | null = null;
     let box0: Box = { left: 0, top: 0, width: 0, height: 0 };
-    let bounds = { left: 0, top: 0, right: 0, bottom: 0 };
     let order: string[] = [];
     let base: string[] = [];
     let last: DragHit | null = null;
@@ -168,11 +186,13 @@ export function useTileDrag(onDrop: (path: string, target: string, side: DropSid
       const dt = prevT ? Math.min(50, Math.max(0, t - prevT)) : 16;
       prevT = t;
       t0 ||= t;
-      if (scroller) {
-        const r = scroller.getBoundingClientRect();
+      const r = scroller?.getBoundingClientRect();
+      if (scroller && r) {
         const dy = edgeScroll(lastY, r.top, r.bottom, dt);
         if (dy) scroller.scrollTop += dy;
       }
+      // Read every frame so a window resize or the terminal panel opening mid-drag moves the limits with the board.
+      const bounds = cardBounds(scroller, r);
       const lift = reduced ? 1 : Math.min(1, (t - t0) / LIFT_MS);
       const scale = 1 + (LIFT_SCALE - 1) * (1 - (1 - lift) ** 3);
       // Measured at full lift so the card doesn't creep inward while it grows.
@@ -191,14 +211,6 @@ export function useTileDrag(onDrop: (path: string, target: string, side: DropSid
       if (!tile || !grid) return false;
       active = true;
       box0 = tile.getBoundingClientRect();
-      const r = scroller?.getBoundingClientRect();
-      const view = r && r.width > 0 && r.height > 0 ? r : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
-      bounds = {
-        left: Math.max(0, view.left) + EDGE_PAD,
-        top: Math.max(0, view.top) + EDGE_PAD,
-        right: Math.min(window.innerWidth, view.right) - EDGE_PAD,
-        bottom: Math.min(window.innerHeight, view.bottom) - EDGE_PAD,
-      };
       order = [...grid.children].filter((n): n is HTMLElement => n instanceof HTMLElement && !!n.dataset.path).map((n) => n.dataset.path!);
       base = order;
       settling.get(tile)?.();
