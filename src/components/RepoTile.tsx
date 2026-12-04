@@ -87,7 +87,7 @@ interface Props {
   search?: TileSearch | null;
   // The search match Enter stepped to; marked without taking focus from the search box.
   activeMatch?: string | null;
-  dimmed?: boolean;
+  hidden?: boolean;
   seen?: boolean;
   // Opt-in row muting (Settings); both off by default so every commit reads at full contrast.
   muteMerges?: boolean;
@@ -171,7 +171,7 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
 }
 
 function RepoTileImpl({
-  repo, label, onLabel, log, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, dimmed, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
+  repo, label, onLabel, log, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, hidden: searchHidden = false, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
   size = "normal", colSpan = SUB_COLS, rowSpan = 2, bodyH: givenBodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, minColSpan = MIN_SPAN, customW, customH, drop, onDragStart, onMove, onResize,
   onResizeStart, onResizeFree, onTerminal,
@@ -246,6 +246,11 @@ function RepoTileImpl({
   const keptScroll = useRef(0);
   // A jump to HEAD that moves the open detail along scrolls for itself.
   const skipReveal = useRef(false);
+  // display:none drops the body's scroll offset, so a tile the search hides keeps it here until it is shown again.
+  const hiddenScroll = useRef<number | null>(null);
+  const searchHiddenRef = useRef(searchHidden);
+  if (searchHidden && hiddenScroll.current === null) hiddenScroll.current = bodyRef.current?.scrollTop ?? 0;
+  searchHiddenRef.current = searchHidden;
   const [fitCols, setFitCols] = useState<RowColumns>(ALL_COLUMNS);
   const fitInput = useRef({ graphW: 0, fontScale });
   const [headWrap, setHeadWrap] = useState(false);
@@ -476,7 +481,7 @@ function RepoTileImpl({
     const io = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(
       (entries) => {
         if (entries[entries.length - 1].isIntersecting) return setNear(true);
-        if (holdRows.current || el.contains(document.activeElement)) return;
+        if (holdRows.current || searchHiddenRef.current || el.contains(document.activeElement)) return;
         keptScroll.current = bodyRef.current?.scrollTop ?? 0;
         setNear(false);
       },
@@ -530,8 +535,14 @@ function RepoTileImpl({
     keptScroll.current = 0;
   }, [near]);
 
+  useLayoutEffect(() => {
+    if (searchHidden) return;
+    if (hiddenScroll.current && bodyRef.current) bodyRef.current.scrollTop = hiddenScroll.current;
+    hiddenScroll.current = null;
+  }, [searchHidden]);
+
   // A scroll set from code (live-update anchoring, a restored position) moves the row window before paint, not a frame later.
-  useLayoutEffect(syncView, [data, near, ROW, maxed, syncView]);
+  useLayoutEffect(syncView, [data, near, ROW, maxed, searchHidden, syncView]);
 
   useEffect(() => {
     const el = articleRef.current;
@@ -1168,7 +1179,7 @@ function RepoTileImpl({
   };
 
   return (
-    <article ref={articleRef} data-path={repo.path}
+    <article ref={articleRef} data-path={repo.path} hidden={searchHidden}
       style={{
         viewTransitionName: transitionName(repo.path), ["--row-h" as string]: `${ROW}px`,
         ...(maxed ? {} : {
@@ -1177,7 +1188,7 @@ function RepoTileImpl({
           ...(customH ? { containIntrinsicSize: `auto ${bodyH + 100}px` } : {}),
         }),
       }}
-      className={`tile size-${size}${customH ? " sized" : ""}${drop ? ` drop-${drop}` : ""}${ROW < baseRow ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${dimmed ? " dimmed" : ""}${seen ? " seen" : ""}`}
+      className={`tile size-${size}${customH ? " sized" : ""}${drop ? ` drop-${drop}` : ""}${ROW < baseRow ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${seen ? " seen" : ""}`}
       onPointerDown={acknowledge} onKeyDownCapture={acknowledge} onKeyDown={onTileKey}>
       <header className="tile-head">
         <div ref={lineRef} className={`tile-line${headWrap ? " wrap" : ""}`}>

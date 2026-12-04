@@ -412,7 +412,65 @@ export default function App() {
     // visible is rebuilt every render; its path list is what matters.
     [searching, matches, visible.map((r) => r.path).join("\n")],
   );
-  const matchedRepos = new Set(targets.map((t) => t.path)).size;
+  const matchedPaths = new Set(targets.map((t) => t.path));
+  const matchedRepos = matchedPaths.size;
+  const commitHits = targets.filter((t) => t.sha).length;
+  // While searching, tiles that don't match stay mounted but hidden, so clearing the query brings them back as they were.
+  const shownPaths = searching ? visiblePaths.filter((p) => matchedPaths.has(p)) : visiblePaths;
+  paths.current.visible = shownPaths;
+  const shownKey = shownPaths.join("\n");
+
+  // Entering a search starts the results at the top; clearing it puts the board back where it was.
+  // The position is tracked while browsing, since by the time the search commits, hiding tiles has already clamped it.
+  const boardScroll = useRef(0);
+  const searchingRef = useRef(searching);
+  const typedRef = useRef(query);
+  typedRef.current = query;
+  const pendingRepo = useRef<string | null>(null);
+  useEffect(() => {
+    const main = mainRef.current;
+    if (!main) return;
+    // Typing in the sticky search box can scroll the board (caret reveal against scroll-padding); that is not a place to return to.
+    const onScroll = () => {
+      if (!searchingRef.current && !(typedRef.current && document.activeElement === searchRef.current)) boardScroll.current = main.scrollTop;
+    };
+    main.addEventListener("scroll", onScroll, { passive: true });
+    return () => main.removeEventListener("scroll", onScroll);
+  }, []);
+  useLayoutEffect(() => {
+    const main = mainRef.current;
+    const was = searchingRef.current;
+    searchingRef.current = searching;
+    if (!main || was === searching) return;
+    if (searching) {
+      main.scrollTop = 0;
+      return;
+    }
+    main.scrollTop = boardScroll.current;
+    const tile = pendingRepo.current ? tileEl(pendingRepo.current) : undefined;
+    pendingRepo.current = null;
+    if (!tile) return;
+    tile.scrollIntoView?.({ block: "nearest" });
+    // A tile that was hidden builds its rows on reveal, a frame later.
+    requestAnimationFrame(() => (tile.querySelector<HTMLElement>("[role=option][tabindex='0']") ?? tile).focus({ preventScroll: true }));
+  }, [searching]);
+
+  // Tiles that come into view (search narrowed, refined or cleared) fade in rather than popping.
+  const prevShown = useRef<{ paths: Set<string>; searching: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const prev = prevShown.current;
+    const now = new Set(shownKey ? shownKey.split("\n") : []);
+    prevShown.current = { paths: now, searching };
+    if (!prev || reduced()) return;
+    const entering = searching && !prev.searching;
+    for (const el of document.querySelectorAll<HTMLElement>(".grid > .tile")) {
+      const path = el.dataset.path!;
+      if (now.has(path) && (entering || !prev.paths.has(path))) {
+        // Up to the tile's own resting opacity (a seen tile rests dimmed), so the end doesn't snap.
+        el.animate?.([{ opacity: 0 }, { opacity: getComputedStyle(el).opacity }], { duration: 200, easing: "cubic-bezier(0.2, 0, 0, 1)" });
+      }
+    }
+  }, [shownKey, searching]);
   const activeTarget = cursor >= 0 ? targets[cursor] ?? null : null;
 
   useEffect(() => setCursor(-1), [parsed]);
@@ -441,7 +499,7 @@ export default function App() {
   };
 
   const focusTile = (dir: 1 | -1) => {
-    const tiles = [...document.querySelectorAll<HTMLElement>(".grid [data-path]")];
+    const tiles = [...document.querySelectorAll<HTMLElement>(".grid [data-path]:not([hidden])")];
     if (!tiles.length) return;
     const cur = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-path]");
     const i = cur ? tiles.indexOf(cur) : -1;
@@ -534,7 +592,7 @@ export default function App() {
   };
 
   const fetchingAny = Object.keys(board.fetching).length > 0;
-  const shownChanged = visible.map((r) => r.path).filter((p) => changed.includes(p));
+  const shownChanged = shownPaths.filter((p) => changed.includes(p));
   const freshTotal = board.repos.reduce((n, r) => n + board.freshCount(r.path), 0);
 
   const fetchFailed = Object.keys(board.fetchErrors).length;
@@ -588,6 +646,15 @@ export default function App() {
 
   const goToRepo = (path: string) => {
     const hidden = !visible.some((r) => r.path === path);
+    // A repo the search hides: clear the search first, and go there once the board is back.
+    // One that matches but sits outside the filter only needs the filter widened, so the query stays.
+    const m = matches.get(path)?.m;
+    if (searching && !(m && (m.shas.length || m.nameHit))) {
+      if (hidden || maxed) flushSync(() => (hidden ? pickFilter("all") : setMaxed(null)));
+      pendingRepo.current = path;
+      setQuery("");
+      return;
+    }
     if (hidden || (maxed && maxed !== path)) flushSync(() => (hidden ? pickFilter("all") : setMaxed(null)));
     const tile = tileEl(path);
     if (!tile) return;
@@ -803,14 +870,20 @@ export default function App() {
           </div>
         )}
 
-        {searching && targets.length === 0 && visible.length > 0 && (
-          <div className="search-empty">
-            <span>‘{deferredQuery.trim()}’와 일치하는 커밋이나 레포가 없습니다.</span>
-            <button className="link-btn" onClick={() => setQuery("")}>검색 지우기</button>
+        {searching && visible.length > 0 && (
+          <div className={targets.length > 0 ? "search-summary" : "sr"} role="status">
+            {targets.length > 0
+              ? <span><b>{matchedRepos}개 레포 일치</b>{commitHits > 0 && ` · 커밋 ${commitHits}건`}</span>
+              : "일치하는 레포 없음"}
+            {targets.length > 0 && <button className="link-btn" onClick={() => setQuery("")} data-tip="검색어를 지우고 모든 레포 다시 보기 (Esc)">검색 지우기</button>}
           </div>
         )}
-        {searching && targets.length > 0 && (
-          <div className="sr" aria-live="polite">레포 {matchedRepos}개에서 {targets.length}건 일치</div>
+        {searching && targets.length === 0 && visible.length > 0 && (
+          <div className="empty search-empty">
+            <Icon name="search" size={24} />
+            <p>‘{deferredQuery.trim()}’와 일치하는 커밋이나 레포가 없습니다.</p>
+            <button className="btn" onClick={() => setQuery("")} data-tip="검색어를 지우고 모든 레포 다시 보기 (Esc)">검색 지우기</button>
+          </div>
         )}
 
         {visible.length === 0 ? renderEmpty() : (
@@ -832,7 +905,7 @@ export default function App() {
                   periodic={unwatched.has(r.path)}
                   search={m?.s ?? null}
                   activeMatch={activeTarget?.path === r.path ? activeTarget.sha : null}
-                  dimmed={searching && !m?.m.shas.length && !m?.m.nameHit}
+                  hidden={searching && !matchedPaths.has(r.path)}
                   seen={seenInFilter.has(r.path)}
                   muteMerges={muteMerges}
                   muteNonAncestors={muteNonAncestors}
