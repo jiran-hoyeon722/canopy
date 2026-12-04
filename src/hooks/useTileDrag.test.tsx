@@ -1,14 +1,26 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { edgeScroll, hitTile, useTileDrag } from "./useTileDrag";
+import { edgeScroll, hitTile, mayReorder, REORDER_PX, REVERT_PX, useTileDrag } from "./useTileDrag";
 
-function Board({ onDrop }: { onDrop: (path: string, target: string, side: string) => void }) {
+const shown = vi.hoisted(() => ({ orders: [] as (string[] | null)[] }));
+vi.mock("./usePackedGrid", async (orig) => {
+  const mod = await orig<typeof import("./usePackedGrid")>();
+  return {
+    ...mod,
+    previewOrder: (grid: HTMLElement, order: string[] | null, repack?: boolean) => {
+      shown.orders.push(order);
+      mod.previewOrder(grid, order, repack);
+    },
+  };
+});
+
+function Board({ onDrop, paths = ["/a", "/b"] }: { onDrop: (path: string, target: string, side: string) => void; paths?: string[] }) {
   const { start } = useTileDrag(onDrop);
   return (
     <div className="main">
       <div className="grid">
-        {["/a", "/b"].map((p) => (
+        {paths.map((p) => (
           <article key={p} data-path={p}>
             <button onPointerDown={(e) => start(p, e)}>{p}</button>
           </article>
@@ -34,6 +46,7 @@ const tick = (n = 1, ms = 40) => {
 };
 
 beforeEach(() => {
+  shown.orders = [];
   frames = [];
   clock = 0;
   vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
@@ -75,6 +88,16 @@ describe("edgeScroll", () => {
     expect(edgeScroll(5, 0, 1000, 16)).toBeLessThan(0);
     // Speed is per ms, so a slow frame scrolls as far as two fast ones.
     expect(edgeScroll(990, 0, 1000, 32)).toBeCloseTo(near * 2);
+  });
+});
+
+describe("mayReorder", () => {
+  it("waits for the pointer to travel after a reorder, further to bring an order back", () => {
+    expect(mayReorder("x", [], null, 0, 0)).toBe(true);
+    expect(mayReorder("x", ["y"], { x: 0, y: 0 }, REORDER_PX - 1, 0)).toBe(false);
+    expect(mayReorder("x", ["y"], { x: 0, y: 0 }, REORDER_PX, 0)).toBe(true);
+    expect(mayReorder("y", ["y"], { x: 0, y: 0 }, REORDER_PX, 0)).toBe(false);
+    expect(mayReorder("y", ["y"], { x: 0, y: 0 }, 0, REVERT_PX)).toBe(true);
   });
 });
 
@@ -156,5 +179,54 @@ describe("useTileDrag", () => {
     tick(3);
     up();
     expect(onDrop).toHaveBeenCalledWith("/a", "/b", "after");
+  });
+
+  it("doesn't swap tiles of different sizes back and forth under a still pointer", () => {
+    // Dragging /d. Before /a, the packer puts /b where /a was; before /b, /a comes back: a 2-cycle at (50, 30).
+    const layouts: Record<string, Record<string, [number, number, number]>> = {
+      "/a\n/d\n/b": { "/a": [0, 0, 200], "/d": [200, 0, 100], "/b": [0, 100, 300] },
+      "/d\n/a\n/b": { "/b": [0, 0, 200], "/d": [200, 0, 100], "/a": [0, 100, 300] },
+    };
+    let layout = layouts["/a\n/d\n/b"];
+    const at = (el: HTMLElement) => layout[el.dataset.path ?? ""];
+    vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (this: HTMLElement) { return at(this)?.[0] ?? 0; });
+    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) { return at(this)?.[1] ?? 0; });
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) { return at(this)?.[2] ?? 0; });
+    const view = render(<Board onDrop={vi.fn()} paths={["/a", "/d", "/b"]} />);
+    Object.defineProperty(view.container.querySelector(".grid")!, "clientWidth", { value: 300 });
+    fireEvent.pointerDown(view.getByText("/d"), { button: 0, clientX: 250, clientY: 50 });
+    move(50, 30);
+    for (let i = 0; i < 20; i++) {
+      tick(1);
+      const o = shown.orders[shown.orders.length - 1];
+      if (o) layout = layouts[o.join("\n")];
+    }
+    expect(shown.orders).toEqual([["/d", "/a", "/b"]]);
+    up();
+  });
+
+  it("keeps the new slot when the tile is picked up again while the last drop is still landing", () => {
+    const anims: { onfinish: (() => void) | null }[] = [];
+    HTMLElement.prototype.animate = vi.fn(() => {
+      const a = { id: "", playState: "running", onfinish: null, oncancel: null, cancel() {}, finish() {} };
+      anims.push(a);
+      return a as unknown as Animation;
+    });
+    try {
+      const { a } = setup();
+      move(180, 50);
+      tick(3);
+      up();
+      expect(document.querySelectorAll(".tile-ghost")).toHaveLength(1);
+      fireEvent.pointerDown(a.querySelector("button")!, { button: 0, clientX: 10, clientY: 10 });
+      move(180, 50);
+      expect(document.querySelectorAll(".tile-ghost")).toHaveLength(1);
+      expect(a.dataset.placeholder).toBe("");
+      act(() => anims.forEach((x) => x.onfinish?.()));
+      expect(a.dataset.placeholder).toBe("");
+      up();
+    } finally {
+      delete (HTMLElement.prototype as { animate?: unknown }).animate;
+    }
   });
 });

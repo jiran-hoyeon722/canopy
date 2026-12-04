@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
 import { clampBody, MAX_BODY, MIN_BODY, minSpan, ROW_PX, snapSpan, SUB_COLS, type CustomPatch } from "../lib/layout";
 import { EASE_OUT, holdFlip, layoutRect, reducedMotion, type Box } from "../lib/flip";
@@ -119,13 +120,14 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
       if (axis !== "x" && bodyH !== at.bodyH) patch.h = bodyH;
       const changed = commit && (patch.w !== undefined || patch.h !== undefined);
       if (changed) {
-        commitRef.current(path, patch);
+        // Rendered now, so the outline settles on the size React keeps rather than the one the drag wrote.
+        flushSync(() => commitRef.current(path, patch));
       } else {
         tile.style.setProperty("--col-span", before.span);
         tile.style.setProperty("--body-h", before.body);
       }
       release();
-      // After the packer has placed the tile at its final size (its observer runs as a microtask queued earlier).
+      // After the packer has placed the tile at its final size (its style observer runs as a microtask queued earlier).
       queueMicrotask(() => settleFrame(frame, layoutRect(tile)));
     };
     const onUp = () => finish(true);

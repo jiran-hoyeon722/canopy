@@ -11,6 +11,20 @@ const LIFT_SCALE = 1.02;
 const SCROLL_MAX = 1.2;
 // A new target has to stay under the pointer this long, so sweeping across tiles doesn't shuffle each one it touches.
 const DWELL_MS = 60;
+// After a reorder the pointer has to travel (in board coordinates, so edge scrolling counts) before the next one, and
+// further to bring back an order it has just shown: tiles of different sizes can otherwise swap back and forth under a
+// pointer held still.
+export const REORDER_PX = 10;
+export const REVERT_PX = 32;
+const RECENT = 4;
+
+export function mayReorder(next: string, recent: string[], from: { x: number; y: number } | null, x: number, y: number): boolean {
+  if (!from) return true;
+  return Math.hypot(x - from.x, y - from.y) >= (recent.includes(next) ? REVERT_PX : REORDER_PX);
+}
+
+// The drop animation still running for a tile; a new drag of the same tile ends it first so it can't clear the new slot.
+const settling = new WeakMap<HTMLElement, () => void>();
 
 export interface DragHit {
   over: string;
@@ -95,6 +109,8 @@ export function useTileDrag(onDrop: (path: string, target: string, side: DropSid
     // The target the last reorder was for: it can't trigger again until the pointer has left it.
     let locked: string | null = null;
     let pending: { hit: DragHit; since: number } | null = null;
+    let anchor: { x: number; y: number } | null = null;
+    let recent: string[] = [];
     let lastX = x0;
     let lastY = y0;
     let raf = 0;
@@ -123,7 +139,12 @@ export function useTileDrag(onDrop: (path: string, target: string, side: DropSid
       if (t - pending.since < DWELL_MS) return;
       pending = null;
       const next = moveTo(order, path, hit.over, hit.side);
-      if (next.join("\n") === order.join("\n")) return;
+      const key = next.join("\n");
+      if (key === order.join("\n")) return;
+      const y = lastY + (scroller?.scrollTop ?? 0);
+      if (!mayReorder(key, recent, anchor, lastX, y)) return;
+      recent = [order.join("\n"), ...recent].slice(0, RECENT);
+      anchor = { x: lastX, y };
       last = hit;
       locked = hit.over;
       order = next;
@@ -156,6 +177,7 @@ export function useTileDrag(onDrop: (path: string, target: string, side: DropSid
       box0 = tile.getBoundingClientRect();
       order = [...grid.children].filter((n): n is HTMLElement => n instanceof HTMLElement && !!n.dataset.path).map((n) => n.dataset.path!);
       base = order;
+      settling.get(tile)?.();
       ghost = makeGhost(tile, box0);
       tile.dataset.placeholder = "";
       document.body.classList.add("tile-dragging");
@@ -185,10 +207,15 @@ export function useTileDrag(onDrop: (path: string, target: string, side: DropSid
 
     // Lands the ghost on the tile's slot, then shows the tile again.
     const settle = (t: HTMLElement, g: HTMLElement) => {
+      let over = false;
       const done = () => {
+        if (over) return;
+        over = true;
+        if (settling.get(t) === done) settling.delete(t);
         g.remove();
         delete t.dataset.placeholder;
       };
+      settling.set(t, done);
       if (reduced || typeof g.animate !== "function" || !t.isConnected) return done();
       const to = layoutRect(t);
       const from = g.style.transform || "none";
