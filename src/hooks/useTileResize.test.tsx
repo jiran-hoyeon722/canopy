@@ -102,4 +102,19 @@ describe("useTileResize", () => {
     up();
     expect(onCommit).not.toHaveBeenCalled();
   });
+
+  it("draws an outline that follows the pointer px by px and goes away after release", async () => {
+    const { tile } = setup("xy");
+    move(476 + 50, 400 + 10);
+    const frame = document.querySelector<HTMLElement>(".resize-frame")!;
+    // The tile snaps to whole tracks (and whole commit rows mid-drag); the outline doesn't.
+    expect(frame.style.width).toBe("526px");
+    expect(frame.style.height).toBe("410px");
+    expect(tile.style.getPropertyValue("--col-span")).toBe("13");
+    expect(tile.style.getPropertyValue("--body-h")).toBe("320px");
+    up();
+    expect(tile.style.getPropertyValue("--body-h")).toBe("330px");
+    await Promise.resolve();
+    expect(document.querySelector(".resize-frame")).toBeNull();
+  });
 });

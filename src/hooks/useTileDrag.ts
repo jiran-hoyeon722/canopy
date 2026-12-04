@@ -1,22 +1,67 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { dropSide, type DropSide } from "../lib/layout";
-
-export interface DragState {
-  path: string;
-  over: string | null;
-  side: DropSide;
-  // The target spans the whole row, so the drop line is drawn above or below it instead of beside it.
-  fullRow: boolean;
-}
+import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
+import { dropSide, moveTo, type DropSide } from "../lib/layout";
+import { EASE_OUT, EASE_STD, holdFlip, layoutRect, reducedMotion, SETTLE_MS, type Box } from "../lib/flip";
+import { previewOrder } from "./usePackedGrid";
 
 // Below this a press on the handle is a click (focus for keyboard moves), not a drag.
 const START_PX = 4;
-const EDGE_PX = 48;
-const SCROLL_STEP = 14;
+const LIFT_MS = 140;
+const LIFT_SCALE = 1.02;
+// Fastest edge scroll, px per ms (about 20px a frame at 60Hz).
+const SCROLL_MAX = 1.2;
+// A new target has to stay under the pointer this long, so sweeping across tiles doesn't shuffle each one it touches.
+const DWELL_MS = 60;
+
+export interface DragHit {
+  over: string;
+  side: DropSide;
+}
+
+// The tile under (x, y) and which side of it, from boxes in viewport coordinates; null over a gap or off the grid.
+export function hitTile(boxes: { path: string; box: Box }[], gridW: number, x: number, y: number): DragHit | null {
+  for (const { path, box } of boxes) {
+    if (x < box.left || x >= box.left + box.width || y < box.top || y >= box.top + box.height) continue;
+    const fullRow = box.width >= gridW - 2;
+    return { over: path, side: dropSide(box, x, y, fullRow) };
+  }
+  return null;
+}
+
+// Px to scroll this frame: nothing outside the edge zones, faster the closer the pointer is to the edge.
+export function edgeScroll(y: number, top: number, bottom: number, dt: number): number {
+  const zone = Math.min(80, (bottom - top) * 0.15);
+  if (zone <= 0) return 0;
+  const dist = y < top + zone ? y - top : y > bottom - zone ? bottom - y : Infinity;
+  if (dist === Infinity) return 0;
+  const k = (1 - Math.max(0, dist) / zone) ** 2;
+  return Math.sign(y - (top + bottom) / 2) * k * SCROLL_MAX * dt;
+}
+
+// A light copy of the tile that follows the pointer; the tile itself stays in the grid as the slot it will land in.
+function makeGhost(tile: HTMLElement, box: Box) {
+  const ghost = tile.cloneNode(true) as HTMLElement;
+  ghost.removeAttribute("data-path");
+  ghost.removeAttribute("data-placeholder");
+  ghost.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
+  ghost.classList.add("tile-ghost");
+  ghost.setAttribute("aria-hidden", "true");
+  ghost.inert = true;
+  Object.assign(ghost.style, {
+    left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`,
+    viewTransitionName: "none", gridColumn: "", gridRow: "",
+  });
+  document.body.appendChild(ghost);
+  const from = tile.querySelector<HTMLElement>(".tile-body");
+  const to = ghost.querySelector<HTMLElement>(".tile-body");
+  if (from && to) to.scrollTop = from.scrollTop;
+  return ghost;
+}
 
 // Pointer events instead of HTML5 drag and drop: the Tauri webview claims native drags for file drops.
+// While dragging, a ghost follows the pointer (transform only), the tile stays in the grid as a placeholder, and the
+// grid is re-packed in the would-be order so the other tiles slide out of the way. React and the saved order hear of
+// it once, on drop.
 export function useTileDrag(onDrop: (path: string, target: string, side: DropSide) => void) {
-  const [drag, setDrag] = useState<DragState | null>(null);
   const dropRef = useRef(onDrop);
   dropRef.current = onDrop;
   const stopRef = useRef<(() => void) | null>(null);
@@ -31,93 +76,176 @@ export function useTileDrag(onDrop: (path: string, target: string, side: DropSid
     const y0 = e.clientY;
     const handle = e.currentTarget as HTMLElement;
     const scroller = handle.closest<HTMLElement>(".main");
+    const pointerId = e.pointerId;
     // Keeps pointer events coming to us when the button is released outside the webview.
     try {
-      handle.setPointerCapture?.(e.pointerId);
+      handle.setPointerCapture?.(pointerId);
     } catch {
       // Not every engine (or jsdom) accepts the capture; the window listeners still work.
     }
+    const reduced = reducedMotion();
     let active = false;
-    let cur: DragState = { path, over: null, side: "before", fullRow: false };
+    let tile: HTMLElement | null = null;
+    let grid: HTMLElement | null = null;
+    let ghost: HTMLElement | null = null;
+    let box0: Box = { left: 0, top: 0, width: 0, height: 0 };
+    let order: string[] = [];
+    let base: string[] = [];
+    let last: DragHit | null = null;
+    // The target the last reorder was for: it can't trigger again until the pointer has left it.
+    let locked: string | null = null;
+    let pending: { hit: DragHit; since: number } | null = null;
     let lastX = x0;
     let lastY = y0;
     let raf = 0;
+    let t0 = 0;
+    let prevT = 0;
+    let release: (() => void) | null = null;
 
-    const track = () => {
-      const hit = document.elementFromPoint?.(lastX, lastY) as HTMLElement | null;
-      const tile = hit?.closest<HTMLElement>(".grid [data-path]");
-      // Over a gap between tiles the last target holds, so the drop line doesn't flicker.
-      if (!tile && hit?.closest(".grid")) return;
-      let next: DragState = { path, over: null, side: "before", fullRow: false };
-      if (tile && tile.dataset.path !== path) {
-        const rect = tile.getBoundingClientRect();
-        const grid = tile.parentElement;
-        const fullRow = !!grid && rect.width >= grid.clientWidth - 2;
-        next = { path, over: tile.dataset.path!, side: dropSide(rect, lastX, lastY, fullRow), fullRow };
-      }
-      if (next.over === cur.over && next.side === cur.side && next.fullRow === cur.fullRow) return;
-      cur = next;
-      setDrag(cur);
+    const boxes = () => {
+      if (!grid) return [];
+      const g = grid.getBoundingClientRect();
+      return [...grid.children]
+        .filter((n): n is HTMLElement => n instanceof HTMLElement && !!n.dataset.path && !n.hidden)
+        .map((el) => ({ path: el.dataset.path!, box: layoutRect(el, g) }));
     };
 
-    const autoScroll = () => {
+    const retarget = (t: number) => {
+      if (!grid) return;
+      const hit = hitTile(boxes(), grid.clientWidth, lastX, lastY);
+      if (hit?.over !== locked) locked = null;
+      // Over a gap, the dragged tile's own slot or the tile it was just moved past, nothing changes.
+      if (!hit || hit.over === path || hit.over === locked) {
+        pending = null;
+        return;
+      }
+      if (pending?.hit.over !== hit.over || pending.hit.side !== hit.side) pending = { hit, since: t };
+      if (t - pending.since < DWELL_MS) return;
+      pending = null;
+      const next = moveTo(order, path, hit.over, hit.side);
+      if (next.join("\n") === order.join("\n")) return;
+      last = hit;
+      locked = hit.over;
+      order = next;
+      previewOrder(grid, order);
+    };
+
+    const frame = (t: number) => {
       raf = 0;
-      if (!scroller) return;
-      const r = scroller.getBoundingClientRect();
-      const dy = lastY < r.top + EDGE_PX ? -SCROLL_STEP : lastY > r.bottom - EDGE_PX ? SCROLL_STEP : 0;
-      if (!dy) return;
-      scroller.scrollTop += dy;
-      // The pointer may sit still while tiles scroll under it.
-      track();
-      raf = requestAnimationFrame(autoScroll);
+      if (!active || !ghost) return;
+      const dt = prevT ? Math.min(50, Math.max(0, t - prevT)) : 16;
+      prevT = t;
+      t0 ||= t;
+      if (scroller) {
+        const r = scroller.getBoundingClientRect();
+        const dy = edgeScroll(lastY, r.top, r.bottom, dt);
+        if (dy) scroller.scrollTop += dy;
+      }
+      const lift = reduced ? 1 : Math.min(1, (t - t0) / LIFT_MS);
+      const scale = 1 + (LIFT_SCALE - 1) * (1 - (1 - lift) ** 3);
+      ghost.style.transform = `translate3d(${lastX - x0}px, ${lastY - y0}px, 0) scale(${scale})`;
+      retarget(t);
+      raf = requestAnimationFrame(frame);
+    };
+
+    const begin = () => {
+      tile = handle.closest<HTMLElement>("[data-path]");
+      grid = tile?.parentElement ?? null;
+      if (!tile || !grid) return false;
+      active = true;
+      box0 = tile.getBoundingClientRect();
+      order = [...grid.children].filter((n): n is HTMLElement => n instanceof HTMLElement && !!n.dataset.path).map((n) => n.dataset.path!);
+      base = order;
+      ghost = makeGhost(tile, box0);
+      tile.dataset.placeholder = "";
+      document.body.classList.add("tile-dragging");
+      release = holdFlip();
+      raf = requestAnimationFrame(frame);
+      return true;
     };
 
     const onMove = (ev: PointerEvent) => {
       // The release happened somewhere we didn't hear about; end the drag instead of dropping on the next click.
-      if (ev.buttons === 0) {
-        stop();
-        return;
-      }
-      if (!active) {
-        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < START_PX) return;
-        active = true;
-        document.body.classList.add("tile-dragging");
-        setDrag(cur);
-      }
+      if (ev.buttons === 0) return finish(false);
       lastX = ev.clientX;
       lastY = ev.clientY;
-      if (!raf) raf = requestAnimationFrame(autoScroll);
-      track();
+      if (!active && Math.hypot(lastX - x0, lastY - y0) >= START_PX && !begin()) finish(false);
     };
 
-    const stop = () => {
+    const detach = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", stop);
+      window.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("keydown", onKey, true);
+      handle.removeEventListener("lostpointercapture", onLost);
       cancelAnimationFrame(raf);
-      document.body.classList.remove("tile-dragging");
+      raf = 0;
       stopRef.current = null;
-      setDrag(null);
     };
-    const onUp = () => {
-      const done = active && cur.over ? cur : null;
-      stop();
-      if (done) dropRef.current(done.path, done.over!, done.side);
+
+    // Lands the ghost on the tile's slot, then shows the tile again.
+    const settle = (t: HTMLElement, g: HTMLElement) => {
+      const done = () => {
+        g.remove();
+        delete t.dataset.placeholder;
+      };
+      if (reduced || typeof g.animate !== "function" || !t.isConnected) return done();
+      const to = layoutRect(t);
+      const from = g.style.transform || "none";
+      const anim = g.animate(
+        [{ transform: from }, { transform: `translate3d(${to.left - box0.left}px, ${to.top - box0.top}px, 0) scale(1)`, boxShadow: "none" }],
+        { duration: SETTLE_MS, easing: EASE_OUT, fill: "forwards" },
+      );
+      anim.onfinish = anim.oncancel = done;
+      // A tile that changed width in the new slot fades into its own content rather than stretching the copy.
+      if (Math.abs(to.width - box0.width) > 1 || Math.abs(to.height - box0.height) > 1) {
+        g.animate([{ opacity: 1 }, { opacity: 0 }], { duration: SETTLE_MS, easing: EASE_STD, fill: "forwards" });
+      }
+    };
+
+    const finish = (commit: boolean) => {
+      detach();
+      document.body.classList.remove("tile-dragging");
+      if (!active || !tile || !grid || !ghost) {
+        release?.();
+        return;
+      }
+      active = false;
+      const hit = commit ? last : null;
+      const changed = hit && moveTo(base, path, hit.over, hit.side).join("\n") !== base.join("\n");
+      if (hit && changed) {
+        // The commit puts the DOM in the order already shown, so the preview can go without moving anything.
+        previewOrder(grid, null, false);
+        dropRef.current(path, hit.over, hit.side);
+        previewOrder(grid, null);
+      } else {
+        previewOrder(grid, null);
+      }
+      release?.();
+      settle(tile, ghost);
+      ghost = null;
+    };
+
+    const onUp = () => finish(true);
+    const onCancel = () => finish(false);
+    // The engine took the pointer away (a system gesture, the window losing it); treat it as a cancel.
+    const onLost = () => {
+      if (active) finish(false);
     };
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key !== "Escape") return;
       ev.preventDefault();
       ev.stopPropagation();
-      stop();
+      finish(false);
     };
 
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", stop);
+    window.addEventListener("pointercancel", onCancel);
     window.addEventListener("keydown", onKey, true);
-    stopRef.current = stop;
+    handle.addEventListener("lostpointercapture", onLost);
+    stopRef.current = onCancel;
   }, []);
 
-  return { drag, start };
+  return { start };
 }

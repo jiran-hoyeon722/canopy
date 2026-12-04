@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { usePackedGrid } from "./usePackedGrid";
+import { previewOrder, usePackedGrid } from "./usePackedGrid";
+import { armFlip, holdFlip, resetFlip } from "../lib/flip";
 
 let fire: () => void = () => {};
 const observed = new Set<Element>();
@@ -49,6 +50,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetFlip();
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -124,5 +126,69 @@ describe("usePackedGrid", () => {
   it("leaves the grid alone while it is not packed", () => {
     const { container } = render(<Board tiles={tiles} packed={false} />);
     expect(at(container, "/a")).toBe("  ");
+  });
+
+  it("packs a drag preview order without touching the DOM order, and goes back on null", () => {
+    const { container } = render(<Board tiles={tiles} />);
+    const grid = container.querySelector<HTMLElement>(".grid")!;
+    previewOrder(grid, ["/b", "/a", "/c"]);
+    expect(at(container, "/b")).toBe("1 1 150");
+    expect(at(container, "/a")).toBe("13 1 50");
+    expect([...grid.children].map((el) => (el as HTMLElement).dataset.path)).toEqual(["/a", "/b", "/c"]);
+    // A commit about to apply the same order keeps the tiles where they are.
+    previewOrder(grid, null, false);
+    expect(at(container, "/b")).toBe("1 1 150");
+    previewOrder(grid, null);
+    expect(at(container, "/a")).toBe("1 1 50");
+    expect(at(container, "/b")).toBe("13 1 150");
+  });
+
+  describe("sliding tiles to new slots", () => {
+    const animate = vi.fn(() => ({ id: "", playState: "running", cancel: vi.fn() }));
+    beforeEach(() => {
+      animate.mockClear();
+      HTMLElement.prototype.animate = animate as unknown as HTMLElement["animate"];
+      // Each tile's box follows the row the packer gave it: 4px a row.
+      const top = (el: HTMLElement) => ((parseInt(el.style.getPropertyValue("--pack-row")) || 1) - 1) * 4;
+      vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+        return this.dataset.path ? top(this) : 0;
+      });
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        return { left: 0, top: this.dataset.path ? top(this) : 0, width: 100, height: 100 } as DOMRect;
+      });
+    });
+    afterEach(() => {
+      delete (HTMLElement.prototype as Partial<HTMLElement>).animate;
+    });
+
+    it("slides the tiles a change moved, only while motion is armed", () => {
+      render(<Board tiles={tiles} />);
+      heights.set("/a", 384);
+      fire();
+      expect(animate).not.toHaveBeenCalled();
+
+      armFlip();
+      heights.set("/a", 184);
+      fire();
+      // /c moved up 200px (50 rows): it starts where it was seen and slides to its new slot.
+      expect(animate).toHaveBeenCalledTimes(1);
+      expect(animate.mock.calls[0]).toEqual([[{ transform: "translate(0px, 200px)" }, { transform: "none" }], expect.objectContaining({ duration: 220 })]);
+    });
+
+    it("keeps sliding through a gesture and stays still for reduced motion", () => {
+      render(<Board tiles={tiles} />);
+      const release = holdFlip();
+      heights.set("/a", 384);
+      fire();
+      expect(animate).toHaveBeenCalledTimes(1);
+      release();
+      resetFlip();
+
+      vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("reduce") }));
+      armFlip();
+      heights.set("/a", 184);
+      fire();
+      expect(animate).toHaveBeenCalledTimes(1);
+    });
   });
 });

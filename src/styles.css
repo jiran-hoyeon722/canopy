@@ -212,16 +212,19 @@ button:disabled { cursor: not-allowed; }
 .tile[hidden] { display: none; }
 .tile.seen { opacity: 0.75; }
 .tile.changed { box-shadow: inset 3px 0 0 var(--accent); }
-.tile.drop-source { opacity: 0.4; }
-.tile.drop-left { box-shadow: -2px 0 0 var(--accent), inset 3px 0 0 var(--accent); }
-.tile.drop-right { box-shadow: 2px 0 0 var(--accent), inset -3px 0 0 var(--accent); }
-.tile.drop-top { box-shadow: 0 -2px 0 var(--accent), inset 0 3px 0 var(--accent); }
-.tile.drop-bottom { box-shadow: 0 2px 0 var(--accent), inset 0 -3px 0 var(--accent); }
+/* The slot a dragged tile will land in: the tile itself, emptied, while a copy follows the pointer. */
+.tile[data-placeholder] { background: rgba(122, 162, 255, 0.05); border: 1px dashed var(--accent-line); box-shadow: none; }
+.tile[data-placeholder] > * { visibility: hidden; }
 .drag-handle { width: 20px; margin-left: -6px; padding: 0; cursor: grab; touch-action: none; }
 .drag-handle svg { flex: none; stroke-width: 3.5; }
 body.tile-dragging, body.tile-dragging * { cursor: grabbing !important; user-select: none; }
 .tile { position: relative; }
+.tile.tile-ghost { position: fixed; z-index: 30; margin: 0; pointer-events: none; transform-origin: 50% 50%; will-change: transform; content-visibility: visible; transition: none; box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--accent-line); animation: ghost-lift 140ms cubic-bezier(0.2, 0, 0, 1); }
+@keyframes ghost-lift { from { box-shadow: 0 0 0 rgba(0, 0, 0, 0), 0 0 0 1px transparent; } }
 .tile[data-resizing], .tile[data-resizing] .tile-body { transition: none; }
+.tile[data-resizing] { outline: 1px dashed var(--accent-line); outline-offset: -1px; }
+/* Follows the pointer px by px while the tile under it snaps to whole tracks. */
+.resize-frame { position: fixed; z-index: 30; pointer-events: none; border: 1.5px solid var(--accent); border-radius: 12px; background: rgba(122, 162, 255, 0.06); }
 /* Keeps the body's overlay scrollbar clear of the width handle. */
 .tile:has(> .resize-x) > .tile-body { margin-right: 6px; }
 .resize-x, .resize-y, .resize-xy { position: absolute; z-index: 2; touch-action: none; }
@@ -450,7 +453,7 @@ body.term-resizing, body.term-resizing * { cursor: ns-resize !important; user-se
 
 /* Last so it wins over the animated rules above. */
 @media (prefers-reduced-motion: reduce) {
-  .spin, .pulse, .sk-bar, .branch-chip.flash, .pill-flash, .new-pill, .detail-wrap, .drawer, .scrim, .help, .settings-page, .set-row.flash, .toast, .pill-pop, .tooltip, .palette, .head-note { animation: none; }
+  .spin, .pulse, .sk-bar, .branch-chip.flash, .pill-flash, .new-pill, .detail-wrap, .drawer, .scrim, .help, .settings-page, .set-row.flash, .toast, .pill-pop, .tooltip, .palette, .head-note, .tile-ghost { animation: none; }
   .tile-body, .tile { transition: none; }
   .set-row.flash { background: rgba(122, 162, 255, 0.12); }
   .commit-row.row-new, .commit-row.row-hi { animation: none; box-shadow: inset 2px 0 0 var(--accent); }

@@ -884,15 +884,14 @@ describe("RepoTile layout controls", () => {
     expect(props.onResize).toHaveBeenCalledWith("/w/sample", "wide");
   });
 
-  it("spans grid cells by size and marks the drop target", () => {
-    const { view } = renderTile({ size: "wide", colSpan: 36, bodyH: 320, customH: true, drop: "left" });
+  it("spans grid cells by size", () => {
+    const { view } = renderTile({ size: "wide", colSpan: 36, bodyH: 320, customH: true });
     const tile = view.container.querySelector("article") as HTMLElement;
     expect(tile.style.gridColumn).toBe("var(--pack-col, auto) / span var(--col-span)");
     expect(tile.style.getPropertyValue("--col-span")).toBe("36");
     // Until the packer has measured it, the tile spans its estimated height: body, header and the gap under it.
     expect(tile.style.gridRow).toBe(`var(--pack-row, auto) / span var(--row-span, ${packSpan(320 + TILE_CHROME, GRID_GAP)})`);
     expect(tile.className).toContain("size-wide");
-    expect(tile.className).toContain("drop-left");
   });
 
   it("hides layout controls and spans while maximized", () => {

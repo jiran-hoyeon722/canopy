@@ -1,10 +1,39 @@
 import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
-import { clampBody, snapSpan, type CustomPatch } from "../lib/layout";
+import { clampBody, MAX_BODY, MIN_BODY, minSpan, ROW_PX, snapSpan, SUB_COLS, type CustomPatch } from "../lib/layout";
+import { EASE_OUT, holdFlip, layoutRect, reducedMotion, type Box } from "../lib/flip";
 
 export type ResizeAxis = "x" | "y" | "xy";
 
+const RESIZE_SETTLE_MS = 150;
+
+// The outline that follows the pointer px by px while the tile itself snaps to whole tracks.
+function makeFrame(box: Box) {
+  const frame = document.createElement("div");
+  frame.className = "resize-frame";
+  frame.setAttribute("aria-hidden", "true");
+  placeFrame(frame, box);
+  document.body.appendChild(frame);
+  return frame;
+}
+const placeFrame = (frame: HTMLElement, b: Box) =>
+  Object.assign(frame.style, { left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px` });
+
+// Shrinks or grows the outline onto the size the tile settled on, then lets it go.
+function settleFrame(frame: HTMLElement, to: Box) {
+  if (reducedMotion() || typeof frame.animate !== "function") return frame.remove();
+  const at = frame.getBoundingClientRect();
+  const box = (b: Box) => ({ left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px` });
+  const anim = frame.animate([{ ...box(at), opacity: 1 }, { ...box(to), opacity: 1, offset: 0.7 }, { ...box(to), opacity: 0 }], {
+    duration: RESIZE_SETTLE_MS / 0.7,
+    easing: EASE_OUT,
+    fill: "forwards",
+  });
+  anim.onfinish = anim.oncancel = () => frame.remove();
+}
+
 // While dragging, only the tile's --col-span / --body-h variables change (at most once a frame; usePackedGrid follows the
-// height); React hears about the new size once, on release. The drag state is a data attribute, since React owns className.
+// height and slides the other tiles); React hears about the new size once, on release. The drag state is a data
+// attribute, since React owns className.
 export function useTileResize(onCommit: (path: string, patch: CustomPatch) => void) {
   const commitRef = useRef(onCommit);
   commitRef.current = onCommit;
@@ -28,9 +57,16 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
     }
     const x0 = e.clientX;
     const y0 = e.clientY;
-    const w0 = tile.getBoundingClientRect().width;
+    const r0 = tile.getBoundingClientRect();
+    const w0 = r0.width;
+    const h0 = r0.height;
     const gap = parseFloat(getComputedStyle(grid).columnGap) || 0;
     const gridW = grid.clientWidth;
+    const pitch = (gridW + gap) / (at.cols * SUB_COLS);
+    const minW = minSpan(at.cols, gridW, gap) * pitch - gap;
+    const maxW = gridW;
+    const frame = makeFrame(r0);
+    const release = holdFlip();
     const before = { span: tile.style.getPropertyValue("--col-span"), body: tile.style.getPropertyValue("--body-h") };
     let span = at.span;
     let bodyH = at.bodyH;
@@ -40,22 +76,33 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
     tile.dataset.resizing = axis;
     document.body.classList.add(`tile-resizing-${axis}`);
 
-    const apply = () => {
+    // Mid-drag the body grows a commit row at a time (the outline shows the exact size), so the tiles under it are
+    // re-laid out a few times a second rather than every frame; release applies the exact height.
+    const apply = (exact = false) => {
       raf = 0;
+      // Read before writing: the tile's box from the last frame, wherever the packer has it sliding.
+      const now = tile.getBoundingClientRect();
+      placeFrame(frame, {
+        left: now.left,
+        top: now.top,
+        width: axis === "y" ? now.width : Math.min(maxW, Math.max(minW, w0 + lastX - x0)),
+        height: axis === "x" ? now.height : h0 + clampBody(at.bodyH + lastY - y0) - at.bodyH,
+      });
       if (axis !== "y") {
         const next = snapSpan(w0 + lastX - x0, gridW, gap, at.cols);
         if (next !== span) tile.style.setProperty("--col-span", String((span = next)));
       }
       if (axis !== "x") {
         const next = clampBody(at.bodyH + lastY - y0);
-        if (next !== bodyH) tile.style.setProperty("--body-h", `${(bodyH = next)}px`);
+        const step = exact || Math.abs(next - bodyH) >= ROW_PX || next === MIN_BODY || next === MAX_BODY;
+        if (next !== bodyH && step) tile.style.setProperty("--body-h", `${(bodyH = next)}px`);
       }
     };
     const onMove = (ev: PointerEvent) => {
       if (ev.buttons === 0) return finish(true);
       lastX = ev.clientX;
       lastY = ev.clientY;
-      if (!raf) raf = requestAnimationFrame(apply);
+      if (!raf) raf = requestAnimationFrame(() => apply());
     };
     const finish = (commit: boolean) => {
       window.removeEventListener("pointermove", onMove);
@@ -63,7 +110,7 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
       window.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("keydown", onKey, true);
       cancelAnimationFrame(raf);
-      if (commit && (lastX !== x0 || lastY !== y0)) apply();
+      if (commit && (lastX !== x0 || lastY !== y0)) apply(true);
       delete tile.dataset.resizing;
       document.body.classList.remove(`tile-resizing-${axis}`);
       stopRef.current = null;
@@ -73,10 +120,13 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
       const changed = commit && (patch.w !== undefined || patch.h !== undefined);
       if (changed) {
         commitRef.current(path, patch);
-        return;
+      } else {
+        tile.style.setProperty("--col-span", before.span);
+        tile.style.setProperty("--body-h", before.body);
       }
-      tile.style.setProperty("--col-span", before.span);
-      tile.style.setProperty("--body-h", before.body);
+      release();
+      // After the packer has placed the tile at its final size (its observer runs as a microtask queued earlier).
+      queueMicrotask(() => settleFrame(frame, layoutRect(tile)));
     };
     const onUp = () => finish(true);
     const onCancel = () => finish(false);
