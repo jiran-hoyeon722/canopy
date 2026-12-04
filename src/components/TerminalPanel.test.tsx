@@ -6,13 +6,13 @@ import { FakeChannel, FakeTerm } from "../test/fakeXterm";
 import { addTab, EMPTY_TERMS, removeTab, type TermEvent, type TermState } from "../lib/terminal";
 import { TerminalPanel } from "./TerminalPanel";
 
-const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), fit: vi.fn() }));
 vi.mock("@tauri-apps/api/core", async () => {
   const fake = await import("../test/fakeXterm");
   return { invoke: ipc.invoke, Channel: fake.FakeChannel };
 });
 vi.mock("@xterm/xterm", async () => ({ Terminal: (await import("../test/fakeXterm")).FakeTerm }));
-vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() { ipc.fit(); } } }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
 
@@ -22,6 +22,7 @@ beforeEach(() => {
   FakeChannel.all = [];
   nextId = 0;
   ipc.invoke.mockReset();
+  ipc.fit.mockReset();
   ipc.invoke.mockImplementation((cmd: string) => Promise.resolve(cmd === "terminal_open" ? `t${++nextId}` : undefined));
 });
 afterEach(cleanup);
@@ -29,9 +30,13 @@ afterEach(cleanup);
 const calls = (cmd: string) => ipc.invoke.mock.calls.filter(([c]) => c === cmd).map(([, args]) => args);
 const emit = (i: number, e: TermEvent) => act(() => (FakeChannel.all[i] as FakeChannel<TermEvent>).onmessage(e));
 
-function Harness({ initial }: { initial: TermState }) {
+function Harness({ initial, onHeight }: { initial: TermState; onHeight?: (h: number) => void }) {
   const [s, setS] = useState(initial);
-  const [h, setH] = useState(280);
+  const [h, setHeight] = useState(280);
+  const setH = (v: number) => {
+    onHeight?.(v);
+    setHeight(v);
+  };
   return (
     <>
       <button onClick={() => setS((x) => ({ ...x, shown: !x.shown }))}>toggle</button>
@@ -207,16 +212,128 @@ describe("TerminalPanel", () => {
     expect(t.keyHandler(new KeyboardEvent("keydown", { key: "c", ctrlKey: true }))).toBe(true);
   });
 
-  it("dragging the top edge resizes the panel", async () => {
+  it("dragging the top edge paints once per frame and commits the height once, on release", async () => {
     Object.defineProperty(window, "innerHeight", { value: 900, configurable: true });
-    render(<Harness initial={addTab(EMPTY_TERMS, "/w/web", "web")} />);
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
+    const size = (v: number) => ({ get: () => v, configurable: true });
+    Object.defineProperties(HTMLElement.prototype, { offsetWidth: size(800), offsetHeight: size(300) });
+    try {
+      const onHeight = vi.fn();
+      render(<Harness initial={addTab(EMPTY_TERMS, "/w/web", "web")} onHeight={onHeight} />);
+      await act(async () => {});
+      const handle = screen.getByRole("separator");
+      const panel = screen.getByRole("region", { name: "터미널" });
+      ipc.fit.mockClear();
+      fireEvent.pointerDown(handle, { button: 0, clientY: 600, pointerId: 1 });
+      expect(document.body.classList.contains("term-resizing")).toBe(true);
+      fireEvent.pointerMove(handle, { clientY: 560, pointerId: 1 });
+      fireEvent.pointerMove(handle, { clientY: 540, pointerId: 1 });
+      expect(frames).toHaveLength(1);
+      expect(panel.style.height).toBe("280px");
+      act(() => frames.shift()!(0));
+      expect(panel.style.height).toBe("340px");
+      fireEvent.pointerMove(handle, { clientY: 500, pointerId: 1 });
+      expect(onHeight).not.toHaveBeenCalled();
+      expect(ipc.fit).not.toHaveBeenCalled();
+
+      fireEvent.pointerUp(handle, { pointerId: 1 });
+      expect(document.body.classList.contains("term-resizing")).toBe(false);
+      expect(onHeight.mock.calls).toEqual([[380]]);
+      expect(ipc.fit).toHaveBeenCalledTimes(1);
+      expect(panel.style.height).toBe("380px");
+      expect(handle.getAttribute("aria-valuenow")).toBe("380");
+
+      fireEvent.keyDown(handle, { key: "ArrowDown" });
+      expect(onHeight).toHaveBeenLastCalledWith(356);
+      expect(handle.getAttribute("aria-valuenow")).toBe("356");
+    } finally {
+      raf.mockRestore();
+      delete (HTMLElement.prototype as { offsetWidth?: number }).offsetWidth;
+      delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
+    }
+  });
+
+  it("a cancelled drag keeps the last painted height and clamps to the window", async () => {
+    Object.defineProperty(window, "innerHeight", { value: 600, configurable: true });
+    const onHeight = vi.fn();
+    render(<Harness initial={addTab(EMPTY_TERMS, "/w/web", "web")} onHeight={onHeight} />);
+    await act(async () => {});
+    const handle = screen.getByRole("separator");
+    fireEvent.pointerDown(handle, { button: 0, clientY: 500, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 0, pointerId: 1 });
+    fireEvent.pointerCancel(handle, { clientY: 0, pointerId: 1 });
+    expect(onHeight.mock.calls).toEqual([[440]]);
+    expect(screen.getByRole("region", { name: "터미널" }).style.height).toBe("440px");
+    fireEvent.pointerMove(handle, { clientY: 300, pointerId: 1 });
+    expect(onHeight).toHaveBeenCalledTimes(1);
+  });
+  it("losing pointer capture ends the drag, and a stale drag never outlives the panel", async () => {
+    Object.defineProperty(window, "innerHeight", { value: 900, configurable: true });
+    const onHeight = vi.fn();
+    const view = render(<Harness initial={addTab(EMPTY_TERMS, "/w/web", "web")} onHeight={onHeight} />);
     await act(async () => {});
     const handle = screen.getByRole("separator");
     fireEvent.pointerDown(handle, { button: 0, clientY: 600, pointerId: 1 });
-    fireEvent.pointerMove(handle, { clientY: 500, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 560, pointerId: 1 });
+    fireEvent(handle, new Event("lostpointercapture"));
+    expect(onHeight.mock.calls).toEqual([[320]]);
+    expect(document.body.classList.contains("term-resizing")).toBe(false);
     fireEvent.pointerUp(handle, { pointerId: 1 });
-    expect(screen.getByRole("region", { name: "터미널" }).style.height).toBe("380px");
-    fireEvent.keyDown(handle, { key: "ArrowDown" });
-    expect(handle.getAttribute("aria-valuenow")).toBe("356");
+    expect(onHeight).toHaveBeenCalledTimes(1);
+
+    fireEvent.pointerDown(handle, { button: 0, clientY: 600, pointerId: 2 });
+    expect(document.body.classList.contains("term-resizing")).toBe(true);
+    view.unmount();
+    expect(document.body.classList.contains("term-resizing")).toBe(false);
+    expect(onHeight).toHaveBeenCalledTimes(1);
+  });
+
+  it("while dragging the shell refits at most every 100ms; afterwards resizes are debounced again", async () => {
+    const observers: (() => void)[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(cb: () => void) { observers.push(cb); }
+      observe() {}
+      disconnect() {}
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const size = (v: number) => ({ get: () => v, configurable: true });
+    Object.defineProperties(HTMLElement.prototype, { offsetWidth: size(800), offsetHeight: size(300) });
+    try {
+      render(<Harness initial={addTab(EMPTY_TERMS, "/w/web", "web")} />);
+      await act(async () => {});
+      const resized = () => act(() => observers.forEach((cb) => cb()));
+      const handle = screen.getByRole("separator");
+      vi.advanceTimersByTime(200);
+      ipc.fit.mockClear();
+
+      fireEvent.pointerDown(handle, { button: 0, clientY: 600, pointerId: 1 });
+      resized();
+      vi.advanceTimersByTime(0);
+      expect(ipc.fit).toHaveBeenCalledTimes(1);
+      for (let t = 0; t < 4; t++) {
+        vi.advanceTimersByTime(20);
+        resized();
+      }
+      expect(ipc.fit).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(20);
+      expect(ipc.fit).toHaveBeenCalledTimes(2);
+
+      fireEvent.pointerMove(handle, { clientY: 560, pointerId: 1 });
+      fireEvent.pointerUp(handle, { pointerId: 1 });
+      expect(ipc.fit).toHaveBeenCalledTimes(3);
+      resized();
+      vi.advanceTimersByTime(59);
+      resized();
+      vi.advanceTimersByTime(59);
+      expect(ipc.fit).toHaveBeenCalledTimes(3);
+      vi.advanceTimersByTime(1);
+      expect(ipc.fit).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      delete (HTMLElement.prototype as { offsetWidth?: number }).offsetWidth;
+      delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
+    }
   });
 });

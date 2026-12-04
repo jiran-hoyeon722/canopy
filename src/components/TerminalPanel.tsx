@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, type RefObject, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -12,6 +12,7 @@ import {
 } from "../lib/terminal";
 
 const FIT_DEBOUNCE_MS = 60;
+const DRAG_FIT_MS = 100;
 const HEIGHT_STEP = 24;
 
 const monoFont = () =>
@@ -22,9 +23,11 @@ interface ViewProps {
   tab: TermTab;
   visible: boolean;
   onDismiss: (key: number) => void;
+  dragging: RefObject<boolean>;
+  fits: Map<number, () => void>;
 }
 
-function TerminalView({ tab, visible, onDismiss }: ViewProps) {
+function TerminalView({ tab, visible, onDismiss, dragging, fits }: ViewProps) {
   const host = useRef<HTMLDivElement>(null);
   const live = useRef<{ term: Terminal; fit: () => void } | null>(null);
   const dismiss = useRef(onDismiss);
@@ -159,10 +162,23 @@ function TerminalView({ tab, visible, onDismiss }: ViewProps) {
     );
 
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let lastFit = 0;
+    const fitNow = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      lastFit = performance.now();
+      fit();
+    };
+    fits.set(tab.key, fitNow);
+    // While the panel edge is dragged the shell reflows at most every DRAG_FIT_MS; the drop fits once more.
     const ro = typeof ResizeObserver === "function"
       ? new ResizeObserver(() => {
-        clearTimeout(timer);
-        timer = setTimeout(fit, FIT_DEBOUNCE_MS);
+        if (!dragging.current) {
+          clearTimeout(timer);
+          timer = setTimeout(fitNow, FIT_DEBOUNCE_MS);
+        } else if (timer === undefined) {
+          timer = setTimeout(fitNow, Math.max(0, lastFit + DRAG_FIT_MS - performance.now()));
+        }
       })
       : null;
     ro?.observe(el);
@@ -170,6 +186,7 @@ function TerminalView({ tab, visible, onDismiss }: ViewProps) {
     return () => {
       disposed = true;
       clearTimeout(timer);
+      if (fits.get(tab.key) === fitNow) fits.delete(tab.key);
       ro?.disconnect();
       detachIme();
       if (id) closeTerminal(id).catch(() => {});
@@ -200,25 +217,61 @@ interface PanelProps {
 export function TerminalPanel({ state, height, onHeight, onSelect, onClose, onNew, onHide }: PanelProps) {
   const { tabs, active, shown } = state;
   const tablist = useRef<HTMLDivElement>(null);
+  const dragging = useRef(false);
+  const fits = useRef(new Map<number, () => void>()).current;
 
+  const endDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => endDrag.current?.(), []);
+
+  // The drag writes the height straight to the DOM each frame; React state and storage change once, on release.
   const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
+    endDrag.current?.();
     const handle = e.currentTarget;
+    const panel = handle.parentElement!;
+    const app = handle.closest<HTMLElement>(".app");
     handle.setPointerCapture?.(e.pointerId);
     const startY = e.clientY;
     const startH = height;
-    const move = (ev: PointerEvent) => onHeight(clampHeight(startH + startY - ev.clientY, window.innerHeight));
-    const up = () => {
+    let h = startH;
+    let moved = false;
+    let frame = 0;
+    const paint = () => {
+      frame = 0;
+      panel.style.height = `${h}px`;
+      app?.style.setProperty("--term-h", `${h}px`);
+      handle.setAttribute("aria-valuenow", String(h));
+    };
+    const move = (ev: PointerEvent) => {
+      h = clampHeight(startH + startY - ev.clientY, window.innerHeight);
+      if (h !== startH) moved = true;
+      if (!frame) frame = requestAnimationFrame(paint);
+    };
+    const stop = () => {
+      endDrag.current = null;
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", up);
       handle.removeEventListener("pointercancel", up);
+      handle.removeEventListener("lostpointercapture", up);
       document.body.classList.remove("term-resizing");
+      dragging.current = false;
+      cancelAnimationFrame(frame);
     };
+    // Also ends on lostpointercapture: hiding the panel mid-drag sends pointerup elsewhere.
+    function up() {
+      stop();
+      paint();
+      if (moved && active !== null) fits.get(active)?.();
+      if (h !== startH) onHeight(h);
+    }
+    endDrag.current = stop;
+    dragging.current = true;
     document.body.classList.add("term-resizing");
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up);
     handle.addEventListener("pointercancel", up);
+    handle.addEventListener("lostpointercapture", up);
   };
 
   const resizeKey = (e: ReactKeyboardEvent) => {
@@ -269,7 +322,7 @@ export function TerminalPanel({ state, height, onHeight, onSelect, onClose, onNe
       </div>
       {tabs.map((t) => (
         <div key={t.key} role="tabpanel" id={`term-panel-${t.key}`} aria-labelledby={`term-tab-${t.key}`} className="term-body" hidden={t.key !== active}>
-          <TerminalView tab={t} visible={shown && t.key === active} onDismiss={onClose} />
+          <TerminalView tab={t} visible={shown && t.key === active} onDismiss={onClose} dragging={dragging} fits={fits} />
         </div>
       ))}
     </section>
