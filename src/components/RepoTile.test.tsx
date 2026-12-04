@@ -266,6 +266,7 @@ describe("RepoTile loading and errors", () => {
     expect(view.container.querySelector(".skeleton")).toBeNull();
     act(() => vi.advanceTimersByTime(300));
     expect(view.container.querySelector(".skeleton")).not.toBeNull();
+    expect(view.container.querySelector(".skeleton")!.classList.contains("shimmer")).toBe(true);
   });
 
   it("keeps the last graph and moves a refresh error into the header", () => {
@@ -506,10 +507,10 @@ describe("RepoTile review fixes", () => {
   });
 
   it("takes the newest IntersectionObserver entry when several arrive at once", () => {
-    let fire: (entries: { isIntersecting: boolean }[]) => void = () => {};
+    let fire: (entries: { isIntersecting: boolean; target: Element }[]) => void = () => {};
     const IO = vi.fn(function (this: unknown, cb: typeof fire) {
       fire = cb;
-      return { observe: vi.fn(), disconnect: vi.fn() };
+      return { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() };
     });
     vi.stubGlobal("IntersectionObserver", IO);
     const onVisible = vi.fn();
@@ -517,8 +518,9 @@ describe("RepoTile review fixes", () => {
       repo: { path: "/w/sample", name: "sample", kind: "repo" as const, linkedTo: null }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
       onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(), onVisible,
     };
-    render(<RepoTile {...props} log={state(base)} />);
-    act(() => fire([{ isIntersecting: true }, { isIntersecting: false }]));
+    const view = render(<RepoTile {...props} log={state(base)} />);
+    const target = view.container.querySelector("article")!;
+    act(() => fire([{ isIntersecting: true, target }, { isIntersecting: false, target }]));
     expect(onVisible).toHaveBeenLastCalledWith("/w/sample", false);
     vi.unstubAllGlobals();
   });
@@ -529,12 +531,14 @@ describe("RepoTile far from view", () => {
     repo: { path: "/w/sample", name: "sample", kind: "repo" as const, linkedTo: null }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
     onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
   };
-  // The first observer a tile makes watches for it nearing the viewport; the second tracks plain visibility.
+  // The observer with a rootMargin watches for the tile nearing the viewport; the other tracks plain visibility.
+  // `cb` answers for the tile it last observed, as the shared observer routes entries by target.
   const stubIO = () => {
     const observers: { cb: (e: { isIntersecting: boolean }[]) => void; opts?: IntersectionObserverInit }[] = [];
-    vi.stubGlobal("IntersectionObserver", vi.fn(function (this: unknown, cb: (e: { isIntersecting: boolean }[]) => void, opts?: IntersectionObserverInit) {
-      observers.push({ cb, opts });
-      return { observe: vi.fn(), disconnect: vi.fn() };
+    vi.stubGlobal("IntersectionObserver", vi.fn(function (this: unknown, cb: (e: { isIntersecting: boolean; target: Element }[]) => void, opts?: IntersectionObserverInit) {
+      let target: Element | null = null;
+      observers.push({ cb: (e) => cb(e.map((x) => ({ ...x, target: target! }))), opts });
+      return { observe: vi.fn((el: Element) => (target = el)), unobserve: vi.fn(), disconnect: vi.fn() };
     }));
     return observers;
   };
@@ -566,6 +570,8 @@ describe("RepoTile far from view", () => {
     const body = view.container.querySelector(".tile-body")!;
     expect(body.getAttribute("aria-busy")).toBe("true");
     expect(view.container.querySelector(".skeleton")).toBeTruthy();
+    // Loaded but far: a still placeholder, so an idle board keeps no shimmer running.
+    expect(view.container.querySelector(".skeleton.shimmer")).toBeNull();
     const near = observers.find((o) => o.opts?.rootMargin)!;
     act(() => near.cb([{ isIntersecting: true }]));
     expect(body.getAttribute("aria-busy")).toBeNull();
@@ -573,6 +579,14 @@ describe("RepoTile far from view", () => {
     act(() => near.cb([{ isIntersecting: false }]));
     expect(screen.queryAllByRole("option")).toHaveLength(0);
     expect(view.container.querySelector(".skeleton")).toBeTruthy();
+    expect(view.container.querySelector(".skeleton.shimmer")).toBeNull();
+  });
+
+  it("shares one observer per root margin across tiles", () => {
+    const observers = stubIO();
+    render(<><RepoTile {...props} log={state(base)} /><RepoTile {...props} repo={{ ...props.repo, path: "/w/other", name: "other" }} log={state(base)} /></>);
+    expect(observers).toHaveLength(2);
+    expect(observers.filter((o) => o.opts?.rootMargin)).toHaveLength(1);
   });
 
   it("keeps its rows while a commit is selected", () => {

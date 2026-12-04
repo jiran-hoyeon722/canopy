@@ -64,7 +64,8 @@ button:disabled { cursor: not-allowed; }
 .spin { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .pulse { animation: pulse 1s ease-in-out infinite; }
-@keyframes pulse { 50% { transform: translateY(2px); opacity: 0.5; } }
+/* Opacity only: a running transform animation kept Chrome making main-thread frames, each recomputing the IntersectionObservers. */
+@keyframes pulse { 50% { opacity: 0.4; } }
 
 .app { display: flex; height: 100%; }
 
@@ -317,8 +318,10 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 .skeleton { padding-top: 0; }
 .sk-row { pointer-events: none; }
 .sk-dot { justify-self: start; margin-left: 8px; width: 8px; height: 8px; border-radius: 50%; background: #2a2f39; }
-.sk-bar { height: 8px; border-radius: 4px; background: linear-gradient(90deg, #22262e 0%, #2c313b 50%, #22262e 100%); background-size: 200% 100%; animation: shimmer 1.5s linear infinite; }
-@keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.sk-bar { position: relative; overflow: hidden; height: 8px; border-radius: 4px; background: #22262e; }
+/* A sweeping highlight moved by transform runs on the compositor; animating background-position repainted every bar each frame. */
+.skeleton.shimmer .sk-bar::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, #2c313b, transparent); transform: translateX(-100%); animation: shimmer 1.5s linear infinite; }
+@keyframes shimmer { to { transform: translateX(100%); } }
 .rows { position: relative; }
 .seg-anchor { position: relative; height: 0; }
 .graph { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 1; overflow: visible; }
@@ -520,7 +523,7 @@ body.term-resizing, body.term-resizing * { cursor: ns-resize !important; user-se
 
 /* Last so it wins over the animated rules above. */
 @media (prefers-reduced-motion: reduce) {
-  .spin, .pulse, .sk-bar, .branch-chip.flash, .pill-flash, .new-pill, .detail-wrap, .set-row.flash, .pill-pop, .tooltip, .head-note, .tile-ghost { animation: none; }
+  .spin, .pulse, .sk-bar::after, .branch-chip.flash, .pill-flash, .new-pill, .detail-wrap, .set-row.flash, .pill-pop, .tooltip, .head-note, .tile-ghost { animation: none; }
   .drawer, .scrim, .help, .settings-page, .toast, .palette { transition: none; }
   .tile-body, .tile { transition: none; }
   .set-row.flash { background: rgba(122, 162, 255, 0.12); }
