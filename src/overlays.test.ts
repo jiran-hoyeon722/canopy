@@ -33,3 +33,10 @@ describe("overlay enter/exit motion", () => {
     expect(literal).toEqual([]);
   });
 });
+
+describe("board scrolling", () => {
+  // Without it Chromium layerizes every row against every scrolling tile body each frame, and scrolling the board drops frames.
+  it("keeps each tile's painting grouped with a view-transition-name", () => {
+    expect(rule(".tile")).toMatch(/view-transition-name: match-element;/);
+  });
+});

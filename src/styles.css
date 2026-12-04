@@ -229,7 +229,9 @@ button.seg:hover:not(:disabled):not(.on) { background: #1f232b; color: var(--tex
 
 .grid { display: grid; gap: 16px; align-items: start; grid-auto-flow: row dense; }
 .grid.packed { row-gap: 0; }
-.tile { transition: box-shadow var(--dur-fast) var(--ease-std), opacity var(--dur-med) var(--ease-std); background: var(--card); border: 1px solid var(--line-2); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; content-visibility: auto; contain-intrinsic-size: auto calc(360px * var(--fs)); }
+/* view-transition-name (no transition ever runs) keeps each tile's painting one group: without it Chromium layerizes
+   every row against every scrolling tile body each frame, and scrolling the board drops frames. */
+.tile { transition: box-shadow var(--dur-fast) var(--ease-std), opacity var(--dur-med) var(--ease-std); background: var(--card); border: 1px solid var(--line-2); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; content-visibility: auto; contain-intrinsic-size: auto calc(360px * var(--fs)); view-transition-name: match-element; }
 .tile[hidden] { display: none; }
 /* The rest of the board while one tile is maxed: out of view and out of flow, but still laid out at its own width so
    nothing inside re-measures; morphTo pins the ones that were on screen in place while they fade. */

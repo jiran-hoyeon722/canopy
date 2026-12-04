@@ -503,6 +503,11 @@ export default function App() {
     [searching, matches, visible.map((r) => r.path).join("\n")],
   );
   const matchedPaths = new Set(targets.map((t) => t.path));
+  // While searching, the filter chips count only the repos the search leaves on the board.
+  const hit = (path: string) => {
+    const m = matches.get(path)?.m;
+    return !!m && (m.shas.length > 0 || m.nameHit);
+  };
   const matchedRepos = matchedPaths.size;
   const commitHits = targets.filter((t) => t.sha).length;
   // While searching, tiles that don't match stay mounted but hidden, so clearing the query brings them back as they were.
@@ -517,15 +522,35 @@ export default function App() {
   const typedRef = useRef(query);
   typedRef.current = query;
   const pendingRepo = useRef<string | null>(null);
+  const flushBoardScroll = useRef(() => {});
   useEffect(() => {
     const main = mainRef.current;
     if (!main) return;
-    // Typing in the sticky search box can scroll the board (caret reveal against scroll-padding); that is not a place to return to.
-    const onScroll = () => {
+    // Read once a frame, after it has painted: reading scrollTop in the scroll event itself forced a style and layout
+    // pass every frame while rows were being built for tiles scrolling in.
+    let frame = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const record = () => {
+      frame = 0;
+      // Typing in the sticky search box can scroll the board (caret reveal against scroll-padding); that is not a place to return to.
       if (!searchingRef.current && !(typedRef.current && document.activeElement === searchRef.current)) boardScroll.current = main.scrollTop;
     };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(() => (timer = setTimeout(record, 0)));
+    };
+    // A search typed within a frame of scrolling takes the position the scroll left, before its results clamp it.
+    flushBoardScroll.current = () => {
+      if (!frame) return;
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      record();
+    };
     main.addEventListener("scroll", onScroll, { passive: true });
-    return () => main.removeEventListener("scroll", onScroll);
+    return () => {
+      main.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
   }, []);
   useLayoutEffect(() => {
     const main = mainRef.current;
@@ -557,8 +582,9 @@ export default function App() {
     for (const el of document.querySelectorAll<HTMLElement>(".grid > .tile")) {
       const path = el.dataset.path!;
       if (now.has(path) && (entering || !prev.paths.has(path))) {
-        // Up to the tile's own resting opacity (a seen tile rests dimmed), so the end doesn't snap.
-        el.animate?.([{ opacity: 0 }, { opacity: getComputedStyle(el).opacity }], { duration: 200, easing: "cubic-bezier(0.2, 0, 0, 1)" });
+        // The end is left implicit, so it lands on the tile's own resting opacity (a seen tile rests dimmed) without
+        // a getComputedStyle per tile forcing style in the middle of the commit.
+        el.animate?.([{ opacity: 0, offset: 0 }], { duration: 200, easing: "cubic-bezier(0.2, 0, 0, 1)" });
       }
     }
   }, [shownKey, searching, maxed]);
@@ -739,8 +765,7 @@ export default function App() {
     const hidden = !visible.some((r) => r.path === path);
     // A repo the search hides: clear the search first, and go there once the board is back.
     // One that matches but sits outside the filter only needs the filter widened, so the query stays.
-    const m = matches.get(path)?.m;
-    if (searching && !(m && (m.shas.length || m.nameHit))) {
+    if (searching && !hit(path)) {
       if (hidden || maxed) flushSync(() => (hidden ? pickFilter("all") : setMaxed(null)));
       pendingRepo.current = path;
       setQuery("");
@@ -1003,7 +1028,10 @@ export default function App() {
             <Icon name="search" size={16} className="search-icon" />
             <input
               id="q" ref={searchRef} type="search" placeholder="커밋·레포 검색  (author: since:7d @me)" data-tip={`${SEARCH_HELP} (/ 또는 ⌘F)`}
-              value={query} onChange={(e) => setQuery(e.target.value)}
+              value={query} onChange={(e) => {
+                if (!query) flushBoardScroll.current();
+                setQuery(e.target.value);
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
@@ -1024,7 +1052,7 @@ export default function App() {
             {chips.map(([id, label]) => (
               <button key={id} className={`chip${filter === id ? " on" : ""}`} aria-pressed={filter === id} data-tip={CHIP_TIPS[id]} onClick={() => pickFilter(id)}>
                 {label}
-                <span className="count">{board.repos.filter((r) => passes(r.path, id)).length}</span>
+                <span className="count">{board.repos.filter((r) => passes(r.path, id) && (!searching || hit(r.path))).length}</span>
               </button>
             ))}
           </div>
