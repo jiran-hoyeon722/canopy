@@ -7,7 +7,7 @@ import type { FileChange, RepoLog } from "../lib/git";
 import type { LogState } from "../hooks/useBoard";
 import { commit, repoLog } from "../lib/fixtures";
 import { GRID_GAP, packSpan, TILE_CHROME } from "../lib/layout";
-import { EASE_STD, FLIP_MS } from "../lib/flip";
+import { EASE_STD, FLIP_MS, SETTLE_MS } from "../lib/flip";
 import { formatCommitAgo } from "../lib/time";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -1446,10 +1446,10 @@ describe("RepoTile rows pushed down by a live update", () => {
 
   beforeEach(() => {
     animate = vi.fn(() => ({ playState: "running", cancel: vi.fn() }));
-    (HTMLElement.prototype as unknown as { animate: unknown }).animate = animate;
+    (Element.prototype as unknown as { animate: unknown }).animate = animate;
   });
   afterEach(() => {
-    delete (HTMLElement.prototype as unknown as { animate?: unknown }).animate;
+    delete (Element.prototype as unknown as { animate?: unknown }).animate;
   });
 
   it("slides the rows and their graph down as one layer from where they were", () => {
@@ -1483,6 +1483,50 @@ describe("RepoTile rows pushed down by a live update", () => {
     expect(animate).not.toHaveBeenCalled();
   });
 
+  it("holds a working-tree row on top in place while the commits under it slide", () => {
+    const { view, rerender } = setup(state({ ...base, uncommitted: 2 }));
+    rerender(state({ ...withNew, uncommitted: 2 }));
+    const targets = animate.mock.contexts as Element[];
+    expect(targets[0]).toBe(view.container.querySelector(".rows"));
+    expect(animate.mock.calls[0][0][0]).toEqual({ transform: "translateY(-26px)" });
+    const held = targets.slice(1);
+    // The row, its dot and the dashed connector down to the new commit.
+    expect(held.map((el) => el.tagName.toLowerCase()).sort()).toEqual(["circle", "div", "path"]);
+    expect(held.every((el) => el.hasAttribute("data-wt"))).toBe(true);
+    for (const [frames, opts] of animate.mock.calls.slice(1)) {
+      expect(frames).toEqual([{ transform: "translateY(26px)" }, { transform: "none" }]);
+      expect(opts).toEqual({ duration: FLIP_MS, easing: EASE_STD });
+    }
+  });
+
+  it("closes the slot of a working-tree row that went away, after leaving it open a moment", () => {
+    const { rerender } = setup(state({ ...base, uncommitted: 2 }));
+    rerender(state(base));
+    expect(animate).toHaveBeenCalledTimes(1);
+    expect(animate.mock.calls[0][0][0]).toEqual({ transform: "translateY(26px)" });
+    expect(animate.mock.calls[0][1]).toEqual({ duration: FLIP_MS, easing: EASE_STD, delay: SETTLE_MS, fill: "backwards" });
+  });
+
+  it("leaves the rows still when the commit that cleared the working tree lands in its slot", () => {
+    const { view, rerender } = setup(state({ ...base, uncommitted: 2 }));
+    // The status update comes first: the slot is still held open on screen when the log brings the commit.
+    rerender(state(base));
+    (view.container.querySelector(".rows") as HTMLElement).getBoundingClientRect = () => ({ top: 26 }) as DOMRect;
+    const first = animate.mock.results[0].value as { cancel: ReturnType<typeof vi.fn> };
+    rerender(state(withNew));
+    expect(first.cancel).toHaveBeenCalled();
+    expect(animate).toHaveBeenCalledTimes(1);
+  });
+
+  it("still slides a tile scrolled less than a row, which reads as the top", () => {
+    const { view, rerender } = setup();
+    const el = body(view.container);
+    el.scrollTop = 10;
+    rerender(state(withNew));
+    expect(el.scrollTop).toBe(10);
+    expect(animate).toHaveBeenCalledTimes(1);
+  });
+
   it("does not slide under reduced motion", () => {
     vi.useFakeTimers({ now: Date.now() + 120_000 });
     const original = window.matchMedia;
@@ -1495,6 +1539,16 @@ describe("RepoTile rows pushed down by a live update", () => {
     } finally {
       window.matchMedia = original;
     }
+  });
+
+  it("redraws a graph it kept from the last render once the selection changes, and its dots still pick", () => {
+    const { view, rerender } = setup();
+    rerender(state(withNew));
+    const dots = () => [...view.container.querySelectorAll(".graph .dot")];
+    fireEvent.click(dots()[2]);
+    expect(row("두 번째 커밋").className).toContain("on");
+    expect(dots()[2].getAttribute("r")).toBe("5");
+    expect(dots()[1].getAttribute("r")).toBe("4");
   });
 
   it("rebuilds only the rows whose content changed, not the ones pushed down", () => {

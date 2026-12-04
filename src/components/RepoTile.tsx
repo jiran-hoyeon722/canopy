@@ -20,7 +20,7 @@ import { highlightRanges } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
 import type { LogState } from "../hooks/useBoard";
 import { Icon } from "./Icon";
-import { EASE_STD, FLIP_MS } from "../lib/flip";
+import { EASE_STD, FLIP_MS, SETTLE_MS as FLIP_SETTLE_MS } from "../lib/flip";
 
 const BASE_ROW = ROW_PX;
 const DETAIL_H = 220;
@@ -148,8 +148,7 @@ function identityBadge({ kind, linkedTo }: RepoInfo): { label: string; tip: stri
 
 const selKey = (a: string, b: string | null, range?: boolean) => `${a}|${b ?? ""}${range ? "|range" : ""}`;
 
-// Memoized: a far tile shows it through every live update of its log.
-const Skeleton = memo(function Skeleton({ cols }: { cols: string }) {
+function Skeleton({ cols }: { cols: string }) {
   return (
     <div className="skeleton" aria-hidden="true">
       {Array.from({ length: VISIBLE_ROWS }, (_, i) => (
@@ -161,7 +160,7 @@ const Skeleton = memo(function Skeleton({ cols }: { cols: string }) {
       ))}
     </div>
   );
-});
+}
 
 const NO_TERMS: string[] = [];
 const NO_FLASH = new Set<string>();
@@ -228,6 +227,17 @@ const RowContent = memo(function RowContent({ c, isWt, showRemote, detached, fit
   return true;
 });
 
+// How far the first commit kept from the old list moved; the working-tree row on top is not a commit and does not
+// move when one lands under it, but its coming and going moves every commit.
+function slideDistance(prev: RowLayout, next: RowLayout): number {
+  for (let k = 0; k < prev.shas.length; k++) {
+    if (prev.shas[k] === WORKTREE) continue;
+    const j = next.shas.indexOf(prev.shas[k]);
+    if (j >= 0) return rowTop(next, j) - rowTop(prev, k);
+  }
+  return 0;
+}
+
 function Highlight({ text, terms }: { text: string; terms: string[] }) {
   const ranges = terms.length ? highlightRanges(text, terms) : [];
   if (!ranges.length) return <>{text}</>;
@@ -292,7 +302,8 @@ function RepoTileImpl({
   const menuRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
   const rowsRef = useRef<HTMLDivElement>(null);
-  const slideRef = useRef<Animation | null>(null);
+  const graphCache = useRef(new Map<number, { deps: unknown[]; svg: ReactNode }>());
+  const slideRef = useRef<Animation[]>([]);
   const visibleRef = useRef(true);
   const offscreenRef = useRef(false);
   const prevDataRef = useRef<RepoLog | undefined>(undefined);
@@ -458,20 +469,36 @@ function RepoTileImpl({
 
   // Rows pushed down by commits landing on top slide there from where they were, as one layer with their graph.
   // Capped to the overscan: rows further down are not built, and would show as a blank band while it plays.
-  const slideRows = (dy: number) => {
+  // A working-tree row that stays on top is held in place against the layer, its dot and connector with it.
+  // One that goes away leaves its slot open a moment first: a commit clears it and fills it again in two separate
+  // updates, and closing the slot in between would bounce every row up and back down.
+  const slideRows = (dy: number, holdWt: boolean, waitForFill: boolean) => {
     const rows = rowsRef.current;
     const body = bodyRef.current;
-    const run = slideRef.current;
-    slideRef.current = null;
+    const runs = slideRef.current;
+    slideRef.current = [];
     let from = 0;
-    if (rows && body && run && run.playState === "running") {
-      from = rows.getBoundingClientRect().top - body.getBoundingClientRect().top - body.clientTop - rows.offsetTop + body.scrollTop;
+    let held = 0;
+    if (rows && body && runs.some((a) => a.playState === "running")) {
+      const rowsTop = rows.getBoundingClientRect().top;
+      from = rowsTop - body.getBoundingClientRect().top - body.clientTop - rows.offsetTop + body.scrollTop;
+      const wt = rowRefs.current.get(WORKTREE);
+      if (wt) held = wt.getBoundingClientRect().top - rowsTop - wt.offsetTop;
     }
-    run?.cancel();
+    for (const a of runs) a.cancel();
     if (!rows || typeof rows.animate !== "function" || reducedMotion()) return;
     const start = Math.max(-OVERSCAN * ROW, Math.min(OVERSCAN * ROW, from - dy));
     if (Math.abs(start) < 1) return;
-    slideRef.current = rows.animate([{ transform: `translateY(${start}px)` }, { transform: "none" }], { duration: FLIP_MS, easing: EASE_STD });
+    const timing: KeyframeAnimationOptions = waitForFill && start > 0
+      ? { duration: FLIP_MS, easing: EASE_STD, delay: FLIP_SETTLE_MS, fill: "backwards" }
+      : { duration: FLIP_MS, easing: EASE_STD };
+    const slide = (el: Element, y: number) => slideRef.current.push(el.animate([{ transform: `translateY(${y}px)` }, { transform: "none" }], timing));
+    slide(rows, start);
+    if (!holdWt) return;
+    // Same timing, so layer + held cancel to wherever the row already was on screen, every frame.
+    const back = from + held - start;
+    if (Math.abs(back) < 1) return;
+    for (const el of rows.querySelectorAll("[data-wt]")) slide(el, back);
   };
 
   // Closing the detail ends the anchoring the slack was for; a pill for rows already on screen would only cover them.
@@ -506,13 +533,18 @@ function RepoTileImpl({
       return;
     }
 
+    // Less than a row down still reads as the top: the new row slides in there instead of hiding behind a pill.
     const atTop = body.scrollTop < ROW;
     const calm = atTop && !sel.a && !menu;
     if (!calm) {
       const want = (sel.a ? rowAnchoredScrollTop(prev, next, body.scrollTop, body.clientHeight, sel.a) : null) ?? anchoredScrollTop(prev, next, body.scrollTop);
       setSlack(anchorSlack(want, contentH(body), body.clientHeight, slackRef.current));
       body.scrollTop = want;
-    } else if (visibleRef.current) slideRows(anchoredScrollTop(prev, next, body.scrollTop) - body.scrollTop);
+    } else if (visibleRef.current) {
+      const wtWas = prev.shas[0] === WORKTREE;
+      const wtIs = next.shas[0] === WORKTREE;
+      slideRows(slideDistance(prev, next), wtWas && wtIs, wtWas && !wtIs);
+    }
     // Only rows that landed above the viewport get the "↑ 새 커밋" pill; the rest are on screen (or below) and just flash.
     const top = body.scrollTop;
     const above = (sha: string) => {
@@ -909,6 +941,9 @@ function RepoTileImpl({
     setMenu({ sha, x: e.clientX, y: e.clientY });
   };
 
+  const dotActions = useRef({ pick, openMenu });
+  dotActions.current = { pick, openMenu };
+
   const closeMenu = (refocus = true) => {
     const sha = menu?.sha;
     setMenu(null);
@@ -1095,6 +1130,7 @@ function RepoTileImpl({
     return (
       <div
         key={c.sha}
+        data-wt={isWt ? "" : undefined}
         ref={(el) => {
           if (el) rowRefs.current.set(c.sha, el);
           else rowRefs.current.delete(c.sha);
@@ -1144,37 +1180,35 @@ function RepoTileImpl({
     const ly = (row: number) => (row - s) * ROW + ROW / 2;
     const spans = built.flatMap(([a, b]): [number, number][] => (a > e || b < s ? [] : [[Math.max(a, s), Math.min(b, e)]]));
     const isBuilt = (row: number) => spans.some(([a, b]) => row >= a && row <= b);
-    const inSegment = graph.edges.flatMap((ed, k) => {
-      const inFromDetail = crosses(ed) && ed.toRow === s;
-      // Every edge joins row r to r + 1; draw the ones that touch a built row.
-      const skip = !inFromDetail && (ed.fromRow < s || ed.fromRow > e || !(isBuilt(ed.fromRow) || isBuilt(ed.toRow)));
-      return skip ? [] : [{ ed, k, inFromDetail }];
-    });
-    // Dashed edges stay apart: joined, their dash pattern would no longer restart at each row.
-    const runs = straightRuns(inSegment, (t) => t.ed, ({ ed, k, inFromDetail }) =>
-      inFromDetail || crosses(ed) || ed.dashed ? null : `${ed.color}|${ed.name ?? ""}|${hot?.has(k) ? 1 : 0}`);
-    const paths = runs.map(({ first: { ed, k, inFromDetail }, toRow }) => {
-      const x1 = lx(ed.fromLane);
-      const x2 = lx(ed.toLane);
-      let d: string;
-      if (inFromDetail) d = `M${x1} 0C${x1} ${ROW / 4} ${x2} ${ROW / 4} ${x2} ${ROW / 2}`;
-      else if (crosses(ed)) d = `M${x1} ${ly(ed.fromRow)}V${h}`;
-      else {
-        const y1 = ly(ed.fromRow);
-        const y2 = toRow <= e ? ly(toRow) : h;
-        const bend = Math.min(y2, y1 + ROW);
-        d = x1 === x2 ? `M${x1} ${y1}V${y2}` : `M${x1} ${y1}C${x1} ${(y1 + bend) / 2} ${x2} ${(y1 + bend) / 2} ${x2} ${bend}V${y2}`;
-      }
+    const buildGraph = () => {
+      const inSegment = graph.edges.flatMap((ed, k) => {
+        const inFromDetail = crosses(ed) && ed.toRow === s;
+        // Every edge joins row r to r + 1; draw the ones that touch a built row.
+        const skip = !inFromDetail && (ed.fromRow < s || ed.fromRow > e || !(isBuilt(ed.fromRow) || isBuilt(ed.toRow)));
+        return skip ? [] : [{ ed, k, inFromDetail }];
+      });
+      // Dashed edges stay apart: joined, their dash pattern would no longer restart at each row.
+      const runs = straightRuns(inSegment, (t) => t.ed, ({ ed, k, inFromDetail }) =>
+        inFromDetail || crosses(ed) || ed.dashed ? null : `${ed.color}|${ed.name ?? ""}|${hot?.has(k) ? 1 : 0}`);
+      const paths = runs.map(({ first: { ed, k, inFromDetail }, toRow }) => {
+        const x1 = lx(ed.fromLane);
+        const x2 = lx(ed.toLane);
+        let d: string;
+        if (inFromDetail) d = `M${x1} 0C${x1} ${ROW / 4} ${x2} ${ROW / 4} ${x2} ${ROW / 2}`;
+        else if (crosses(ed)) d = `M${x1} ${ly(ed.fromRow)}V${h}`;
+        else {
+          const y1 = ly(ed.fromRow);
+          const y2 = toRow <= e ? ly(toRow) : h;
+          const bend = Math.min(y2, y1 + ROW);
+          d = x1 === x2 ? `M${x1} ${y1}V${y2}` : `M${x1} ${y1}C${x1} ${(y1 + bend) / 2} ${x2} ${(y1 + bend) / 2} ${x2} ${bend}V${y2}`;
+        }
+        return (
+          <path key={k} data-wt={ed.fromRow === 0 && items[0]?.sha === WORKTREE ? "" : undefined} d={d} className={ed.name ? "lane-path" : undefined} style={{ stroke: ed.dashed ? VIRTUAL_COLOR : laneColor(ed.color) }} strokeWidth={hot?.has(k) ? 4 : 2} fill="none" strokeDasharray={ed.dashed ? "3 3" : undefined}>
+            {ed.name && <title>{ed.name}</title>}
+          </path>
+        );
+      });
       return (
-        <path key={k} d={d} className={ed.name ? "lane-path" : undefined} style={{ stroke: ed.dashed ? VIRTUAL_COLOR : laneColor(ed.color) }} strokeWidth={hot?.has(k) ? 4 : 2} fill="none" strokeDasharray={ed.dashed ? "3 3" : undefined}>
-          {ed.name && <title>{ed.name}</title>}
-        </path>
-      );
-    });
-    // Rows stay flat siblings across segments so opening a detail never remounts (and unfocuses) a row;
-    // each segment's graph hangs from a zero-height anchor placed before its first row.
-    return [
-      <div className="seg-anchor" key={`anchor-${s === 0 ? 0 : 1}`} aria-hidden="true">
         <svg className="graph" width={graphW} height={h}>
           {paths}
           {graph.rows.slice(s, e + 1).map((r, k) => {
@@ -1185,15 +1219,27 @@ function RepoTileImpl({
             const on = c.sha === sel.a || c.sha === sel.b;
             const col = isWt ? VIRTUAL_COLOR : laneColor(r.color);
             return (
-              <circle key={c.sha} className="dot" cx={lx(r.lane)} cy={ly(i)} r={on ? 5 : 4} opacity={isFaint(c.sha) ? 0.55 : undefined}
+              <circle key={c.sha} data-wt={isWt ? "" : undefined} className="dot" cx={lx(r.lane)} cy={ly(i)} r={on ? 5 : 4} opacity={isFaint(c.sha) ? 0.55 : undefined}
                 style={{ fill: isWt || r.isMerge ? "#171A20" : col, stroke: col }} strokeWidth={2}
                 strokeDasharray={isWt ? "2 2" : undefined}
-                onClick={pick(c.sha)} onContextMenu={openMenu(c.sha)}>
+                onClick={(ev) => dotActions.current.pick(c.sha)(ev)} onContextMenu={(ev) => dotActions.current.openMenu(c.sha)(ev)}>
                 {r.name && <title>{r.name}</title>}
               </circle>
             );
           })}
         </svg>
+      );
+    };
+    // A live update re-renders the tile a few times over (flashes, pills); the graph only changes with what it draws.
+    const deps = [graph, items, spans.flat().join(), detailIdx, hot, ROW, sel.a, sel.b, faint, range, search, graphW, e];
+    const cached = graphCache.current.get(s);
+    const svg = cached && cached.deps.every((d, k) => Object.is(d, deps[k])) ? cached.svg : buildGraph();
+    graphCache.current.set(s, { deps, svg });
+    // Rows stay flat siblings across segments so opening a detail never remounts (and unfocuses) a row;
+    // each segment's graph hangs from a zero-height anchor placed before its first row.
+    return [
+      <div className="seg-anchor" key={`anchor-${s === 0 ? 0 : 1}`} aria-hidden="true">
+        {svg}
       </div>,
       ...spans.flatMap(([a, b], k) => {
         const from = k ? spans[k - 1][1] + 1 : s;
@@ -1556,4 +1602,5 @@ function RepoTileImpl({
     </article>
   );
 }
+
 export const RepoTile = memo(RepoTileImpl);
