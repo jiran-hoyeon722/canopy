@@ -199,7 +199,17 @@ export function SettingsPage({ sections, onClose, closing = false, exitProps }: 
     : current ? [current] : [];
   const picked = Math.min(pick, results.length - 1);
 
-  useOverlayFocus(closing, pageRef, () => searchRef.current?.focus());
+  const reopened = useRef(false);
+  // Reopening mid-exit keeps this instance; start it over like a fresh open.
+  useOverlayFocus(closing, pageRef, () => {
+    if (reopened.current) {
+      setQuery("");
+      setPick(0);
+      setActive(sections[0]?.id ?? "");
+    }
+    reopened.current = true;
+    searchRef.current?.focus();
+  });
 
   // Captured so Esc and ⌘F are answered before the board's own shortcuts; a focused terminal keeps every key. Leaving, the board gets them.
   useEffect(() => {

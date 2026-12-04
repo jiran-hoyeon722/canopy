@@ -24,6 +24,10 @@ describe("overlay enter/exit motion", () => {
     for (const p of props) expect(["opacity", "transform", "pointer-events"]).toContain(p);
   });
 
+  it.each([".scrim", ".drawer", ".palette", ".help", ".toast", ".settings-page"])("%s has a keyframe enter where @starting-style is unsupported", (sel) => {
+    expect(css).toMatch(new RegExp(`\\.no-starting-style \\${sel} \\{ animation: ov-[a-z]+ var\\(--dur-[a-z]+\\) var\\(--ease-out\\); \\}`));
+  });
+
   it("uses motion tokens rather than literal millisecond durations", () => {
     const literal = css.replace(/^\s*--dur-[a-z]+: \d+ms;$/gm, "").match(/\d+ms\b/g) ?? [];
     expect(literal).toEqual([]);

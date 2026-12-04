@@ -189,6 +189,17 @@ describe("SettingsPage", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
+  it("reopened mid-exit, starts over on the first category with an empty search", () => {
+    const { rerender } = render(<SettingsPage sections={sections()} onClose={vi.fn()} />);
+    fireEvent.click(within(nav()).getByRole("button", { name: "그래프" }));
+    fireEvent.change(search(), { target: { value: "remote" } });
+    rerender(<SettingsPage sections={sections()} onClose={vi.fn()} closing />);
+    rerender(<SettingsPage sections={sections()} onClose={vi.fn()} />);
+    expect(search().value).toBe("");
+    expect(document.activeElement).toBe(search());
+    expect(screen.getByRole("heading", { level: 2, name: "일반" })).toBeTruthy();
+  });
+
   it("gives focus back to what had it before opening", () => {
     const opener = document.createElement("button");
     document.body.appendChild(opener);

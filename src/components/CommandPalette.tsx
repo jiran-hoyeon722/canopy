@@ -19,7 +19,10 @@ export function CommandPalette({ commands, onClose, closing = false, exitProps }
   const reopened = useRef(false);
   // The opener gets focus back from the board (closePalette); reopening mid-exit starts over empty.
   useOverlayFocus(closing, rootRef, () => {
-    if (reopened.current) setQuery("");
+    if (reopened.current) {
+      setQuery("");
+      setActive(0);
+    }
     reopened.current = true;
     inputRef.current?.focus();
   }, false);

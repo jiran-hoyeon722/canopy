@@ -67,4 +67,21 @@ describe("CommandPalette", () => {
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "zzzz" } });
     expect(screen.getByText("일치하는 명령이 없습니다.")).toBeTruthy();
   });
+
+  it("reopened mid-exit, starts over with an empty query and the first command highlighted", () => {
+    const { commands } = make();
+    const reopen = () => {
+      rerender(<CommandPalette commands={commands} onClose={vi.fn()} closing />);
+      rerender(<CommandPalette commands={commands} onClose={vi.fn()} />);
+    };
+    const { rerender } = render(<CommandPalette commands={commands} onClose={vi.fn()} />);
+    const input = screen.getByRole("combobox") as HTMLInputElement;
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    reopen();
+    expect(screen.getByRole("option", { name: /동기화/ }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.change(input, { target: { value: "web" } });
+    reopen();
+    expect(input.value).toBe("");
+    expect(document.activeElement).toBe(input);
+  });
 });

@@ -481,6 +481,22 @@ body.term-resizing, body.term-resizing * { cursor: ns-resize !important; user-se
 .term-preedit { position: absolute; z-index: 10; pointer-events: none; white-space: pre; text-decoration: underline; text-underline-offset: 2px; }
 .term-preedit[hidden] { display: none; }
 
+/* Fallback enters where @starting-style is ignored (main.tsx sets .no-starting-style); exits and mid-exit reopen still use the transitions. */
+@media (prefers-reduced-motion: no-preference) {
+  .no-starting-style .scrim { animation: ov-fade var(--dur-slow) var(--ease-out); }
+  .no-starting-style .drawer { animation: ov-drawer var(--dur-slow) var(--ease-out); }
+  .no-starting-style .settings-page { animation: ov-page var(--dur-slow) var(--ease-out); }
+  .no-starting-style .palette { animation: ov-palette var(--dur-fast) var(--ease-out); }
+  .no-starting-style .help { animation: ov-help var(--dur-fast) var(--ease-out); }
+  .no-starting-style .toast { animation: ov-toast var(--dur-fast) var(--ease-out); }
+}
+@keyframes ov-fade { from { opacity: 0; } }
+@keyframes ov-drawer { from { transform: translateX(100%); } }
+@keyframes ov-page { from { opacity: 0; transform: translateY(4px); } }
+@keyframes ov-palette { from { opacity: 0; transform: translate(-50%, -6px); } }
+@keyframes ov-help { from { opacity: 0; transform: translate(-50%, calc(-50% + 8px)); } }
+@keyframes ov-toast { from { opacity: 0; transform: translate(-50%, 8px); } }
+
 /* Last so it wins over the animated rules above. */
 @media (prefers-reduced-motion: reduce) {
   .spin, .pulse, .sk-bar, .branch-chip.flash, .pill-flash, .new-pill, .detail-wrap, .set-row.flash, .pill-pop, .tooltip, .head-note, .tile-ghost { animation: none; }
