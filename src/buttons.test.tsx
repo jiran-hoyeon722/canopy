@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 // Every button a first-time user can reach must say what it does: an accessible name, plus a tooltip (data-tip)
 // unless the button already shows a text label.
+// @ts-expect-error type error without @types/node package
+import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
@@ -126,5 +128,38 @@ describe("buttons", () => {
     for (const name of ["git fetch", "별칭·이모지 편집", "새로고침", "이 경로만 보기: src/app.ts", "줄바꿈", "전체 화면", "글자 크게", "화면 확대", "GitHub에서 보기", "보드로 돌아가기", "검색어 지우기", "명령 팔레트 (⌘K)", "커밋 해시 복사"]) {
       expect(seen, name).toContain(name);
     }
+  });
+});
+
+describe("button and chip feedback", () => {
+  const css: string = readFileSync("src/styles.css", "utf8");
+  const base = (sel: string) => css.match(new RegExp(`^${sel.replace(/[.>]/g, (c) => `\\${c}`)} \\{([^}]*)\\}`, "m"))?.[1] ?? "";
+  const pressed = css.match(/^:is\(([^)]*)\):active:not\(:disabled\), \.chip-jump:active > \.branch-chip:not\(\.chip-out\) \{ scale: 0\.97; transition-duration: 0s; \}$/m);
+
+  it.each([".icon-btn", ".chip", ".btn", ".seg", ".set-nav-item", ".chip-jump > .branch-chip", ".commit-row", ".palette-item"])(
+    "%s eases colour in --dur-instant and never transitions all or a layout property",
+    (sel) => {
+      const transition = base(sel).match(/transition: ([^;]*);/)?.[1] ?? "";
+      expect(transition).toContain("background-color var(--dur-instant) var(--ease-std)");
+      for (const part of transition.split(/,\s*/)) {
+        expect(["transform", "scale", "opacity", "background-color", "color", "border-color"]).toContain(part.split(" ")[0]);
+      }
+    },
+  );
+
+  it("snaps controls down with scale on :active (rows only change colour), skipping disabled ones", () => {
+    expect(pressed?.[1].split(/,\s*/)).toEqual([".icon-btn", ".chip", ".btn", ".seg", ".set-nav-item"]);
+    expect(css).toMatch(/^\.commit-row:active \{ background: [^;]+; transition-duration: 0s; \}$/m);
+    expect(css).toMatch(/^\.palette-item:active \{ background: [^;]+; transition-duration: 0s; \}$/m);
+    expect(css).not.toMatch(/\.(commit-row|palette-item):active[^{]*\{[^}]*(scale|transform)/);
+  });
+
+  it("drops the press scale under reduced motion", () => {
+    const reduced = [...css.matchAll(/@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/g)].map((m) => m[1]).join("\n");
+    expect(reduced).toMatch(/:is\(\.icon-btn, \.chip, \.btn, \.seg, \.set-nav-item\):active:not\(:disabled\), \.chip-jump:active > \.branch-chip:not\(\.chip-out\) \{ scale: none; \}/);
+  });
+
+  it("fades the tooltip out on opacity with --dur-instant and --ease-in", () => {
+    expect(base(".tooltip.leaving")).toBe(" opacity: 0; transition: opacity var(--dur-instant) var(--ease-in); ");
   });
 });

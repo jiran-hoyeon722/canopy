@@ -4,6 +4,8 @@ export const EASE_STD = "cubic-bezier(0.2, 0, 0, 1)";
 export const EASE_OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
 // --ease-in and --dur-fast in styles.css, for tiles fading out or back in around a layout change.
 export const EASE_IN = "cubic-bezier(0.3, 0, 0.8, 0.15)";
+// --dur-instant: hover/press feedback and the tooltip fading out.
+export const INSTANT_MS = 100;
 export const FAST_MS = 150;
 export const FLIP_MS = 220;
 export const SETTLE_MS = 200;
