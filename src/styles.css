@@ -435,7 +435,8 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 .palette-item .kbd { margin-left: auto; }
 .palette-empty { padding: 16px; font-size: calc(13px * var(--fs)); color: var(--dim); }
 
-/* Not inherited, so a height change restyles only the elements that pull it in with `inherit`, not every tile on the board. */
+/* Not inherited, so a height change restyles only the elements that pull it in with `inherit`, not every tile on the board.
+   A new consumer of var(--term-h) must declare `--term-h: inherit` on itself and on every ancestor up to .app, or it reads 0px. */
 @property --term-h { syntax: "<length>"; inherits: false; initial-value: 0px; }
 .app.term-open .main { --term-h: inherit; margin-bottom: var(--term-h); }
 .term-panel { position: fixed; z-index: 15; left: 220px; right: 0; bottom: 0; display: flex; flex-direction: column; background: var(--bg); border-top: 1px solid var(--line-3); box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.35); }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type MutableRefObject, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, type RefObject, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -23,7 +23,7 @@ interface ViewProps {
   tab: TermTab;
   visible: boolean;
   onDismiss: (key: number) => void;
-  dragging: MutableRefObject<boolean>;
+  dragging: RefObject<boolean>;
   fits: Map<number, () => void>;
 }
 
@@ -220,10 +220,14 @@ export function TerminalPanel({ state, height, onHeight, onSelect, onClose, onNe
   const dragging = useRef(false);
   const fits = useRef(new Map<number, () => void>()).current;
 
+  const endDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => endDrag.current?.(), []);
+
   // The drag writes the height straight to the DOM each frame; React state and storage change once, on release.
   const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
+    endDrag.current?.();
     const handle = e.currentTarget;
     const panel = handle.parentElement!;
     const app = handle.closest<HTMLElement>(".app");
@@ -231,6 +235,7 @@ export function TerminalPanel({ state, height, onHeight, onSelect, onClose, onNe
     const startY = e.clientY;
     const startH = height;
     let h = startH;
+    let moved = false;
     let frame = 0;
     const paint = () => {
       frame = 0;
@@ -240,24 +245,33 @@ export function TerminalPanel({ state, height, onHeight, onSelect, onClose, onNe
     };
     const move = (ev: PointerEvent) => {
       h = clampHeight(startH + startY - ev.clientY, window.innerHeight);
+      if (h !== startH) moved = true;
       if (!frame) frame = requestAnimationFrame(paint);
     };
-    const up = () => {
+    const stop = () => {
+      endDrag.current = null;
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", up);
       handle.removeEventListener("pointercancel", up);
+      handle.removeEventListener("lostpointercapture", up);
       document.body.classList.remove("term-resizing");
       dragging.current = false;
       cancelAnimationFrame(frame);
-      paint();
-      if (active !== null) fits.get(active)?.();
-      if (h !== startH) onHeight(h);
     };
+    // Also ends on lostpointercapture: hiding the panel mid-drag sends pointerup elsewhere.
+    function up() {
+      stop();
+      paint();
+      if (moved && active !== null) fits.get(active)?.();
+      if (h !== startH) onHeight(h);
+    }
+    endDrag.current = stop;
     dragging.current = true;
     document.body.classList.add("term-resizing");
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up);
     handle.addEventListener("pointercancel", up);
+    handle.addEventListener("lostpointercapture", up);
   };
 
   const resizeKey = (e: ReactKeyboardEvent) => {

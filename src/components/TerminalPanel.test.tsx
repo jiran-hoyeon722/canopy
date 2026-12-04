@@ -268,4 +268,72 @@ describe("TerminalPanel", () => {
     fireEvent.pointerMove(handle, { clientY: 300, pointerId: 1 });
     expect(onHeight).toHaveBeenCalledTimes(1);
   });
+  it("losing pointer capture ends the drag, and a stale drag never outlives the panel", async () => {
+    Object.defineProperty(window, "innerHeight", { value: 900, configurable: true });
+    const onHeight = vi.fn();
+    const view = render(<Harness initial={addTab(EMPTY_TERMS, "/w/web", "web")} onHeight={onHeight} />);
+    await act(async () => {});
+    const handle = screen.getByRole("separator");
+    fireEvent.pointerDown(handle, { button: 0, clientY: 600, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 560, pointerId: 1 });
+    fireEvent(handle, new Event("lostpointercapture"));
+    expect(onHeight.mock.calls).toEqual([[320]]);
+    expect(document.body.classList.contains("term-resizing")).toBe(false);
+    fireEvent.pointerUp(handle, { pointerId: 1 });
+    expect(onHeight).toHaveBeenCalledTimes(1);
+
+    fireEvent.pointerDown(handle, { button: 0, clientY: 600, pointerId: 2 });
+    expect(document.body.classList.contains("term-resizing")).toBe(true);
+    view.unmount();
+    expect(document.body.classList.contains("term-resizing")).toBe(false);
+    expect(onHeight).toHaveBeenCalledTimes(1);
+  });
+
+  it("while dragging the shell refits at most every 100ms; afterwards resizes are debounced again", async () => {
+    const observers: (() => void)[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(cb: () => void) { observers.push(cb); }
+      observe() {}
+      disconnect() {}
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const size = (v: number) => ({ get: () => v, configurable: true });
+    Object.defineProperties(HTMLElement.prototype, { offsetWidth: size(800), offsetHeight: size(300) });
+    try {
+      render(<Harness initial={addTab(EMPTY_TERMS, "/w/web", "web")} />);
+      await act(async () => {});
+      const resized = () => act(() => observers.forEach((cb) => cb()));
+      const handle = screen.getByRole("separator");
+      vi.advanceTimersByTime(200);
+      ipc.fit.mockClear();
+
+      fireEvent.pointerDown(handle, { button: 0, clientY: 600, pointerId: 1 });
+      resized();
+      vi.advanceTimersByTime(0);
+      expect(ipc.fit).toHaveBeenCalledTimes(1);
+      for (let t = 0; t < 4; t++) {
+        vi.advanceTimersByTime(20);
+        resized();
+      }
+      expect(ipc.fit).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(20);
+      expect(ipc.fit).toHaveBeenCalledTimes(2);
+
+      fireEvent.pointerMove(handle, { clientY: 560, pointerId: 1 });
+      fireEvent.pointerUp(handle, { pointerId: 1 });
+      expect(ipc.fit).toHaveBeenCalledTimes(3);
+      resized();
+      vi.advanceTimersByTime(59);
+      resized();
+      vi.advanceTimersByTime(59);
+      expect(ipc.fit).toHaveBeenCalledTimes(3);
+      vi.advanceTimersByTime(1);
+      expect(ipc.fit).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      delete (HTMLElement.prototype as { offsetWidth?: number }).offsetWidth;
+      delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
+    }
+  });
 });
