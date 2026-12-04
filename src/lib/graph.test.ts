@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ancestorEdges, faintRows, findTrunk, hashColor, LANE_COLORS, layoutGraph, layoutRepo, nameCommits, reachable, straightRuns } from "./graph";
+import { ancestorEdges, faintRows, findTrunk, LANE_COLORS, layoutGraph, layoutRepo, nameCommits, reachable, straightRuns } from "./graph";
 
 const c = (sha: string, ...parents: string[]) => ({ sha, parents });
 
@@ -14,21 +14,41 @@ describe("layoutGraph", () => {
     ]);
   });
 
-  it("opens a second lane for a merged branch and closes it at the fork point", () => {
+  it("opens a second lane for a merged branch and bends it back in just above the fork point", () => {
     // m merges f into b; f and b both come from a
     const g = layoutGraph([c("m", "b", "f"), c("f", "a"), c("b", "a"), c("a")]);
     expect(g.rows.map((r) => r.lane)).toEqual([0, 1, 0, 0]);
+    expect(g.rows.map((r) => r.color)).toEqual([0, 1, 0, 0]);
     expect(g.rows[0].isMerge).toBe(true);
     expect(g.laneCount).toBe(2);
+    const toF = g.edges.find((e) => e.fromRow === 0 && e.target === "f")!;
+    expect(toF).toMatchObject({ fromLane: 0, toLane: 1, color: 1 });
     const intoA = g.edges.filter((e) => e.toRow === 3);
     expect(intoA.every((e) => e.toLane === 0)).toBe(true);
-    expect(intoA.map((e) => e.fromLane).sort()).toEqual([0, 1]);
+    expect(intoA.find((e) => e.fromLane === 1)).toMatchObject({ fromRow: 2, color: 1 });
   });
 
-  it("gives an unrelated branch tip its own lane", () => {
+  it("gives an unrelated branch tip its own lane and the next color", () => {
     const g = layoutGraph([c("x", "a"), c("y", "a"), c("a")]);
     expect(g.rows.map((r) => r.lane)).toEqual([0, 1, 0]);
-    expect(g.rows[0].color).not.toBe(g.rows[1].color);
+    expect(g.rows[1].color).toBe(1);
+    const yIntoA = g.edges.find((e) => e.fromRow === 1 && e.target === "a" && e.parent)!;
+    expect(yIntoA).toMatchObject({ fromLane: 1, toLane: 0 });
+  });
+
+  it("never merges a first parent early into a lane already waiting for it", () => {
+    const g = layoutGraph([c("f", "d"), c("m", "d", "x"), c("x", "d"), c("d")]);
+    expect(g.rows.map((r) => r.lane)).toEqual([0, 1, 2, 0]);
+    const bends = g.edges.filter((e) => e.fromRow === 1 && e.fromLane !== e.toLane);
+    expect(bends).toEqual([expect.objectContaining({ fromLane: 1, toLane: 2, target: "x" })]);
+    expect(g.edges.find((e) => e.fromRow === 1 && e.target === "d" && e.parent)).toMatchObject({ fromLane: 1, toLane: 1 });
+    const intoD = g.edges.filter((e) => e.fromRow === 2 && e.fromLane !== e.toLane);
+    expect(intoD.map((e) => [e.fromLane, e.toLane]).sort()).toEqual([[1, 0], [2, 0]]);
+  });
+
+  it("keeps every lane that passes a row where it is", () => {
+    const g = layoutGraph([c("f", "d"), c("m", "d", "x"), c("x", "d"), c("d")]);
+    expect(g.edges.filter((e) => !e.parent && e.toRow !== 3).every((e) => e.fromLane === e.toLane)).toBe(true);
   });
 
   it("leaves edges that point past the loaded window", () => {
@@ -38,24 +58,31 @@ describe("layoutGraph", () => {
 });
 
 describe("layoutGraph edge styling", () => {
-  it("keeps a moved line's original color when its freed lane is reused in the same row", () => {
-    const g = layoutGraph([c("yc", "y"), c("k", "B"), c("w", "p"), c("y", "p", "q"), c("q", "r"), c("p", "r"), c("B", "r"), c("r")]);
-    const moved = g.edges.find((e) => e.fromRow === 3 && e.fromLane === 2 && e.toLane === 0)!;
-    const wLine = g.edges.find((e) => e.fromRow === 2 && e.toLane === 2)!;
-    expect(moved.color).toBe(wLine.color);
+  it("colors a merge curve by its new lane and a joining curve by the branch that ends", () => {
+    const g = layoutGraph([c("m", "b", "f"), c("f", "a"), c("b", "a"), c("a")]);
+    expect(g.edges.find((e) => e.fromRow === 0 && e.parent && e.target === "b")!.color).toBe(0);
+    expect(g.edges.find((e) => e.fromRow === 2 && e.fromLane === 1)!.color).toBe(1);
   });
 
-  it("dashes the whole line from a virtual row down to its parent", () => {
-    const g = layoutGraph([{ sha: "WT", parents: ["h"], virtual: true }, c("x", "h"), c("h")]);
-    expect(g.edges.filter((e) => e.dashed).map((e) => [e.fromRow, e.toRow])).toEqual([[0, 1], [1, 2]]);
-    expect(g.edges.find((e) => e.fromRow === 1 && e.fromLane === 1)?.dashed).toBe(false);
+  it("draws the uncommitted row on lane 0 and its line grey down to HEAD", () => {
+    const g = layoutGraph([{ sha: "WT", parents: ["h"], virtual: true }, c("x", "a"), c("h", "a"), c("a")]);
+    expect(g.rows.map((r) => [r.lane, r.color])).toEqual([[0, 0], [1, 1], [0, 0], [0, 0]]);
+    expect(g.edges.filter((e) => e.virtual).map((e) => [e.fromRow, e.toRow, e.fromLane])).toEqual([[0, 1, 0], [1, 2, 0]]);
+    expect(g.edges.filter((e) => e.fromRow >= 2).every((e) => !e.virtual)).toBe(true);
+    expect(g.edges.find((e) => e.fromRow === 1 && e.fromLane === 1)?.virtual).toBe(false);
   });
 });
 
 const ref = (name: string, kind: "local" | "remote" | "tag" = "local", isHead = false) => ({ name, kind, isHead });
 
-describe("lane pinning", () => {
-  it("keeps main's first-parent chain on lane 0 even when a feature branch is newer", () => {
+describe("trunk", () => {
+  it("uses origin/main when there is no local main, and the HEAD branch when there is neither", () => {
+    expect(findTrunk([{ ...c("a"), refs: [ref("origin/main", "remote")] }])).toEqual({ name: "origin/main", tip: "a" });
+    expect(findTrunk([{ ...c("b", "a"), refs: [ref("dev", "local", true)] }, c("a")])).toEqual({ name: "dev", tip: "b" });
+    expect(findTrunk([c("a")])).toBeNull();
+  });
+
+  it("lays a newer feature branch out on lane 0 like Git Graph, main after it", () => {
     const items = [
       { ...c("f2", "f1"), refs: [ref("feat", "local", true)] },
       c("f1", "m1"),
@@ -63,53 +90,40 @@ describe("lane pinning", () => {
       c("m1"),
     ];
     const g = layoutRepo(items);
-    expect(g.rows.map((r) => r.lane)).toEqual([1, 1, 0, 0]);
-    expect(g.edges.filter((e) => e.toRow === 3).every((e) => e.toLane === 0)).toBe(true);
+    expect(g.rows.map((r) => r.lane)).toEqual([0, 0, 1, 0]);
   });
 
-  it("pulls a trunk commit awaited on another lane back to lane 0", () => {
-    // f merges main's m1 in as its first parent before main's own tip appears
-    const items = [c("f", "m1"), { ...c("m2", "m1"), refs: [ref("main")] }, c("m1")];
-    const g = layoutRepo(items);
-    expect(g.rows.map((r) => r.lane)).toEqual([1, 0, 0]);
-    const intoM1 = g.edges.filter((e) => e.toRow === 2);
-    expect(intoM1.map((e) => e.toLane)).toEqual([0, 0]);
-  });
-
-  it("uses origin/main when there is no local main, and the HEAD branch when there is neither", () => {
-    expect(findTrunk([{ ...c("a"), refs: [ref("origin/main", "remote")] }])).toEqual({ name: "origin/main", tip: "a" });
-    expect(findTrunk([{ ...c("b", "a"), refs: [ref("dev", "local", true)] }, c("a")])).toEqual({ name: "dev", tip: "b" });
-    expect(findTrunk([c("a")])).toBeNull();
-  });
-
-  it("puts the uncommitted-changes row on lane 0 when HEAD is the trunk", () => {
+  it("puts the uncommitted-changes row on lane 0 with HEAD's color", () => {
     const g = layoutRepo([{ sha: "WT", parents: ["b"], virtual: true }, { ...c("b", "a"), refs: [ref("main", "local", true)] }, c("a")]);
     expect(g.rows.map((r) => r.lane)).toEqual([0, 0, 0]);
+    expect(g.colors.get("main")).toBe(0);
   });
 });
 
 describe("lane colors", () => {
-  it("colors a lane by its branch name, so the color survives new commits", () => {
-    const before = layoutRepo([{ ...c("b", "a"), refs: [ref("feat")] }, { ...c("x", "a"), refs: [ref("main")] }, c("a")]);
-    const after = layoutRepo([{ ...c("n", "x"), refs: [ref("main")] }, { ...c("b", "a"), refs: [ref("feat")] }, c("x", "a"), c("a")]);
-    const featBefore = before.rows[0].color;
-    const featAfter = after.rows[1].color;
-    expect(featAfter).toBe(featBefore);
-    expect(after.rows[0].color).toBe(before.rows[1].color);
-    expect(after.rows[1].name).toBe("feat");
+  it("hands out colors in the order lines open, wrapping after twelve", () => {
+    const tips = Array.from({ length: 14 }, (_, i) => c(`t${i}`, "a"));
+    const g = layoutGraph([...tips, c("a")]);
+    expect(g.rows.slice(0, 14).map((r) => r.color)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1]);
   });
 
-  it("keeps an existing branch's color when a new branch with a clashing hash appears", () => {
-    const feat = hashColor("feat");
-    const rival = Array.from({ length: 500 }, (_, i) => `b${i}`).find((n) => hashColor(n) === feat)!;
+  it("keeps a line's color down its first parents, even where the branch name changes", () => {
+    const names = new Map([["m", "feat"], ["d1", "develop"], ["d0", "develop"]]);
+    const g = layoutGraph([c("m", "d1", "o"), c("o", "d0"), c("d1", "d0"), c("d0")], { names });
+    expect(g.rows[2].color).toBe(g.rows[0].color);
+    expect(g.edges.find((e) => e.fromRow === 0 && e.target === "d1")!.name).toBe("develop");
+  });
+
+  it("keeps colors across a refresh and steps a new branch around them", () => {
     const before = layoutRepo([{ ...c("b", "a"), refs: [ref("feat")] }, { ...c("x", "a"), refs: [ref("main")] }, c("a")]);
-    const items = [{ ...c("n", "a"), refs: [ref(rival)] }, { ...c("b", "a"), refs: [ref("feat")] }, { ...c("x", "a"), refs: [ref("main")] }, c("a")];
-    const featOf = (g: ReturnType<typeof layoutRepo>) => g.rows[1].color;
-    expect(featOf(layoutRepo(items))).not.toBe(before.rows[0].color);
-    const after = layoutRepo(items, before.colors);
-    expect(featOf(after)).toBe(before.rows[0].color);
-    expect(after.rows[2].color).toBe(before.rows[1].color);
-    expect(after.rows[0].color).not.toBe(featOf(after));
+    expect(Object.fromEntries(before.colors)).toEqual({ feat: 0, main: 1 });
+    const after = layoutRepo(
+      [{ ...c("n", "a"), refs: [ref("newbie")] }, { ...c("b", "a"), refs: [ref("feat")] }, { ...c("x", "a"), refs: [ref("main")] }, c("a")],
+      before.colors,
+    );
+    expect(after.rows[1].color).toBe(before.colors.get("feat"));
+    expect(after.rows[2].color).toBe(before.colors.get("main"));
+    expect([after.rows[1].color, after.rows[2].color]).not.toContain(after.rows[0].color);
   });
 
   it("names commits along each branch's first-parent chain, trunk first", () => {
@@ -122,14 +136,9 @@ describe("lane colors", () => {
     expect(new Set(g.rows.slice(0, 3).map((r) => r.color)).size).toBe(3);
   });
 
-  it("reads at 4.5:1 or better on the tile background", () => {
-    const lum = (hex: string) => {
-      const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    };
-    const bg = lum("#171A20");
-    for (const col of LANE_COLORS) expect((lum(col) + 0.05) / (bg + 0.05)).toBeGreaterThanOrEqual(4.5);
+  it("uses Git Graph's twelve documented colors", () => {
     expect(LANE_COLORS).toHaveLength(12);
+    expect(LANE_COLORS.slice(0, 4)).toEqual(["#0085D9", "#D9008F", "#00D90A", "#D98500"]);
   });
 });
 
@@ -196,7 +205,7 @@ describe("ancestry", () => {
 
 describe("straightRuns", () => {
   const edge = (fromRow: number, fromLane: number, toLane = fromLane, color = 0) =>
-    ({ fromRow, fromLane, toRow: fromRow + 1, toLane, color, dashed: false, target: "x", parent: false });
+    ({ fromRow, fromLane, toRow: fromRow + 1, toLane, color, virtual: false, target: "x", parent: false });
 
   it("joins a lane passing many rows into one run and keeps curves apart", () => {
     const edges = [edge(0, 0), edge(0, 1), edge(1, 0), edge(1, 1, 0), edge(2, 0), edge(3, 0)];

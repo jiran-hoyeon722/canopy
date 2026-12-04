@@ -27,8 +27,6 @@ import { EASE_STD, FLIP_MS, SETTLE_MS as FLIP_SETTLE_MS } from "../lib/flip";
 const BASE_ROW = ROW_PX;
 const DETAIL_H = 220;
 const VISIBLE_ROWS = 12;
-const LANE_W = 14;
-const PAD = 12;
 const MENU_W = 220;
 const ROW_FLASH_MS = 3_000;
 const REF_FLASH_MS = 3_000;
@@ -639,7 +637,12 @@ function RepoTileImpl({
     const toolsW = [...tools.children].reduce((w, c) => w + (c as HTMLElement).offsetWidth, 0);
     setHeadWrap(headWraps(line.clientWidth, toolsW, fitInput.current.fontScale, gripRef.current));
   }, []);
-  const graphW = PAD * 2 + (graph.laneCount - 1) * LANE_W + 4;
+  // Graph geometry scales with the row, in Git Graph's proportions (lane 16, line 2, dot radius 4 at a 24px row).
+  // Whole-pixel lane spacing keeps the 2px verticals sharp.
+  const laneW = Math.round((ROW * 2) / 3);
+  const strokeW = Math.max(2, Math.round(ROW / 12));
+  const dotR = Math.round(ROW / 3) / 2;
+  const graphW = laneW * (graph.laneCount + 1);
   useLayoutEffect(() => {
     fitInput.current = { graphW, fontScale };
     measureCols();
@@ -1032,7 +1035,8 @@ function RepoTileImpl({
   }, []);
   const hideMore = useCallback((sha: string) => setMorePop((m) => (m?.sha === sha ? null : m)), []);
 
-  const lx = (lane: number) => PAD + lane * LANE_W;
+  // An odd stroke width sits on a half pixel so its edges stay on whole pixels.
+  const lx = (lane: number) => laneW * (lane + 1) + (strokeW % 2) / 2;
   const fit = fitCols;
   const stacked = !fit.date && !fit.author;
   // The text columns grow with 글자 크기 so their text keeps fitting; the graph column keeps its lane geometry.
@@ -1209,46 +1213,100 @@ function RepoTileImpl({
         const skip = !inFromDetail && (ed.fromRow < s || ed.fromRow > e || !(isBuilt(ed.fromRow) || isBuilt(ed.toRow)));
         return skip ? [] : [{ ed, k, inFromDetail }];
       });
-      // Dashed edges stay apart: joined, their dash pattern would no longer restart at each row.
+      // Grey (uncommitted) lines join only one another.
       const runs = straightRuns(inSegment, (t) => t.ed, ({ ed, k, inFromDetail }) =>
-        inFromDetail || crosses(ed) || ed.dashed ? null : `${ed.color}|${ed.name ?? ""}|${hot?.has(k) ? 1 : 0}`);
-      const paths = runs.map(({ first: { ed, k, inFromDetail }, toRow }) => {
+        inFromDetail || crosses(ed) ? null : `${ed.virtual ? "v" : ed.color}|${ed.name ?? ""}|${hot?.has(k) ? 1 : 0}`);
+      const straight: ReactNode[] = [];
+      const curved: ReactNode[] = [];
+      type Pt = [number, number];
+      const mix = (a: Pt, b: Pt, t: number): Pt => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      // De Casteljau: the part of a cubic between t0 and t1.
+      const subCurve = (p: Pt[], t0: number, t1: number): Pt[] => {
+        const split = (q: Pt[], t: number) => {
+          const [a, b, c] = [mix(q[0], q[1], t), mix(q[1], q[2], t), mix(q[2], q[3], t)];
+          const [ab, bc] = [mix(a, b, t), mix(b, c, t)];
+          const m = mix(ab, bc, t);
+          return { left: [q[0], a, ab, m], right: [m, bc, c, q[3]] };
+        };
+        return split(split(p, t0).right, (t1 - t0) / (1 - t0)).left;
+      };
+      for (const { first: { ed, k, inFromDetail }, toRow } of runs) {
         const x1 = lx(ed.fromLane);
         const x2 = lx(ed.toLane);
         let d: string;
-        if (inFromDetail) d = `M${x1} 0C${x1} ${ROW / 4} ${x2} ${ROW / 4} ${x2} ${ROW / 2}`;
+        let bend: Pt[] | null = null;
+        if (inFromDetail) {
+          bend = x1 === x2 ? null : [[x1, 0], [x1, (0.75 * ROW) / 2], [x2, (0.25 * ROW) / 2], [x2, ROW / 2]];
+          d = `M${x1} 0C${x1} ${(0.75 * ROW) / 2} ${x2} ${(0.25 * ROW) / 2} ${x2} ${ROW / 2}`;
+        }
         else if (crosses(ed)) d = `M${x1} ${ly(ed.fromRow)}V${h}`;
         else {
           const y1 = ly(ed.fromRow);
           const y2 = toRow <= e ? ly(toRow) : h;
-          const bend = Math.min(y2, y1 + ROW);
-          d = x1 === x2 ? `M${x1} ${y1}V${y2}` : `M${x1} ${y1}C${x1} ${(y1 + bend) / 2} ${x2} ${(y1 + bend) / 2} ${x2} ${bend}V${y2}`;
+          if (x1 !== x2) bend = [[x1, y1], [x1, y1 + 0.75 * ROW], [x2, y1 + 0.25 * ROW], [x2, y1 + ROW]];
+          d = x1 === x2
+            ? `M${x1} ${y1}V${y2}`
+            : `M${x1} ${y1}C${x1} ${y1 + 0.75 * ROW} ${x2} ${y1 + 0.25 * ROW} ${x2} ${y1 + ROW}${y2 > y1 + ROW ? `V${y2}` : ""}`;
         }
-        return (
-          <path key={k} data-wt={ed.fromRow === 0 && items[0]?.sha === WORKTREE ? "" : undefined} d={d} className={ed.name ? "lane-path" : undefined} style={{ stroke: ed.dashed ? VIRTUAL_COLOR : laneColor(ed.color) }} strokeWidth={hot?.has(k) ? 4 : 2} fill="none" strokeDasharray={ed.dashed ? "3 3" : undefined}>
+        const w = hot?.has(k) ? strokeW * 2 : strokeW;
+        const line = (
+          <path key={k} data-wt={ed.fromRow === 0 && items[0]?.sha === WORKTREE ? "" : undefined} d={d} className={ed.name ? "lane-path" : undefined} style={{ stroke: ed.virtual ? VIRTUAL_COLOR : laneColor(ed.color) }} strokeWidth={w} strokeLinecap="round" fill="none">
             {ed.name && <title>{ed.name}</title>}
           </path>
+        );
+        if (!bend) {
+          straight.push(line);
+          continue;
+        }
+        // A bend cuts a gap in the lines it passes over, but only once it is clear of the lanes it leaves and enters,
+        // so a fork or a join never shows a notch beside its own dot.
+        const gapW = w + 3;
+        const share = (gapW / 2 + strokeW) / Math.abs(x2 - x1);
+        if (share < 0.5) {
+          let lo = 0;
+          let hi = 0.5;
+          for (let n = 0; n < 20; n++) {
+            const t = (lo + hi) / 2;
+            if (3 * t * t - 2 * t * t * t < share) lo = t;
+            else hi = t;
+          }
+          const [a, b, c, q] = subCurve(bend, hi, 1 - hi);
+          curved.push(<path key={`h${k}`} d={`M${a[0]} ${a[1]}C${b[0]} ${b[1]} ${c[0]} ${c[1]} ${q[0]} ${q[1]}`} stroke="var(--card)" strokeWidth={gapW} fill="none" pointerEvents="none" />);
+        }
+        curved.push(line);
+      }
+      let wtDot: ReactNode = null;
+      const dots = graph.rows.slice(s, e + 1).map((r, k) => {
+        const i = s + k;
+        if (!isBuilt(i)) return null;
+        const c = items[i];
+        const handlers = {
+          onClick: (ev: MouseEvent<SVGCircleElement>) => dotActions.current.pick(c.sha)(ev),
+          onContextMenu: (ev: MouseEvent<SVGCircleElement>) => dotActions.current.openMenu(c.sha)(ev),
+        };
+        const title = r.name && <title>{r.name}</title>;
+        if (c.sha === WORKTREE) {
+          wtDot = (
+            <circle key={c.sha} data-wt="" className="dot" cx={lx(r.lane)} cy={ly(i)} r={dotR} fill="var(--card)" stroke={VIRTUAL_COLOR} strokeWidth={strokeW} {...handlers}>
+              {title}
+            </circle>
+          );
+          return null;
+        }
+        const on = c.sha === sel.a || c.sha === sel.b;
+        return (
+          <circle key={c.sha} className="dot" cx={lx(r.lane)} cy={ly(i)} r={on ? dotR + 1 : dotR}
+            style={{ fill: laneColor(r.color) }} stroke="var(--card)" strokeWidth={1.5} {...handlers}>
+            {title}
+          </circle>
         );
       });
       return (
         <svg className="graph" width={graphW} height={h}>
-          {paths}
-          {graph.rows.slice(s, e + 1).map((r, k) => {
-            const i = s + k;
-            if (!isBuilt(i)) return null;
-            const c = items[i];
-            const isWt = c.sha === WORKTREE;
-            const on = c.sha === sel.a || c.sha === sel.b;
-            const col = isWt ? VIRTUAL_COLOR : laneColor(r.color);
-            return (
-              <circle key={c.sha} data-wt={isWt ? "" : undefined} className="dot" cx={lx(r.lane)} cy={ly(i)} r={on ? 5 : 4} opacity={isFaint(c.sha) ? 0.55 : undefined}
-                style={{ fill: isWt || r.isMerge ? "#171A20" : col, stroke: col }} strokeWidth={2}
-                strokeDasharray={isWt ? "2 2" : undefined}
-                onClick={(ev) => dotActions.current.pick(c.sha)(ev)} onContextMenu={(ev) => dotActions.current.openMenu(c.sha)(ev)}>
-                {r.name && <title>{r.name}</title>}
-              </circle>
-            );
-          })}
+          {straight}
+          {curved}
+          {dots}
+          {wtDot}
         </svg>
       );
     };
@@ -1286,9 +1344,13 @@ function RepoTileImpl({
     return (
       <div className={`detail-wrap${closingNow ? " closing" : ""}`} role="region" aria-label="커밋 상세" key={`detail-${detailSha}`}>
         <div className="detail-lanes" aria-hidden="true">
-          {graph.edges.map((ed, k) => [ed, k] as const).filter(([ed]) => crosses(ed)).map(([ed, k]) => (
-            <span key={k} className={`${ed.dashed ? "dashed" : ""}${hot?.has(k) ? " hot" : ""}`} style={{ left: lx(ed.fromLane) - 1, ["--c" as string]: ed.dashed ? VIRTUAL_COLOR : laneColor(ed.color) }} />
-          ))}
+          {graph.edges.map((ed, k) => [ed, k] as const).filter(([ed]) => crosses(ed)).map(([ed, k]) => {
+            const w = hot?.has(k) ? strokeW * 2 : strokeW;
+            return (
+              <span key={k} className={hot?.has(k) ? "hot" : undefined}
+                style={{ width: w, left: lx(ed.fromLane) - w / 2, marginLeft: 0, background: "var(--c)", ["--c" as string]: ed.virtual ? VIRTUAL_COLOR : laneColor(ed.color) }} />
+            );
+          })}
         </div>
         <div className="detail-clip">{renderDetail(detailSha, detailOpen ? sel.b : null)}</div>
       </div>
