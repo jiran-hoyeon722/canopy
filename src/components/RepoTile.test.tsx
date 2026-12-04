@@ -634,9 +634,10 @@ describe("RepoTile P2 interactions", () => {
     view.rerender(<RepoTile {...props} log={state(log)} muteNonAncestors />);
     expect(row("옆 브랜치").className).toContain("faint");
     expect(row("세 번째 커밋").className).not.toContain("faint");
-    expect(view.container.querySelectorAll("path[stroke-width='4']").length).toBe(0);
+    const thick = () => view.container.querySelectorAll("path[stroke-width='4']:not([pointer-events='none'])").length;
+    expect(thick()).toBe(0);
     fireEvent.click(row("세 번째 커밋"));
-    expect(view.container.querySelectorAll("path[stroke-width='4']").length).toBeGreaterThan(0);
+    expect(thick()).toBeGreaterThan(0);
   });
 
   it("applies and clears a path filter from the tile", () => {
@@ -710,7 +711,7 @@ describe("RepoTile P2 interactions", () => {
     expect(tile.style.getPropertyValue("--body-h")).toBe(`${12 * 20 + 8}px`);
   });
 
-  it("widens the text columns with the font but keeps the graph column", () => {
+  it("widens the text columns with the font and scales the graph column with the row", () => {
     const props = {
       repo: { path: "/w/sample", name: "sample", kind: "repo" as const, linkedTo: null }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
       onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
@@ -721,7 +722,7 @@ describe("RepoTile P2 interactions", () => {
     expect(rest1.slice(-3)).toEqual(["92px", "72px", "62px"]);
     view.rerender(<RepoTile {...props} rowH={33} fontScale={18 / 14} log={state(base)} />);
     const [graph2, ...rest2] = cols(view.container);
-    expect(graph2).toBe(graph1);
+    expect([graph1, graph2]).toEqual(["34px", "44px"]);
     expect(rest2.slice(-3)).toEqual(["118px", "93px", "80px"]);
   });
 });
@@ -758,7 +759,7 @@ describe("RepoTile P2 review fixes", () => {
     expect(screen.queryByLabelText("파일 목록 불러오는 중")).toBeNull();
   });
 
-  it("fades a row and its dot together, never a search hit, a range row or a merge HEAD", () => {
+  it("fades a row but never its dot, and never a search hit, a range row or a merge HEAD", () => {
     const p = props();
     const view = render(<RepoTile {...p} muteMerges muteNonAncestors log={state(withSide)} search={{ shas: new Set(["eeeeeee1"]), terms: [] }} />);
     const dot = (i: number) => view.container.querySelectorAll("circle.dot")[i];
@@ -766,7 +767,7 @@ describe("RepoTile P2 review fixes", () => {
     expect(dot(0).getAttribute("opacity")).toBeNull();
     view.rerender(<RepoTile {...p} muteMerges muteNonAncestors log={state(withSide)} />);
     expect(row("옆 브랜치").className).toContain("faint");
-    expect(dot(0).getAttribute("opacity")).toBe("0.55");
+    expect(dot(0).getAttribute("opacity")).toBeNull();
 
     const merge = repoLog([commit("mmmmmmm1", ["ccccccc1", "eeeeeee1"], 500, [main], "병합"), ...withSide.commits.map((c) => ({ ...c, refs: [] }))]);
     view.rerender(<RepoTile {...p} muteMerges muteNonAncestors log={state(merge)} />);
@@ -1580,8 +1581,8 @@ describe("RepoTile rows pushed down by a live update", () => {
     const dots = () => [...view.container.querySelectorAll(".graph .dot")];
     fireEvent.click(dots()[2]);
     expect(row("두 번째 커밋").className).toContain("on");
-    expect(dots()[2].getAttribute("r")).toBe("5");
-    expect(dots()[1].getAttribute("r")).toBe("4");
+    expect(dots()[2].getAttribute("r")).toBe("5.5");
+    expect(dots()[1].getAttribute("r")).toBe("4.5");
   });
 
   it("rebuilds only the rows whose content changed, not the ones pushed down", () => {

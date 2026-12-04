@@ -27,7 +27,8 @@ export interface GraphEdge {
   toRow: number;
   toLane: number;
   color: number;
-  dashed: boolean;
+  // Part of the line from the uncommitted-changes row down to HEAD; drawn grey.
+  virtual: boolean;
   name?: string;
   // The commit this lane segment is heading for.
   target: string;
@@ -39,23 +40,21 @@ export interface GraphLayout {
   rows: GraphRow[];
   edges: GraphEdge[];
   laneCount: number;
-  // Color each named branch got; pass it back as `prior` on the next layout to keep those colors.
+  // Color of each line, keyed by the name of the commit that opened it; pass it back as `prior` to keep those colors.
   colors: Map<string, number>;
 }
 
 export interface LayoutOptions {
-  // First-parent chain kept on lane 0.
-  trunk?: Set<string>;
-  // Branch each commit belongs to; decides the lane color so it survives refreshes.
+  // Branch each commit belongs to; names the lines and lets their colors survive refreshes.
   names?: Map<string, string>;
-  // Colors branches had in earlier layouts of the same repo. They win over a clash, so a newcomer shifts instead.
+  // Colors lines had in earlier layouts of the same repo. They win; a newcomer steps around them.
   prior?: Map<string, number>;
 }
 
-// Git Graph's default hues, lightened until every one reads at 4.5:1 on the tile background.
+// Git Graph documented default palette (git-graph.graph.colours).
 export const LANE_COLORS = [
-  "#4DA8FF", "#FF6CC4", "#3EDB6A", "#F0A040", "#C98BFF", "#FF7A7A",
-  "#2ED6CB", "#EA8BEF", "#A8D94A", "#F2885A", "#9C8CFF", "#F5D04A",
+  "#0085D9", "#D9008F", "#00D90A", "#D98500", "#A300D9", "#FF0000",
+  "#00D9CC", "#E138E8", "#85D900", "#DC5B23", "#6F24D6", "#FFCC00",
 ];
 
 // A CSS reference to the lane's themed color, so switching themes repaints every tile without a re-render.
@@ -64,96 +63,84 @@ export const laneColor = (i: number) => {
   return `var(--lane-${n}, ${LANE_COLORS[n]})`;
 };
 
-export function hashColor(key: string) {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < key.length; i++) {
-    h ^= key.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0) % LANE_COLORS.length;
-}
-
-const freeLane = (lanes: (string | null)[], from: number) => {
-  for (let i = from; i < lanes.length; i++) if (lanes[i] == null) return i;
-  return Math.max(lanes.length, from);
+const freeLane = (lanes: (string | null)[], skip = -1) => {
+  for (let i = 0; i < lanes.length; i++) if (lanes[i] == null && i !== skip) return i;
+  return lanes.length;
 };
 
 // Commits must be newest first. Each lane holds the sha it is waiting for; edges always span one row.
+// A commit takes the leftmost lane waiting for it, its first parent continues that lane, and every other lane
+// stays where it is, so lines only bend in the row where they branch off or join.
 export function layoutGraph(items: GraphInput[], opts: LayoutOptions = {}): GraphLayout {
-  const trunk = opts.trunk ?? new Set<string>();
   const names = opts.names ?? new Map<string, string>();
   const prior = opts.prior ?? new Map<string, number>();
   const colors = new Map<string, number>();
   const present = new Set(names.values());
   const reserved = new Set([...prior].filter(([n]) => present.has(n)).map(([, col]) => col));
-  let lastTrunkRow = -1;
-  items.forEach((c, r) => {
-    if (trunk.has(c.sha)) lastTrunkRow = r;
-  });
 
   let lanes: (string | null)[] = [];
   const laneColor: number[] = [];
   const laneName: (string | undefined)[] = [];
-  const laneDashed: boolean[] = [];
+  const laneVirtual: boolean[] = [];
   const rows: GraphRow[] = [];
   const edges: GraphEdge[] = [];
+  let nextColor = 0;
 
-  // Same branch, same color across refreshes. A branch seen before keeps its color; a new one avoids colors on screen right now.
-  const open = (lane: number, key: string, active: (string | null)[]) => {
-    const name = names.get(key);
-    let color = name !== undefined ? colors.get(name) ?? prior.get(name) : undefined;
-    if (color === undefined) {
-      const used = new Set(active.map((s, i) => (s != null && i !== lane ? laneColor[i] : -1)));
-      reserved.forEach((col) => used.add(col));
-      color = hashColor(name ?? key);
-      for (let k = 0; k < LANE_COLORS.length && used.has(color); k++) color = (color + 1) % LANE_COLORS.length;
+  // Lines take colors in the order they open, as Git Graph does; a line seen in an earlier layout keeps its color.
+  const open = (lane: number, sha: string, active: (string | null)[], virtual: boolean) => {
+    const name = names.get(sha);
+    const n = LANE_COLORS.length;
+    let color = nextColor++ % n;
+    const kept = name !== undefined && !colors.has(name) ? prior.get(name) : undefined;
+    if (kept !== undefined) color = kept;
+    else {
+      const busy = new Set(active.flatMap((s, i) => (s != null && i !== lane ? [laneColor[i]] : [])));
+      const avoid = (used: Set<number>) => {
+        let c = color;
+        for (let k = 0; k < n && used.has(c); k++) c = (c + 1) % n;
+        return used.has(c) ? null : c;
+      };
+      color = avoid(new Set([...busy, ...reserved])) ?? avoid(busy) ?? color;
     }
-    if (name !== undefined) colors.set(name, color);
+    if (name !== undefined && !colors.has(name)) colors.set(name, color);
     laneColor[lane] = color;
     laneName[lane] = name;
+    laneVirtual[lane] = virtual;
   };
 
   items.forEach((c, r) => {
-    const reserve = r <= lastTrunkRow ? 1 : 0;
-    const onTrunk = trunk.has(c.sha);
-    let lane = onTrunk ? 0 : lanes.indexOf(c.sha);
-    if (onTrunk ? lanes[0] !== c.sha : lane === -1) {
-      if (!onTrunk) lane = freeLane(lanes, reserve);
-      open(lane, c.sha, lanes);
-    }
+    const virtual = !!c.virtual;
+    let lane = lanes.indexOf(c.sha);
+    if (lane === -1) {
+      lane = freeLane(lanes);
+      open(lane, c.sha, lanes, virtual);
+    } else laneVirtual[lane] = virtual;
     rows.push({ lane, color: laneColor[lane], isMerge: c.parents.length > 1, name: names.get(c.sha) });
     const carryColor = laneColor.slice();
     const carryName = laneName.slice();
-    const carryDashed = laneDashed.slice();
+    const carryVirtual = laneVirtual.slice();
 
-    const carry = lanes.map((s) => (s === c.sha ? null : s));
-    if (onTrunk) carry[0] = null;
-    const out = carry.slice();
-    const redirect = new Map<number, number>();
+    // Every lane waiting for c ends here; the ones right of c bend into it over the row above.
+    const out = lanes.map((s) => (s === c.sha ? null : s));
 
     c.parents.forEach((p, k) => {
-      let j = out.indexOf(p);
-      // A first parent already awaited further right is pulled back into this lane, so history leans left.
-      if (k === 0 && j > lane) {
-        redirect.set(j, lane);
-        out[j] = null;
-        j = -1;
-      }
-      if (j === -1) {
-        if (k === 0 && out[lane] == null) {
-          j = lane;
-        } else {
-          j = freeLane(out, reserve);
-          open(j, p, out);
-        }
+      let j: number;
+      if (k === 0) {
+        j = lane;
         out[j] = p;
-        laneDashed[j] = !!c.virtual;
+      } else {
+        j = out.indexOf(p);
+        if (j === -1) {
+          j = freeLane(out, lane);
+          open(j, p, out, virtual);
+          out[j] = p;
+        }
       }
-      edges.push({ fromRow: r, fromLane: lane, toRow: r + 1, toLane: j, color: laneColor[j], dashed: !!c.virtual, name: laneName[j], target: p, parent: true });
+      edges.push({ fromRow: r, fromLane: lane, toRow: r + 1, toLane: j, color: laneColor[j], virtual, name: names.get(p) ?? laneName[j], target: p, parent: true });
     });
 
-    carry.forEach((s, i) => {
-      if (s) edges.push({ fromRow: r, fromLane: i, toRow: r + 1, toLane: redirect.get(i) ?? i, color: carryColor[i], dashed: !!carryDashed[i], name: carryName[i], target: s, parent: false });
+    lanes.forEach((s, i) => {
+      if (s && s !== c.sha) edges.push({ fromRow: r, fromLane: i, toRow: r + 1, toLane: i, color: carryColor[i], virtual: !!carryVirtual[i], name: names.get(s) ?? carryName[i], target: s, parent: false });
     });
 
     while (out.length && out[out.length - 1] == null) out.pop();
@@ -228,19 +215,15 @@ export function nameCommits(items: GraphCommit[], trunk: string | null = null): 
   return names;
 }
 
-// The full pipeline a tile uses: pin the trunk to lane 0 and color lanes by branch name.
+// The full pipeline a tile uses: name commits by branch and lay them out in Git Graph's order.
 export function layoutRepo(items: GraphCommit[], prior?: Map<string, number>): GraphLayout {
   const t = findTrunk(items);
   const names = nameCommits(items, t?.name ?? null);
-  if (!t) return layoutGraph(items, { names, prior });
-  const trunk = firstParentChain(items, t.tip);
-  // The uncommitted-changes row sits on top of HEAD; when HEAD is the trunk it belongs on lane 0 too.
+  // The uncommitted-changes row opens HEAD's line, so it carries HEAD's branch name and color.
   const top = items[0];
-  if (top?.virtual && top.parents[0] === t.tip) {
-    trunk.add(top.sha);
-    names.set(top.sha, t.name);
-  }
-  return layoutGraph(items, { trunk, names, prior });
+  const headName = top?.virtual && top.parents[0] ? names.get(top.parents[0]) : undefined;
+  if (headName !== undefined) names.set(top.sha, headName);
+  return layoutGraph(items, { names, prior });
 }
 
 // Every commit reachable from `from` through parents, within the loaded window.
