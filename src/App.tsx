@@ -885,8 +885,14 @@ export default function App() {
   const hideRepo = (path: string) => {
     if (maxedNow() === path) setMaxed(null);
     const name = repoTitle(board.repos.find((r) => r.path === path)?.name ?? path.split("/").pop() ?? path, labels[path]);
-    board.hideRepo(path);
+    const tiles = [...document.querySelectorAll<HTMLElement>(".grid:not(.has-max) [data-path]:not([hidden]), .grid [data-path].maxed")];
+    const i = tiles.findIndex((t) => t.dataset.path === path);
+    const next = i < 0 ? undefined : (tiles[i + 1] ?? tiles[i - 1]);
+    flushSync(() => board.hideRepo(path));
     showToast({ text: `'${name}' 레포를 숨겼습니다`, undo: () => board.showRepo(path) });
+    // The hidden tile took focus with it; keep keyboard users where they were on the board.
+    const lost = !document.activeElement || document.activeElement === document.body || !document.activeElement.isConnected;
+    if (lost && next?.isConnected) (next.querySelector<HTMLElement>("[role=option][tabindex='0']") ?? next).focus({ preventScroll: true });
   };
   const hideRef = useRef(hideRepo);
   hideRef.current = hideRepo;

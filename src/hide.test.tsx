@@ -102,6 +102,37 @@ describe("hiding a repo", () => {
   });
 });
 
+describe("hiding a repo keeps the board usable", () => {
+  it("moves keyboard focus to the neighbouring tile instead of dropping it to the page", async () => {
+    render(<App />);
+    await waitFor(() => expect(tile("alpha")?.textContent).toContain("두 번째 커밋"));
+    fireEvent.contextMenu(within(tile("alpha")!).getAllByRole("option")[0], { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "이 레포 숨기기" }));
+    await waitFor(() => expect(tile("alpha")).toBeNull());
+    expect(tile("beta")!.contains(document.activeElement)).toBe(true);
+  });
+
+  it("does not bring back a fetch failure from before it was hidden", async () => {
+    const base = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "fetch_repo" && (args as { path: string }).path === "/w/beta") throw "network down";
+      return base(cmd, args as never);
+    });
+    render(<App />);
+    await waitFor(() => expect(tile("beta")?.textContent).toContain("두 번째 커밋"));
+    fireEvent.click(within(tile("beta")!).getByRole("button", { name: "git fetch" }));
+    await waitFor(() => expect(within(tile("beta")!).getByRole("button", { name: "git fetch" }).className).toContain("danger"));
+
+    fireEvent.contextMenu(within(tile("beta")!).getAllByRole("option")[0], { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "이 레포 숨기기" }));
+    await waitFor(() => expect(tile("beta")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "되돌리기" }));
+    await waitFor(() => expect(tile("beta")?.textContent).toContain("두 번째 커밋"));
+    expect(within(tile("beta")!).getByRole("button", { name: "git fetch" }).className).not.toContain("danger");
+    expect(screen.queryByText(/개 실패/)).toBeNull();
+  });
+});
+
 describe("leaving a repo out of auto fetch", () => {
   it("skips it on the focus fetch, marks the tile, and still fetches it from its button", async () => {
     localStorage.setItem("rgb.fetchInterval", "300000");

@@ -356,7 +356,7 @@ export function useBoard() {
         } catch (e) {
           ok = false;
           const error = String(e);
-          setFetchErrors((prev) => (prev[path] === error ? prev : { ...prev, [path]: error }));
+          if (!hiddenRef.current.has(path)) setFetchErrors((prev) => (prev[path] === error ? prev : { ...prev, [path]: error }));
         } finally {
           lastFetchRef.current[path] = Date.now();
           jitterRef.current[path] = randomJitter();
@@ -484,6 +484,11 @@ export function useBoard() {
       logGen.current[path] = (logGen.current[path] ?? 0) + 1;
       visibleRef.current.delete(path);
       setLogs(({ [path]: _gone, ...rest }) => rest);
+      setFetchErrors((prev) => {
+        if (!(path in prev)) return prev;
+        const { [path]: _gone, ...rest } = prev;
+        return rest;
+      });
     },
     [setHiddenPaths],
   );
