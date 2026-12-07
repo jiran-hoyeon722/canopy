@@ -2,6 +2,7 @@ import { startTransition, useCallback, useEffect, useMemo, useRef, useState } fr
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { fetchRepo, repoFingerprint, repoLog, repoStatus, scanRepos, watchRepos, type RepoInfo, type RepoLog } from "../lib/git";
+import { normalizePaths } from "../lib/layout";
 import { logKey } from "../lib/logdiff";
 import { freshCountOf, seenAnchor } from "../lib/seen";
 import { createKeyedThrottle, createSemaphore, dueForFetch, firstRoundStart, normalizeInterval, randomJitter, visibleFirst } from "../lib/schedule";
@@ -64,7 +65,15 @@ const sameList = (a: string[], b: string[]) => a.length === b.length && a.every(
 export function useBoard() {
   const [roots, setRoots] = useStored<string[]>("rgb.roots", []);
   const [lastSeen, setLastSeen] = useStored<Record<string, string>>("rgb.lastSeen", {});
-  const [repos, setRepos] = useState<RepoInfo[]>([]);
+  // Every repo the scan found; `repos` below leaves out the hidden ones, and only those are read, watched and fetched.
+  const [scanned, setScanned] = useState<RepoInfo[]>([]);
+  const [hiddenPaths, setHiddenPaths] = useStored<string[]>("rgb.hiddenRepos", [], normalizePaths);
+  const [noAutoFetch, setNoAutoFetch] = useStored<string[]>("rgb.noAutoFetch", [], normalizePaths);
+  const hiddenRef = useRef(new Set(hiddenPaths));
+  hiddenRef.current = new Set(hiddenPaths);
+  const noAutoFetchRef = useRef(new Set(noAutoFetch));
+  noAutoFetchRef.current = new Set(noAutoFetch);
+  const repos = useMemo(() => (hiddenPaths.length ? scanned.filter((r) => !hiddenPaths.includes(r.path)) : scanned), [scanned, hiddenPaths]);
   const [logs, setLogs] = useState<Record<string, LogState>>({});
   const [syncedAt, setSyncedAt] = useState<number | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -84,6 +93,8 @@ export function useBoard() {
   const inFlight = useRef(new Set<string>());
   const reposRef = useRef<RepoInfo[]>([]);
   reposRef.current = repos;
+  const scannedRef = useRef(scanned);
+  scannedRef.current = scanned;
   const logsRef = useRef(logs);
   logsRef.current = logs;
   const visibleRef = useRef(new Set<string>());
@@ -100,6 +111,7 @@ export function useBoard() {
 
   const loadLog = useCallback(
     async (path: string, opts: LoadOptions = {}) => {
+      if (hiddenRef.current.has(path)) return;
       const gen = (logGen.current[path] ?? 0) + 1;
       logGen.current[path] = gen;
       let slowTimer: ReturnType<typeof setTimeout> | undefined;
@@ -202,7 +214,7 @@ export function useBoard() {
   }, [roots]);
 
   const applyScan = (found: RepoInfo[], errors: string[]) => {
-    setRepos((prev) => (samePaths(prev, found) ? prev : found));
+    setScanned((prev) => (samePaths(prev, found) ? prev : found));
     setScanErrors((prev) => (sameList(prev, errors) ? prev : errors));
   };
 
@@ -215,13 +227,14 @@ export function useBoard() {
     const { found, errors } = await scan();
     if (stale()) return;
     applyScan(found, errors);
+    const shown = found.filter((r) => !hiddenRef.current.has(r.path));
     let done = 0;
-    setScanProgress({ done, total: found.length });
-    await runPool(found, 4, async (r) => {
+    setScanProgress({ done, total: shown.length });
+    await runPool(shown, 4, async (r) => {
       if (stale()) return;
       await loadLog(r.path, { silent: true });
       done++;
-      if (!stale()) setScanProgress({ done, total: found.length });
+      if (!stale()) setScanProgress({ done, total: shown.length });
     });
     if (stale()) return;
     syncingRef.current = false;
@@ -250,7 +263,7 @@ export function useBoard() {
     if (syncingRef.current || syncGen.current !== gen) return;
     const known = new Set(reposRef.current.map((r) => r.path));
     applyScan(found, errors);
-    await runPool(found.filter((r) => !known.has(r.path)), RELOAD_POOL, (r) => loadLog(r.path, { silent: true }));
+    await runPool(found.filter((r) => !known.has(r.path) && !hiddenRef.current.has(r.path)), RELOAD_POOL, (r) => loadLog(r.path, { silent: true }));
   }, [scan, loadLog]);
 
   useEffect(() => {
@@ -381,7 +394,7 @@ export function useBoard() {
     let busy = false;
     const tick = async () => {
       if (busy) return;
-      const paths = reposRef.current.map((r) => r.path);
+      const paths = reposRef.current.map((r) => r.path).filter((p) => !noAutoFetchRef.current.has(p));
       for (const p of paths) if (!(p in jitterRef.current)) jitterRef.current[p] = randomJitter();
       const due = dueForFetch({
         now: Date.now(), paths, interval: fetchInterval, startedAt: startedAt.current,
@@ -405,7 +418,7 @@ export function useBoard() {
       check();
       if (!fetchInterval) return;
       const now = Date.now();
-      const stale = [...visibleRef.current].filter((p) => now - (lastFetchRef.current[p] ?? 0) > FOCUS_FETCH_GAP_MS);
+      const stale = [...visibleRef.current].filter((p) => !noAutoFetchRef.current.has(p) && now - (lastFetchRef.current[p] ?? 0) > FOCUS_FETCH_GAP_MS);
       fetchMany(stale);
     };
     window.addEventListener("focus", onFocus);
@@ -462,6 +475,39 @@ export function useBoard() {
     });
   }, [setLastSeen]);
 
+  const hideRepo = useCallback(
+    (path: string) => {
+      setHiddenPaths((prev) => (prev.includes(path) ? prev : [...prev, path]));
+      // Updated here, not on the next render, so a fetch finishing in between does not read the log back in.
+      hiddenRef.current = new Set([...hiddenRef.current, path]);
+      // A read still on its way would put the dropped log back.
+      logGen.current[path] = (logGen.current[path] ?? 0) + 1;
+      visibleRef.current.delete(path);
+      setLogs(({ [path]: _gone, ...rest }) => rest);
+    },
+    [setHiddenPaths],
+  );
+
+  const showRepo = useCallback(
+    (path: string) => {
+      if (!hiddenRef.current.has(path)) return;
+      setHiddenPaths((prev) => prev.filter((p) => p !== path));
+      hiddenRef.current = new Set([...hiddenRef.current].filter((p) => p !== path));
+      if (scannedRef.current.some((r) => r.path === path)) loadLog(path);
+    },
+    [setHiddenPaths, loadLog],
+  );
+
+  const toggleAutoFetch = useCallback(
+    (path: string) => setNoAutoFetch((prev) => (prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path])),
+    [setNoAutoFetch],
+  );
+
+  const hidden = useMemo(
+    () => hiddenPaths.map((path) => ({ path, name: scanned.find((r) => r.path === path)?.name ?? path.split("/").pop() ?? path })),
+    [hiddenPaths, scanned],
+  );
+
   const freshCount = useCallback(
     (path: string) => freshCountOf(logs[path], lastSeen[path]),
     [logs, lastSeen],
@@ -470,6 +516,6 @@ export function useBoard() {
   return {
     roots, repos, logs, syncedAt, syncing, sortEpoch, scanProgress, scanErrors, sync, loadLog, addRoot, removeRoot, restoreRoot, markSeen, markAllSeen, freshCount,
     fetchInterval, setFetchInterval, fetching, fetchErrors, fetchedAt, fetchOne, fetchAll, unwatched, markVisible,
-    pathFilters, setPathFilter,
+    pathFilters, setPathFilter, hidden, hideRepo, showRepo, noAutoFetch, toggleAutoFetch,
   };
 }

@@ -160,6 +160,11 @@ export default function App() {
   const [freshSnap, setFreshSnap] = useState<string[] | null>(null);
   const [help, setHelp] = useState(false);
   const [settings, setSettings] = useState(false);
+  // The category the settings page opens on; the toolbar's 숨김 link goes straight to the hidden repos.
+  const [settingsAt, setSettingsAt] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (!settings) setSettingsAt(undefined);
+  }, [settings]);
   const diffLook = useDiffAppearance();
   const [apps, setApps] = useState<InstalledApps>({ editors: [], terminals: [] });
   const [editorPref, setEditorPref] = useStored<string | null>("rgb.editorApp", null, normalizeApp);
@@ -406,6 +411,7 @@ export default function App() {
   }, []);
 
   const unwatched = useMemo(() => new Set(board.unwatched), [board.unwatched]);
+  const noAutoFetch = useMemo(() => new Set(board.noAutoFetch), [board.noAutoFetch]);
 
   const nowS = now / 1000;
   const passes = (path: string, f: Filter) => {
@@ -875,6 +881,20 @@ export default function App() {
   const openRef = useRef(open);
   openRef.current = open;
   const openEditor = useCallback((path: string) => openRef.current(path, "editor"), []);
+
+  const hideRepo = (path: string) => {
+    if (maxedNow() === path) setMaxed(null);
+    const name = repoTitle(board.repos.find((r) => r.path === path)?.name ?? path.split("/").pop() ?? path, labels[path]);
+    board.hideRepo(path);
+    showToast({ text: `'${name}' 레포를 숨겼습니다`, undo: () => board.showRepo(path) });
+  };
+  const hideRef = useRef(hideRepo);
+  hideRef.current = hideRepo;
+  const onHideRepo = useCallback((path: string) => hideRef.current(path), []);
+  const openHidden = () => {
+    setSettingsAt("hidden");
+    setSettings(true);
+  };
   const terminalName = terminalApp && terminalApp !== "Terminal" ? appLabel(terminalApp) : "터미널";
 
   const buildCommands = (ctx: string | null, hover: string | null = null): PaletteCommand[] => {
@@ -917,6 +937,12 @@ export default function App() {
         );
       }
       if (board.pathFilters[ctx]) list.push({ id: "ctx:unfilter", group: n, label: "경로 필터 해제", keywords: [n, board.pathFilters[ctx]], run: () => board.setPathFilter(ctx, null) });
+      list.push(
+        board.noAutoFetch.includes(ctx)
+          ? { id: "ctx:autofetch", group: n, label: "자동 fetch에 다시 넣기", keywords: [n, "fetch", "원격", "제외"], run: () => board.toggleAutoFetch(ctx) }
+          : { id: "ctx:autofetch", group: n, label: "자동 fetch에서 빼기", keywords: [n, "fetch", "원격", "제외"], run: () => board.toggleAutoFetch(ctx) },
+        { id: "ctx:hide", group: n, label: "이 레포 숨기기", keywords: [n, "숨김", "hide", "감추기"], run: () => hideRepo(ctx) },
+      );
     }
     list.push(
       { id: "sync", group: "동작", label: "동기화", hint: "⌘R", keywords: ["새로고침", "refresh", "sync"], run: () => board.sync() },
@@ -939,6 +965,7 @@ export default function App() {
       { id: "zoom-reset", group: "보기", label: "화면 원래 크기", hint: "⌘0", keywords: ["zoom", "100%"], run: () => changeZoom(1) },
       { id: "help", group: "보기", label: "키보드 단축키", hint: "?", keywords: ["도움말", "help"], run: () => setHelp(true) },
       { id: "settings", group: "보기", label: "환경설정", hint: "⌘,", keywords: ["설정", "settings", "preferences", "버전"], run: () => setSettings(true) },
+      ...(board.hidden.length ? [{ id: "hidden", group: "보기", label: `숨긴 레포 (${board.hidden.length})`, keywords: ["숨김", "hide", "다시 보이기"], run: openHidden }] : []),
       ...board.repos.map((r): PaletteCommand => ({ id: `repo:${r.path}`, group: "레포로 이동", label: repoTitle(r.name, labels[r.path]), keywords: repoWords(r.path, r.name), run: () => goToRepo(r.path) })),
       ...board.repos.flatMap((r): PaletteCommand[] => r.path === ctx ? [] : [
         { id: `finder:${r.path}`, group: "열기", label: `Finder에서 열기 · ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), "폴더"], searchOnly: true, run: () => open(r.path, "finder") },
@@ -1076,6 +1103,19 @@ export default function App() {
         }],
       }],
     },
+    {
+      id: "hidden", nav: "보드", title: "숨긴 레포", icon: "folder", description: "보드에서 숨긴 레포. 숨겨 둔 동안에는 읽거나 감시하거나 fetch하지 않습니다",
+      groups: [{
+        title: "레포 목록",
+        hint: board.hidden.length ? undefined : "타일에서 우클릭하거나 ⌘K에서 ‘이 레포 숨기기’를 고르면 여기에 모입니다",
+        items: board.hidden.length
+          ? board.hidden.map((r) => ({
+            id: `hidden:${r.path}`, label: repoTitle(r.name, labels[r.path]), hint: r.path, keywords: ["숨김", "hide", r.name, r.path],
+            control: <button className="btn" data-tip="이 레포를 보드에 다시 보이기" onClick={() => board.showRepo(r.path)}>다시 보이기</button>,
+          }))
+          : [{ id: "hidden.none", label: "숨긴 레포 없음", keywords: ["숨김", "hide"] }],
+      }],
+    },
     aboutSection(),
   ];
 
@@ -1092,6 +1132,14 @@ export default function App() {
     }
     if (board.syncing && !board.repos.length) return <div className="empty"><p>레포를 찾는 중입니다…</p></div>;
     if (holding) return <div className="empty"><p>레포를 읽는 중입니다…</p></div>;
+    if (!board.repos.length && board.hidden.length) {
+      return (
+        <div className="empty">
+          <p>모든 레포를 숨겼습니다.</p>
+          <button className="btn" onClick={openHidden} data-tip="숨긴 레포 목록 보기 (환경설정)">숨긴 레포 보기</button>
+        </div>
+      );
+    }
     if (!board.repos.length) {
       return (
         <div className="empty">
@@ -1173,6 +1221,9 @@ export default function App() {
               <button className="chip fail" onClick={jumpToFailed} data-tip={`실패한 레포로 차례로 이동\n${failedTip}`}>
                 <Icon name="warn" size={12} />{failedPaths.length}개 실패
               </button>
+            )}
+            {board.hidden.length > 0 && (
+              <button className="link-btn dim-link" onClick={openHidden} data-tip="숨긴 레포 목록 보기 (환경설정)">숨김 {board.hidden.length}</button>
             )}
             {statusText && <span className="toolbar-status dim small" title={statusText}>{statusText}</span>}
             <span className="sr" role="status">{status}</span>
@@ -1288,6 +1339,9 @@ export default function App() {
                   onTerminal={openTerminalAt}
                   onEditor={editorApp ? openEditor : undefined}
                   editorName={editorApp ? appLabel(editorApp) : undefined}
+                  autoFetchOff={noAutoFetch.has(r.path)}
+                  onToggleAutoFetch={board.toggleAutoFetch}
+                  onHide={onHideRepo}
                 />
                 </ErrorBoundary>
               );
@@ -1310,7 +1364,7 @@ export default function App() {
 
       {paletteP.value && <CommandPalette commands={buildCommands(paletteP.value.ctx, paletteP.value.hover)} onClose={closePalette} closing={paletteP.closing} exitProps={paletteP.exitProps} />}
 
-      {settingsP.value && <SettingsPage sections={settingSections()} onClose={() => setSettings(false)} closing={settingsP.closing} exitProps={settingsP.exitProps} />}
+      {settingsP.value && <SettingsPage sections={settingSections()} initialSection={settingsAt} onClose={() => setSettings(false)} closing={settingsP.closing} exitProps={settingsP.exitProps} />}
 
       {helpP.value && (
         <ModalDialog className="help" title="키보드 단축키" scrimLabel="도움말 닫기" onClose={() => setHelp(false)} closing={helpP.closing} exitProps={helpP.exitProps}>
