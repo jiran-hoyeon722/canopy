@@ -673,14 +673,19 @@ export default function App() {
     // Maximizing and restoring fade the tiles on screen themselves (morphTo).
     if (!prev || reduced() || prev.maxed !== maxed) return;
     const entering = searching && !prev.searching;
-    for (const el of document.querySelectorAll<HTMLElement>(".grid > .tile")) {
+    // Only tiles on screen fade: WebKit paints each animating tile into its own layer, and fading every tile a cleared
+    // search brought back held up two frames there for 100ms+ each. Every rect is read before the first animate(), which
+    // would otherwise invalidate style and make the next read lay out again.
+    const view = mainRef.current?.getBoundingClientRect();
+    const fading = [...document.querySelectorAll<HTMLElement>(".grid > .tile")].filter((el) => {
       const path = el.dataset.path!;
-      if (now.has(path) && (entering || !prev.paths.has(path))) {
-        // The end is left implicit, so it lands on the tile's own resting opacity (a seen tile rests dimmed) without
-        // a getComputedStyle per tile forcing style in the middle of the commit.
-        el.animate?.([{ opacity: 0, offset: 0 }], { duration: 200, easing: "cubic-bezier(0.2, 0, 0, 1)" });
-      }
-    }
+      if (!now.has(path) || (!entering && prev.paths.has(path))) return false;
+      const r = view && el.getBoundingClientRect();
+      return !view || !r || (r.bottom >= view.top && r.top <= view.bottom);
+    });
+    // The end is left implicit, so it lands on the tile's own resting opacity (a seen tile rests dimmed) without
+    // a getComputedStyle per tile forcing style in the middle of the commit.
+    for (const el of fading) el.animate?.([{ opacity: 0, offset: 0 }], { duration: 200, easing: "cubic-bezier(0.2, 0, 0, 1)" });
   }, [shownKey, searching, maxed]);
   const activeTarget = cursor >= 0 ? targets[cursor] ?? null : null;
 
@@ -705,7 +710,8 @@ export default function App() {
   );
 
   const focusSearch = () => {
-    searchRef.current?.focus();
+    // The box is sticky and always on screen, but WebKit still "reveals" it on focus, scrolling the board ~470px up.
+    searchRef.current?.focus({ preventScroll: true });
     searchRef.current?.select();
   };
 
