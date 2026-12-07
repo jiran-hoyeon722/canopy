@@ -274,12 +274,14 @@ export interface RowColumns {
   sha: boolean;
   // How many ref pills a row shows before folding the rest into +N.
   pills: number;
-  // The widest a ref name's text box (.pill-label, padding included) may be, about 40% of the description column less
-  // the icon cell, and never under about 11 letters; Infinity while the width is unknown.
+  // The widest a ref name's text (.pill-text: the name and the remote beside it, padding included) may be, about 40% of
+  // the description column less the icon cell, never so wide the subject loses its minimum, and never under about 11
+  // letters; Infinity while the width is unknown. pairPx is the same for each of two pills on one row.
   pillPx: number;
+  pairPx: number;
 }
 
-export const ALL_COLUMNS: RowColumns = { date: true, author: true, sha: true, pills: 2, pillPx: Infinity };
+export const ALL_COLUMNS: RowColumns = { date: true, author: true, sha: true, pills: 2, pillPx: Infinity, pairPx: Infinity };
 
 const COL_GAP = 8;
 // Lanes the graph column shows before it fades out the rest.
@@ -307,13 +309,19 @@ const ROW_PAD_RIGHT = 6;
 // A pill's share of the description column, and its icon cell and borders at 1x.
 const PILL_SHARE = 0.4;
 const PILL_CHROME = 21;
-// Below PILL_CUT_PX a middle cut keeps too little on either side to recognize the name, so CSS cuts its end instead;
-// the cap itself never goes under PILL_FLOOR_PX, about 11 letters (origin/main).
-export const PILL_CUT_PX = 100;
+// The cap never goes under PILL_FLOOR_PX, about 11 letters (origin/main), unless the subject's own CSS floor (8ch,
+// SUBJECT_FLOOR) would not fit beside it: the name is then cut to the width it really gets, never by CSS.
 const PILL_FLOOR_PX = 88;
 const PILL_STEP = 8;
+// The gap between pills and the subject (.desc), and the '+N' pill a row with more refs ends its pills with.
+const DESC_GAP = 7;
+const MORE_PILL = 30;
+// About 24 letters of subject at 1x, kept beside a ref name before any other column.
+export const SUBJECT_MIN = 180;
+const SUBJECT_FLOOR = 64;
 
-// Which commit-row columns fit a tile of this width: the subject keeps a minimum, and author, then date, then sha drop out.
+// Which commit-row columns fit a tile of this width: the subject keeps its minimum beside one ref name, and the hash,
+// then the date, then the author drop out (the author says the most about a commit once the subject is read).
 // Text column widths at 글자 크기 1: the date fits '23시간 전', the author a 12-letter login, the hash 7 mono digits.
 export const DATE_COL = 64;
 export const AUTHOR_COL = 96;
@@ -325,21 +333,30 @@ export function rowColumns(width: number, graphW: number, scale = 1, pillGraphW 
   if (!(width > 0)) return ALL_COLUMNS;
   const s = (n: number) => Math.round(n * scale);
   const room = width - ROW_PAD_RIGHT - graphW - COL_GAP;
-  const subjectMin = s(180);
+  const subject = s(SUBJECT_MIN);
+  const onePill = s(PILL_FLOOR_PX + PILL_CHROME + DESC_GAP);
   const cols = { date: true, author: true, sha: true };
   const used = () => (cols.date ? s(DATE_COL) + COL_GAP : 0) + (cols.author ? s(AUTHOR_COL) + COL_GAP : 0) + (cols.sha ? s(SHA_COL) + COL_GAP : 0);
-  for (const k of ["author", "date", "sha"] as const) {
-    if (room - used() >= subjectMin) break;
+  for (const k of ["sha", "date", "author"] as const) {
+    if (room - used() >= subject + onePill) break;
     cols[k] = false;
   }
   const desc = room - used();
   // In steps, so a tile being resized does not rebuild its rows for every px.
-  const pill = Math.floor(((desc + graphW - pillGraphW) * PILL_SHARE - s(PILL_CHROME)) / PILL_STEP) * PILL_STEP;
-  return { ...cols, pills: desc >= s(220) ? 2 : 1, pillPx: Math.max(pill, s(PILL_FLOOR_PX)) };
+  const step = (n: number) => Math.floor(n / PILL_STEP) * PILL_STEP;
+  const floor = s(PILL_FLOOR_PX);
+  const chrome = s(PILL_CHROME) + s(DESC_GAP);
+  const share = (desc + graphW - pillGraphW) * PILL_SHARE - s(PILL_CHROME);
+  const least = Math.min(floor, Math.floor(desc - s(SUBJECT_FLOOR) - chrome));
+  const pillPx = Math.max(least, step(Math.min(share, desc - subject - chrome)));
+  const pairs = desc - subject - s(MORE_PILL) - s(DESC_GAP);
+  const pills = pairs >= 2 * (floor + chrome) ? 2 : 1;
+  const pairPx = Math.max(least, Math.min(pillPx, step(pairs / 2 - chrome)));
+  return { ...cols, pills, pillPx, pairPx };
 }
 
 export const sameColumns = (a: RowColumns, b: RowColumns) =>
-  a.date === b.date && a.author === b.author && a.sha === b.sha && a.pills === b.pills && a.pillPx === b.pillPx;
+  a.date === b.date && a.author === b.author && a.sha === b.sha && a.pills === b.pills && a.pillPx === b.pillPx && a.pairPx === b.pairPx;
 
 // Room the title keeps beside the tools: a readable name, a '새 커밋 N' badge and the gaps between them.
 const TITLE_ROOM = 200;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   bodyPx, clampBody, dropSide, MAX_BODY, mergeOrder, MIN_BODY, MIN_SPAN, moveBy, moveTo, nextSize, normalizeCustom, normalizePaths, normalizeSizes,
-  fitSpan, packSpan, packTiles, resolveTile, restackTiles, rowColumns, sameColumns, graphColumn, graphWidth, GRAPH_MAX_LANES, PILL_CUT_PX, sameOrder, DATE_COL, AUTHOR_COL, SHA_COL, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, headWraps,
+  fitSpan, packSpan, packTiles, resolveTile, restackTiles, rowColumns, sameColumns, graphColumn, graphWidth, GRAPH_MAX_LANES, SUBJECT_MIN, sameOrder, DATE_COL, AUTHOR_COL, SHA_COL, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, headWraps,
 } from "./layout";
 
 describe("moveTo", () => {
@@ -266,34 +266,44 @@ describe("free resize", () => {
 describe("rowColumns", () => {
   it("keeps every column when the width is unknown or wide", () => {
     expect(rowColumns(0, 42)).toEqual(ALL_COLUMNS);
-    expect(rowColumns(690, 42)).toMatchObject({ date: true, author: true, sha: true, pills: 2 });
+    expect(rowColumns(760, 42)).toMatchObject({ date: true, author: true, sha: true, pills: 2 });
   });
 
-  it("drops author, then date, then sha so the subject keeps its minimum", () => {
-    // A 2-column tile on a 1024px window: its rows are about 362px wide.
-    expect(rowColumns(362, 42)).toMatchObject({ date: false, author: false, sha: true, pills: 2 });
-    expect(rowColumns(470, 42)).toMatchObject({ date: true, author: false, sha: true });
+  it("drops the hash, then the date, then the author so the subject keeps its minimum", () => {
+    // A 2-column tile on a 1440px window: the hash goes first.
+    expect(rowColumns(540, 42)).toMatchObject({ date: true, author: true, sha: false });
+    expect(rowColumns(470, 42)).toMatchObject({ date: false, author: true, sha: false });
+    // A 2-column tile on a 1150px window keeps only the subject and one ref name.
+    expect(rowColumns(433, 42)).toMatchObject({ date: false, author: false, sha: false, pills: 1 });
     // The narrowest dragged tile keeps only the subject and folds extra pills into +N.
     expect(rowColumns(232, 28)).toMatchObject({ date: false, author: false, sha: false, pills: 1 });
   });
 
-  it("keeps every column while the subject has its 180px beside date 64, author 96 and hash 62", () => {
-    expect([DATE_COL, AUTHOR_COL, SHA_COL]).toEqual([64, 96, 62]);
-    // Row padding 6, the graph, a gap, then the three columns with a gap each.
-    const all = 6 + 42 + 8 + 180 + (64 + 8) + (96 + 8) + (62 + 8);
-    expect(rowColumns(all, 42).author).toBe(true);
-    expect(rowColumns(all - 1, 42)).toMatchObject({ date: true, author: false, sha: true });
+  it("keeps every column while the subject has its 180px and one ref name beside date 64, author 96 and hash 62", () => {
+    expect([DATE_COL, AUTHOR_COL, SHA_COL, SUBJECT_MIN]).toEqual([64, 96, 62, 180]);
+    // Row padding 6, the graph, a gap, the subject, a pill at its floor (88 + icon 21 + gap 7), then the three columns.
+    const all = 6 + 42 + 8 + 180 + (88 + 21 + 7) + (64 + 8) + (96 + 8) + (62 + 8);
+    expect(rowColumns(all, 42).sha).toBe(true);
+    expect(rowColumns(all - 1, 42)).toMatchObject({ date: true, author: true, sha: false });
+  });
+
+  it("leaves the subject its minimum beside the widest ref name it allows", () => {
+    for (const w of [540, 600, 700]) {
+      const f = rowColumns(w, 42);
+      const desc = w - 6 - 42 - 8 - (f.date ? 72 : 0) - (f.author ? 104 : 0) - (f.sha ? 70 : 0);
+      expect(desc - (f.pillPx + 21 + 7)).toBeGreaterThanOrEqual(SUBJECT_MIN);
+    }
   });
 
   it("drops columns earlier at a larger font size", () => {
-    expect(rowColumns(560, 42).author).toBe(true);
-    expect(rowColumns(560, 42, 18 / 14).author).toBe(false);
+    expect(rowColumns(640, 42).sha).toBe(true);
+    expect(rowColumns(640, 42, 18 / 14)).toMatchObject({ date: false, author: true, sha: false });
   });
 
   it("gives the subject the width a narrower graph column frees", () => {
-    // A 1-lane repo's column (17 * 2 + 4 + 4 = 42) instead of its old lanes + 1 (17 * 6 = 102) keeps the author column.
-    expect(rowColumns(500, 102).author).toBe(false);
-    expect(rowColumns(500, 42).author).toBe(true);
+    // A 1-lane repo's column (17 * 2 + 4 + 4 = 42) instead of its old lanes + 1 (17 * 6 = 102) keeps the date column.
+    expect(rowColumns(560, 102).date).toBe(false);
+    expect(rowColumns(560, 42).date).toBe(true);
   });
 
   it("caps a ref name at about 40% of the description column, in steps", () => {
@@ -303,11 +313,15 @@ describe("rowColumns", () => {
     // 1160 - 6 - 42 - 8 - (64 + 96 + 62 + 24) = 858px of description; 40% of it, less the icon cell and borders.
     expect(wide.pillPx).toBe(320);
     expect(wide.pillPx % 8).toBe(0);
-    // A narrow tile still keeps about 11 letters (origin/main) of a name; the tile leaves it to CSS to cut the end.
+    // Two names on a row share what the subject leaves.
+    expect(wide.pairPx).toBe(288);
+    // A narrow tile still keeps about 11 letters (origin/main) of a name, unless the subject's 8ch would not fit beside
+    // it: then the name gets what is left, so the tile cuts it rather than CSS.
     expect(rowColumns(232, 28).pillPx).toBe(88);
-    expect(rowColumns(232, 28).pillPx).toBeLessThan(PILL_CUT_PX);
-    expect(rowColumns(232, 28, 18 / 14).pillPx).toBe(113);
+    expect(rowColumns(232, 28, 18 / 14).pillPx).toBe(190 - 82 - 36);
+    expect(rowColumns(283, 110).pillPx).toBe(283 - 6 - 110 - 8 - 64 - 28);
     expect(sameColumns(wide, { ...wide, pillPx: wide.pillPx + 8 })).toBe(false);
+    expect(sameColumns(wide, { ...wide, pairPx: wide.pairPx + 8 })).toBe(false);
   });
 
   it("keeps the ref name cap while the graph column follows the scroll", () => {

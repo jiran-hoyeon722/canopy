@@ -85,9 +85,10 @@ describe("pill sizing in a crowded row", () => {
     // The cap is the tile's --pill-max (none in a narrow tile), the same width its names are cut to fit; no size
     // container on every row, which re-resolved every row's style whenever the graph column moved.
     expect(rule(".desc")["container-type"]).toBeUndefined();
-    expect(rule(".pill-label")["max-width"]).toBe("var(--pill-max, none)");
+    expect(rule(".pill-text")["max-width"]).toBe("var(--pill-max, none)");
+    expect(rule(".pill.pair > .pill-text")["max-width"]).toBe("var(--pill-pair-max, var(--pill-max, none))");
     // A short name holds its width; the remote's name beside it is what gives way.
-    expect(rule(".pill.short > .pill-label")["flex-shrink"]).toBe("0");
+    expect(rule(".pill.short .pill-label")["flex-shrink"]).toBe("0");
     expect(rule(".pill-label")["text-overflow"]).toBe("ellipsis");
   });
 
@@ -113,9 +114,10 @@ describe("pill sizing in a crowded row", () => {
     expect(rule(".pill.head")["min-width"]).toBeUndefined();
     expect(rule(".pill.head:not(.short)")["min-width"]).toBe(`min(calc(${cell} + ${pad} + 7ch), 50%)`);
     expect(rule(".pill.head.short")["min-width"]).toBe("0");
-    const twin = flex(rule(".pill-twin").flex);
-    expect(twin.shrink).toBeGreaterThan(1);
-    expect(rule(".pill-twin")["min-width"]).toBe("0");
+    // The remote's name never shows in part: it does not shrink, and wraps onto a line the pill's height hides.
+    expect(rule(".pill-twin").flex).toBe("none");
+    expect(rule(".pill-text")["flex-wrap"]).toBe("wrap");
+    expect(rule(".pill-text").overflow).toBe("hidden");
     // The remote's name reads as secondary even beside a bold HEAD name.
     expect(rule(".pill-twin")["font-weight"]).toBe("400");
   });
@@ -134,28 +136,39 @@ describe("shortenRef", () => {
 
   it("leaves a name that fits alone", () => {
     expect(shortenRef("develop", upTo(10))).toBe("develop");
-    expect(shortenRef(dep, upTo(dep.length))).toBe(dep);
+    expect(shortenRef(dep, upTo(dep.length), true)).toBe(dep);
     // Fitting by a single letter still keeps it whole: the cut follows what fits, not a letter estimate.
     expect(shortenRef("feat/slider-commit-latest-value", upTo(31))).toBe("feat/slider-commit-latest-value");
   });
 
   it("drops inner folders, keeping the remote, the first folder and the last segment", () => {
-    expect(shortenRef(dep, upTo(44))).toBe("origin/dependabot/…/npm-security-678b280d76");
-    expect(shortenRef(dep, upTo(40))).toBe("origin/…/npm-security-678b280d76");
+    expect(shortenRef(dep, upTo(44), true)).toBe("origin/dependabot/…/npm-security-678b280d76");
+    expect(shortenRef(dep, upTo(40), true)).toBe("origin/…/npm-security-678b280d76");
   });
 
   it("keeps the words at the start of a last segment too long to keep whole, not its hash", () => {
-    expect(shortenRef(dep, upTo(20))).toBe("origin/…/npm-securi…");
-    // About what a 1.29x font leaves: a stub of the last segment says less than its folders, so the end is cut instead.
-    const s = shortenRef(dep, upTo(16));
-    expect(s).toBe("origin/dependab…");
-    expect(s).not.toMatch(/678b|80d76/);
+    expect(shortenRef(dep, upTo(20), true)).toBe("origin/…/npm-securi…");
+    // A narrow tile cuts by the same rule: the remote and the last segment's start, never the folders' start.
+    const s = shortenRef(dep, upTo(16), true);
+    expect(s).toBe("origin/…/npm-se…");
+    expect(s).not.toMatch(/dependab|678b|80d76/);
+  });
+
+  it("cuts both ends of the whole name only when not even the remote and a letter fit", () => {
+    expect(shortenRef(dep, upTo(9), true)).toBe("orig…0d76");
   });
 
   it("keeps the slash before a cut last segment", () => {
-    expect(shortenRef("origin/feat/provider-sso", upTo(18))).toBe("origin/…/provider…");
-    expect(shortenRef("origin/feat/provider", upTo(16))).toBe("origin/feat/pro…");
-    expect(shortenRef("origin/feat/provider", upTo(17))).toBe("origin/…/provider");
+    expect(shortenRef("origin/feat/provider-sso", upTo(18), true)).toBe("origin/…/provider…");
+    expect(shortenRef("origin/feat/provider", upTo(16), true)).toBe("origin/…/provid…");
+    expect(shortenRef("origin/feat/provider", upTo(17), true)).toBe("origin/…/provider");
+  });
+
+  it("drops a local name's first folder before cutting its last segment, but never a remote", () => {
+    expect(shortenRef("feature/task-12", upTo(10))).toBe("…/task-12");
+    expect(shortenRef("origin/task-12", upTo(10), true)).toBe("origin/ta…");
+    // Fewer than four letters after the first folder: the folder goes instead.
+    expect(shortenRef("feature/task-12", upTo(8))).toBe("…/task-…");
   });
 
   it("marks no dropped folder in a name with only one", () => {
