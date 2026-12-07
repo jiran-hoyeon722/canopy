@@ -19,6 +19,14 @@ describe("logKey", () => {
     expect(logKey(moved)).not.toBe(logKey(base));
     expect(logKey(repoLog([commit("c", ["b"], 3), ...base.commits]))).not.toBe(logKey(base));
   });
+
+  it("changes when only the remote's web page does (`git remote set-url` moves no ref)", () => {
+    const base = repoLog([commit("a", [], 1, [main])]);
+    const web = { ...base, webUrl: "https://github.com/me/repo" };
+    expect(logKey(web)).not.toBe(logKey(base));
+    expect(logKey({ ...web, webUrl: "https://gitlab.com/me/repo" })).not.toBe(logKey(web));
+    expect(logKey({ ...web, defaultBranch: "main" })).not.toBe(logKey(web));
+  });
 });
 
 describe("diffLogs", () => {

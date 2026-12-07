@@ -4,7 +4,7 @@ import type { GitRef, RepoLog } from "./git";
 export function logKey(d: RepoLog | undefined): string {
   if (!d) return "";
   const refs = d.commits.map((c) => (c.refs.length ? `${c.sha}:${c.refs.map((r) => `${r.kind}/${r.name}${r.isHead ? "*" : ""}`).join(",")}` : "")).join(";");
-  return [d.head, d.branch, d.fingerprint, d.uncommitted, d.ahead, d.behind, d.commits.length, d.commits[0]?.sha, refs].join("|");
+  return [d.head, d.branch, d.fingerprint, d.uncommitted, d.ahead, d.behind, d.commits.length, d.commits[0]?.sha, d.webUrl, d.webRemote, d.defaultBranch, refs].join("|");
 }
 
 export interface LogChange {

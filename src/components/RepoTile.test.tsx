@@ -2052,3 +2052,115 @@ describe("moveView", () => {
     expect(view.top).toBe(72);
   });
 });
+
+describe("RepoTile web links and copy items", () => {
+  const feat = { name: "feat/x", kind: "local" as const, isHead: false };
+  const upstream = { name: "upstream/fix", kind: "remote" as const, isHead: false };
+  const withWeb = (webUrl?: string, extra: { webRemote?: string; defaultBranch?: string } = {}) => state({ ...repoLog([
+    commit("ccccccc1", ["bbbbbbb1"], 300, [main], "세 번째 커밋"),
+    commit("bbbbbbb1", ["aaaaaaa1"], 200, [feat, upstream], "두 번째 커밋"),
+    commit("aaaaaaa1", [], 100, [], "첫 커밋"),
+  ]), ...(webUrl ? { webUrl, ...extra } : {}) });
+  const renderTile = (log: LogState) => {
+    const onOpenWeb = vi.fn();
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    render(<RepoTile repo={{ path: "/w/sample", name: "sample", kind: "repo", linkedTo: null }} maxed={false} showRemote freshCount={0} fetching={false}
+      onToggleMax={vi.fn()} onMarkSeen={vi.fn()} onRefresh={vi.fn()} onFetch={vi.fn()} onOpenDiff={vi.fn()} onOpenWeb={onOpenWeb} log={log} />);
+    return { onOpenWeb, writeText };
+  };
+  const items = () => screen.getAllByRole("menuitem").map((b) => b.textContent);
+  const pill = (name: string) => [...document.querySelectorAll<HTMLElement>(".pill")].find((p) => p.textContent?.startsWith(name))!;
+
+  it("opens the repo page from the header with a host-named label", () => {
+    const { onOpenWeb } = renderTile(withWeb("https://gitlab.com/g/repo"));
+    fireEvent.click(screen.getByRole("button", { name: "GitLab에서 열기" }));
+    expect(onOpenWeb).toHaveBeenCalledWith("https://gitlab.com/g/repo", "https://gitlab.com/g/repo");
+  });
+
+  it("offers copy items and the commit page on a commit", () => {
+    const { onOpenWeb, writeText } = renderTile(withWeb("https://github.com/me/repo"));
+    fireEvent.contextMenu(row("첫 커밋"), { clientX: 10, clientY: 10 });
+    expect(items()).toEqual(expect.arrayContaining(["커밋 해시 복사", "짧은 해시 복사", "커밋 메시지 복사", "커밋 링크 복사", "이 커밋을 웹에서 열기"]));
+    fireEvent.click(screen.getByRole("menuitem", { name: "커밋 메시지 복사" }));
+    expect(writeText).toHaveBeenLastCalledWith("첫 커밋");
+    expect(screen.getByRole("menuitem", { name: "복사됨 ✓" })).toBeTruthy();
+    cleanup();
+
+    const again = renderTile(withWeb("https://github.com/me/repo"));
+    fireEvent.contextMenu(row("첫 커밋"), { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "짧은 해시 복사" }));
+    expect(again.writeText).toHaveBeenLastCalledWith("aaaaaaa");
+    fireEvent.contextMenu(row("첫 커밋"), { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "커밋 링크 복사" }));
+    expect(again.writeText).toHaveBeenLastCalledWith("https://github.com/me/repo/commit/aaaaaaa1");
+    fireEvent.contextMenu(row("첫 커밋"), { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "이 커밋을 웹에서 열기" }));
+    expect(again.onOpenWeb).toHaveBeenCalledWith("https://github.com/me/repo/commit/aaaaaaa1", "https://github.com/me/repo");
+    expect(onOpenWeb).not.toHaveBeenCalled();
+  });
+
+  it("leaves out link items when the remote has no web page", () => {
+    renderTile(withWeb());
+    expect(screen.queryByRole("button", { name: /에서 열기$/ })).toBeNull();
+    fireEvent.contextMenu(row("첫 커밋"), { clientX: 10, clientY: 10 });
+    expect(items()).not.toContain("커밋 링크 복사");
+    expect(items()).not.toContain("이 커밋을 웹에서 열기");
+    expect(items()).toContain("커밋 메시지 복사");
+  });
+
+  it("gives a branch pill its own menu with copy and compare", () => {
+    const { onOpenWeb, writeText } = renderTile(withWeb("https://github.com/me/repo"));
+    fireEvent.contextMenu(pill("feat/x"), { clientX: 10, clientY: 10 });
+    expect(screen.getByRole("menu").querySelector(".menu-head")?.textContent).toBe("feat/x · bbbbbbb");
+    expect(items().slice(0, 2)).toEqual(["브랜치 이름 복사", "브랜치 비교·PR 만들기"]);
+    expect(items()).toContain("커밋 해시 복사");
+    fireEvent.click(screen.getByRole("menuitem", { name: "브랜치 비교·PR 만들기" }));
+    expect(onOpenWeb).toHaveBeenCalledWith("https://github.com/me/repo/compare/feat/x?expand=1", "https://github.com/me/repo");
+    fireEvent.contextMenu(pill("feat/x"), { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "브랜치 이름 복사" }));
+    expect(writeText).toHaveBeenLastCalledWith("feat/x");
+  });
+
+  it("hides compare for another remote's branch and for an unknown host", () => {
+    renderTile(withWeb("https://github.com/me/repo"));
+    fireEvent.contextMenu(pill("upstream/fix"), { clientX: 10, clientY: 10 });
+    expect(items()).toContain("브랜치 이름 복사");
+    expect(items()).not.toContain("브랜치 비교·PR 만들기");
+    cleanup();
+    renderTile(withWeb("https://git.example.com/me/repo"));
+    fireEvent.contextMenu(pill("feat/x"), { clientX: 10, clientY: 10 });
+    expect(items()).not.toContain("브랜치 비교·PR 만들기");
+  });
+
+  it("maps the pills of the remote the page comes from, even when it is not origin", () => {
+    const { onOpenWeb } = renderTile(withWeb("https://github.com/up/repo", { webRemote: "upstream" }));
+    fireEvent.contextMenu(pill("upstream/fix"), { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "브랜치 비교·PR 만들기" }));
+    expect(onOpenWeb).toHaveBeenCalledWith("https://github.com/up/repo/compare/fix?expand=1", "https://github.com/up/repo");
+  });
+
+  it("hides compare on the default branch", () => {
+    renderTile(withWeb("https://github.com/me/repo"));
+    fireEvent.contextMenu(pill("main"), { clientX: 10, clientY: 10 });
+    expect(items()).toContain("브랜치 이름 복사");
+    expect(items()).not.toContain("브랜치 비교·PR 만들기");
+    cleanup();
+    renderTile(withWeb("https://github.com/me/repo", { defaultBranch: "feat/x" }));
+    fireEvent.contextMenu(pill("feat/x"), { clientX: 10, clientY: 10 });
+    expect(items()).not.toContain("브랜치 비교·PR 만들기");
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    fireEvent.contextMenu(pill("main"), { clientX: 10, clientY: 10 });
+    expect(items()).toContain("브랜치 비교·PR 만들기");
+  });
+
+  it("copies a branch name on ⌥-click without selecting the row", () => {
+    const { writeText } = renderTile(withWeb("https://github.com/me/repo"));
+    fireEvent.click(pill("feat/x"), { altKey: true });
+    expect(writeText).toHaveBeenLastCalledWith("feat/x");
+    expect(screen.getByText("브랜치 이름을 복사했습니다: feat/x")).toBeTruthy();
+    expect(row("두 번째 커밋").getAttribute("aria-selected")).toBe("false");
+    fireEvent.click(pill("feat/x"));
+    expect(row("두 번째 커밋").getAttribute("aria-selected")).toBe("true");
+  });
+});
