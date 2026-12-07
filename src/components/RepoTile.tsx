@@ -1248,7 +1248,8 @@ function RepoTileImpl({
     focusRow(next);
     // The open detail follows the cursor, as in Git Graph; a comparison stays put.
     if (sel.a && !sel.b && !sel.pinned) {
-      keyedSel.current = true;
+      // Landing on the row already selected changes nothing, so no diff effect would clear the flag.
+      if (next !== sel.a) keyedSel.current = true;
       select({ a: next, b: null });
     }
   };
