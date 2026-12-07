@@ -45,11 +45,13 @@ export const pillMoved = (p: Pill, moved: Set<string>) => moved.has(p.label) || 
 // A long ref name that does not fit, cut in the middle so it keeps where it lives (the remote and the first folder) and
 // what it is about: origin/dependabot/npm_and_yarn/npm-security-678b280d76 → origin/dependabot/…/npm-security-678b280d76.
 // Folders go from the inside out; when even origin/…/<last> does not fit, the last segment keeps its start (the words)
-// rather than its end (often a hash): origin/…/npm-security-6…. A name without folders keeps both ends.
+// rather than its end (often a hash): origin/…/npm-security-6…. The same rule holds at every width, so a narrow tile
+// never shows the folders in place of the last segment. A local name may drop its first folder too (feature/task-12 →
+// …/task-12); a remote one always keeps its remote. A name without folders keeps both ends.
 // `fits` says whether a candidate fits the room, so the cut follows the width the text really takes.
-const MIN_TAIL = 8;
+const MIN_LAST = 4;
 
-export function shortenRef(name: string, fits: (s: string) => boolean): string {
+export function shortenRef(name: string, fits: (s: string) => boolean, remote = false): string {
   if (fits(name)) return name;
   const segs = name.split("/");
   const last = segs[segs.length - 1];
@@ -57,6 +59,7 @@ export function shortenRef(name: string, fits: (s: string) => boolean): string {
     const cut = `${segs.slice(0, k).join("/")}/…/${last}`;
     if (fits(cut)) return cut;
   }
+  if (!remote && segs.length > 1 && fits(`…/${last}`)) return `…/${last}`;
   const longest = (make: (n: number) => string, max: number) => {
     let lo = 1;
     let hi = max;
@@ -68,11 +71,14 @@ export function shortenRef(name: string, fits: (s: string) => boolean): string {
     return make(lo);
   };
   const lead = segs.length > 2 ? `${segs[0]}/…/` : `${segs[0]}/`;
-  if (segs.length > 1) {
-    const cut = longest((n) => `${lead}${last.slice(0, n)}…`, last.length - 1);
-    // Fewer than a word's worth of the last segment says less than the folders in front of it: cut the end instead.
-    if (segs.length === 2 || cut.length - lead.length - 1 >= MIN_TAIL) return cut;
-    return longest((n) => `${name.slice(0, n)}…`, name.length - 1);
+  const cutLast = (at: string) => longest((n) => `${at}${last.slice(0, n)}…`, last.length - 1);
+  if (segs.length > 1 && last.length > 1) {
+    // A local name's first folder is worth less than a few letters of its last segment.
+    if (fits(`${lead}${last[0]}…`)) {
+      const cut = cutLast(lead);
+      if (remote || cut.length - lead.length - 1 >= MIN_LAST) return cut;
+    }
+    if (!remote && fits(`…/${last[0]}…`)) return cutLast("…/");
   }
   return longest((n) => `${name.slice(0, Math.ceil(n / 2))}…${name.slice(name.length - Math.floor(n / 2))}`, name.length - 1);
 }

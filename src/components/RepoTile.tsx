@@ -17,7 +17,7 @@ import { canObserveSize, observeSize } from "../lib/resize";
 import { anchorSlack, anchoredScrollTop, centerScrollTop, clampMenu, glideFrom, graphRows, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { josa, particle } from "../lib/josa";
-import { ALL_COLUMNS, AUTHOR_COL, bodyPx, DATE_COL, fitSpan, GRAPH_MAX_LANES, graphColumn, graphWidth, GRID_GAP, headWraps, HEAD_WRAP_H, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, PILL_CUT_PX, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SHA_COL, SUB_COLS, sizeLabel, TILE_CHROME, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
+import { ALL_COLUMNS, AUTHOR_COL, bodyPx, DATE_COL, fitSpan, GRAPH_MAX_LANES, graphColumn, graphWidth, GRID_GAP, headWraps, HEAD_WRAP_H, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SHA_COL, SUB_COLS, sizeLabel, TILE_CHROME, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
 import type { ResizeAxis } from "../hooks/useTileResize";
 import { packedSpan } from "../hooks/usePackedGrid";
 import { highlightRanges, type TileHits } from "../lib/search";
@@ -186,7 +186,7 @@ interface RowContentProps {
   showRemote: boolean;
   detached: boolean;
   fit: RowColumns;
-  cutRef: (label: string, head: boolean) => string;
+  cutRef: CutRef;
   color: string;
   flashRefs: Set<string>;
   terms: string[];
@@ -196,7 +196,9 @@ interface RowContentProps {
   onLess: (sha: string) => void;
 }
 
-const keepRef = (label: string) => label;
+// The name as it fits the pill's cap, and whether the remote's name still fits whole beside it.
+type CutRef = (p: Pill, pair: boolean) => { text: string; twin: boolean };
+const keepRef: CutRef = (p) => ({ text: p.label, twin: true });
 let sansFamily = "";
 // The family ref names are set in, read once: canvas measuring takes no CSS variables.
 const pillFamily = () => (sansFamily ||= getComputedStyle(document.body).fontFamily || "sans-serif");
@@ -207,14 +209,17 @@ const sameCommit = (a: Commit, b: Commit) =>
   a === b || (a.sha === b.sha && a.subject === b.subject && a.author === b.author && a.time === b.time && sameRefs(a.refs, b.refs));
 
 // The lane-coloured icon cell, the name, and the remote's name when local and remote sit on one commit.
-function PillBody({ p, showRemote, cutRef = keepRef }: { p: Pill; showRemote: boolean; cutRef?: (label: string, head: boolean) => string }) {
+function PillBody({ p, showRemote, cutRef = keepRef, pair = false }: { p: Pill; showRemote: boolean; cutRef?: CutRef; pair?: boolean }) {
+  const cut = cutRef(p, pair);
   return (
     <>
       <span className="pill-icon" aria-hidden="true"><RefIcon name={p.kind === "tag" ? "tag" : "branch"} /></span>
-      <span className="pill-label">{cutRef(p.label, p.isHead)}</span>
-      {p.remote && showRemote && (
-        <span className="pill-twin" aria-label={`${josa(p.remote, "와/과")} 같은 커밋`}><span>{p.remote.slice(0, p.remote.indexOf("/"))}</span></span>
-      )}
+      <span className="pill-text">
+        <span className="pill-label">{cut.text}</span>
+        {p.remote && showRemote && cut.twin && (
+          <span className="pill-twin" aria-label={`${josa(p.remote, "와/과")} 같은 커밋`}>{p.remote.slice(0, p.remote.indexOf("/"))}</span>
+        )}
+      </span>
     </>
   );
 }
@@ -229,8 +234,8 @@ const RowContent = memo(function RowContent({ c, isWt, showRemote, detached, fit
       <span className="desc">
         {shown.map((p) => (
           <span key={p.key} title={p.key === HEAD_PILL ? "분리된 HEAD: 지금 체크아웃된 커밋" : p.remote && showRemote ? `${p.label} · ${josa(p.remote, "와/과")} 같은 커밋` : p.label}
-            className={`pill pill-${p.kind}${p.isHead ? " head" : ""}${p.label.length <= SHORT_PILL ? " short" : ""}${pillMoved(p, flashRefs) ? " pill-flash" : ""}`} style={{ ["--c" as string]: color }}>
-            <PillBody p={p} showRemote={showRemote} cutRef={cutRef} />
+            className={`pill pill-${p.kind}${p.isHead ? " head" : ""}${p.label.length <= SHORT_PILL ? " short" : ""}${shown.length > 1 ? " pair" : ""}${pillMoved(p, flashRefs) ? " pill-flash" : ""}`} style={{ ["--c" as string]: color }}>
+            <PillBody p={p} showRemote={showRemote} cutRef={cutRef} pair={shown.length > 1} />
           </span>
         ))}
         {hidden.length > 0 && (
@@ -1244,16 +1249,22 @@ function RepoTileImpl({
   const fit = fitCols;
   const dense = ROW < baseRow;
   // A ref name that would overflow its cap is cut in the middle by the width its text really takes (as measured by a
-  // canvas, in the font it is set in); where nothing can be measured, CSS's trailing ellipsis is left to cut it.
-  const cutRef = useMemo(() => {
-    if (!(fit.pillPx >= PILL_CUT_PX * fontScale) || !Number.isFinite(fit.pillPx)) return keepRef;
+  // canvas, in the font it is set in), at every tile width; only where nothing can be measured does CSS's trailing
+  // ellipsis cut it.
+  const cutRef = useMemo((): CutRef => {
+    if (!Number.isFinite(fit.pillPx)) return keepRef;
     const size = (dense ? 12 : 13) * fontScale;
-    const room = fit.pillPx - 9 * fontScale - 1;
-    return (label: string, head: boolean) => {
-      const font = `${head ? 600 : 400} ${size}px ${pillFamily()}`;
-      return shortenRef(label, (t) => (textWidth(t, font) ?? 0) <= room);
+    const pad = 9 * fontScale + 1;
+    return (p, pair) => {
+      const font = `${p.isHead ? 600 : 400} ${size}px ${pillFamily()}`;
+      const room = (pair ? fit.pairPx : fit.pillPx) - pad;
+      const text = shortenRef(p.label, (t) => (textWidth(t, font) ?? 0) <= room, p.kind === "remote");
+      if (!p.remote) return { text, twin: false };
+      // The remote's name shows whole or not at all: only when the name was not cut and it still fits beside it.
+      const twinW = textWidth(p.remote.slice(0, p.remote.indexOf("/")), `400 ${size}px ${pillFamily()}`);
+      return { text, twin: twinW === null || (text === p.label && (textWidth(text, font) ?? 0) + twinW + pad + 1 <= room) };
     };
-  }, [fit.pillPx, fontScale, dense]);
+  }, [fit.pillPx, fit.pairPx, fontScale, dense]);
   const stacked = !fit.date && !fit.author;
   // Read once per change to what the open detail shows, not per frame: each side is laid out at its own height
   // (.detail-meta / .detail-files), so their scroll heights are what they need. While the file list loads the panel keeps
@@ -1640,7 +1651,7 @@ function RepoTileImpl({
       style={{
         ["--row-h" as string]: `${ROW}px`,
         ["--graph-w" as string]: `${graphW}px`,
-        ...(Number.isFinite(fit.pillPx) ? { ["--pill-max" as string]: `${fit.pillPx}px` } : {}),
+        ...(Number.isFinite(fit.pillPx) ? { ["--pill-max" as string]: `${fit.pillPx}px`, ["--pill-pair-max" as string]: `${fit.pairPx}px` } : {}),
         ...(maxed ? {} : {
           ["--col-span" as string]: colSpan, ["--body-h" as string]: `${bodyH}px`, ["--detail-h" as string]: `${detailOpen ? detailH : 0}px`,
           gridColumn: "var(--pack-col, auto) / span var(--pack-span, var(--col-span))",
@@ -1716,7 +1727,7 @@ function RepoTileImpl({
             </button>
             {!maxed && onResize && (
               customW || customH ? (
-                <button className="icon-btn on" aria-label={`직접 조절한 크기 되돌리기 (현재 직접, 기본 ${sizeLabel(size)})`} data-tip={`직접 조절한 크기를 ${josa(sizeLabel(size), "로/으로")} 되돌리기`}
+                <button className="icon-btn custom-size" aria-label={`직접 조절한 크기 되돌리기 (현재 직접, 기본 ${sizeLabel(size)})`} data-tip={`직접 조절한 크기를 ${josa(sizeLabel(size), "로/으로")} 되돌리기`}
                   onClick={() => onResizeFree ? onResizeFree(repo.path, { w: null, h: null }) : onResize(repo.path, size)}>
                   <Icon name="tileSize" />
                 </button>

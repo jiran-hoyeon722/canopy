@@ -1067,8 +1067,8 @@ describe("RepoTile layout controls", () => {
     const onResize = vi.fn();
     renderTile({ size: "normal", customW: true, onResize, onResizeFree, onResizeStart: vi.fn() });
     const btn = screen.getByRole("button", { name: /직접 조절한 크기 되돌리기/ });
-    // An icon like the other tools, lit while the size is a dragged one.
-    expect(btn.className).toBe("icon-btn on");
+    // An icon as quiet as the other tools, marked by a dot rather than lit in the accent colour.
+    expect(btn.className).toBe("icon-btn custom-size");
     expect(btn.querySelector("svg")).not.toBeNull();
     expect(btn.textContent).toBe("");
     fireEvent.click(btn);
@@ -1196,10 +1196,15 @@ describe("RepoTile narrow layout", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("picks its columns from its own width, not the board's column count", () => {
-    width = 362;
+    width = 540;
     const { container } = render(<RepoTile {...props} log={state(base)} />);
-    expect(heads(container)).toEqual(["", "설명", "날짜", "커밋"]);
+    // The hash goes first, so the subject keeps its 24 letters beside a ref name.
+    expect(heads(container)).toEqual(["", "설명", "날짜", "작성자"]);
     expect(container.querySelector(".commit-row")!.children).toHaveLength(4);
+    cleanup();
+    width = 362;
+    const narrow = render(<RepoTile {...props} log={state(base)} />);
+    expect(heads(narrow.container)).toEqual(["", "설명"]);
   });
 
   it("keeps every column in a wide tile", () => {
@@ -1236,7 +1241,7 @@ describe("RepoTile narrow layout", () => {
   });
 
   it("keeps a short pill whole and lets the long HEAD pill give way", () => {
-    width = 700;
+    width = 800;
     const refs = [{ name: "feature/JIRA-1234-long-name", kind: "local" as const, isHead: true }, { ...main, isHead: false }];
     const log = repoLog([commit("ccccccc1", [], 300, refs, "one")]);
     const { container } = render(<RepoTile {...props} log={state(log)} />);
@@ -1269,7 +1274,7 @@ describe("RepoTile narrow layout", () => {
   });
 
   it("does not give a remote-only pill the icon's no-shrink class", () => {
-    width = 700;
+    width = 800;
     const refs = [
       { ...main }, { name: "origin/main", kind: "remote" as const, isHead: false },
       { name: "origin/feature", kind: "remote" as const, isHead: false },
@@ -1301,7 +1306,7 @@ describe("RepoTile narrow layout", () => {
   });
 
   it("picks 과 or 와 by how the remote name ends", () => {
-    width = 700;
+    width = 800;
     const refs = [
       { ...main }, { name: "origin/main", kind: "remote" as const, isHead: false },
       { name: "release/2.4", kind: "local" as const, isHead: false }, { name: "origin/release/2.4", kind: "remote" as const, isHead: false },
@@ -1858,7 +1863,7 @@ describe("RepoTile measured by the shared ResizeObserver", () => {
   it("picks its columns and header wrap from the reported sizes without reading the DOM", () => {
     const view = render(<RepoTile {...props} log={state(base)} />);
     report(view.container, { body: 362, line: 346, tools: 180 });
-    expect(heads(view.container)).toEqual(["", "설명", "날짜", "커밋"]);
+    expect(heads(view.container)).toEqual(["", "설명"]);
     expect(view.container.querySelector(".tile-line")!.classList.contains("wrap")).toBe(true);
     report(view.container, { body: 700, line: 684, tools: 180 });
     expect(heads(view.container).slice(1)).toEqual(["설명", "날짜", "작성자", "커밋"]);
@@ -1915,7 +1920,7 @@ describe("RepoTile measured by the shared ResizeObserver", () => {
     const far = render(<RepoTile {...props} repo={{ ...props.repo, path: "/w/far" }} log={state(base)} />);
     // Only its own box is laid out.
     act(() => deliver([size(tileOf(far.container), 378)]));
-    expect(heads(far.container)).toEqual(["", "설명", "날짜", "커밋"]);
+    expect(heads(far.container)).toEqual(["", "설명"]);
     expect(far.container.querySelector(".tile-line")!.classList.contains("wrap")).toBe(true);
     // Widened while still far: it follows its own width.
     act(() => deliver([size(tileOf(far.container), 716)]));
