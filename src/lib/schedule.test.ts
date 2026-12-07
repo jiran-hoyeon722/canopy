@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createKeyedThrottle, createSemaphore, createStagger, dueForFetch, firstRoundStart, MAX_JITTER_MS, normalizeInterval, randomJitter, visibleFirst } from "./schedule";
+import { createFrameQueue, createKeyedThrottle, createSemaphore, createStagger, dueForFetch, firstRoundStart, MAX_JITTER_MS, normalizeInterval, randomJitter, visibleFirst } from "./schedule";
 
 describe("fetch interval setting", () => {
   it("defaults to 5 minutes for unknown stored values", () => {
@@ -130,5 +130,24 @@ describe("createSemaphore", () => {
     await expect(sem.run(async () => { throw new Error("x"); })).rejects.toThrow("x");
     await expect(sem.run(async () => 1)).resolves.toBe(1);
     expect(sem.active).toBe(0);
+  });
+});
+
+describe("createFrameQueue", () => {
+  it("runs the first call at once and each later one in a frame of its own", () => {
+    const frames: (() => void)[] = [];
+    const enqueue = createFrameQueue((cb) => frames.push(cb));
+    const ran: string[] = [];
+    ["a", "b", "c"].forEach((k) => enqueue(() => ran.push(k)));
+    expect(ran).toEqual(["a"]);
+    frames.shift()!();
+    expect(ran).toEqual(["a", "b"]);
+    frames.shift()!();
+    expect(ran).toEqual(["a", "b", "c"]);
+    // The frame after the last finds the queue empty and stops; the next call runs at once.
+    frames.shift()!();
+    expect(frames).toHaveLength(0);
+    enqueue(() => ran.push("d"));
+    expect(ran).toEqual(["a", "b", "c", "d"]);
   });
 });

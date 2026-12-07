@@ -228,7 +228,9 @@ export function useBoard() {
     setScanProgress(null);
     setSyncedAt(Date.now());
     setSyncing(false);
-    setSortEpoch((n) => n + 1);
+    // The logs above landed as transitions; as one too, the new epoch commits with them, so the order it takes sees
+    // every log instead of sorting the last one to come in as if it had no commits.
+    startTransition(() => setSortEpoch((n) => n + 1));
   }, [scan, loadLog]);
 
   // The 2-minute safety net only compares ref hashes of the repos already on the board; walking the folders is the slower rescan below.

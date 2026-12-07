@@ -9,10 +9,11 @@ import { DETACHED, diffLogs, hasChange } from "../lib/logdiff";
 import { childRow, clampRow, isTypingTarget, parentRow } from "../lib/nav";
 import { HEAD_PILL, pillMoved, splitPills, toPills, type Pill } from "../lib/pills";
 import { rangeDiff } from "../lib/range";
-import { createStagger } from "../lib/schedule";
+import { createFrameQueue, createStagger } from "../lib/schedule";
 import { FAST_MS } from "../lib/flip";
 import { minuteClock, useClockWhile } from "../lib/clock";
 import { observeIntersection } from "../lib/intersection";
+import { canObserveSize, observeSize } from "../lib/resize";
 import { anchorSlack, anchoredScrollTop, centerScrollTop, clampMenu, glideFrom, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { josa, particle } from "../lib/josa";
@@ -58,8 +59,15 @@ export const HEAD_EVENT = "rgb-head";
 
 // Shared by every tile: a fetch-all that updates many repos animates at most three of them.
 const rowSlots = createStagger(3, 80, 1_000);
+// Tiles coming near together (the board opening with its logs already read, a jump down the board) build their rows
+// one tile per frame: all at once made one long task of every tile's rows, layout and paint.
+const nearTurns = createFrameQueue();
 // .tile-body's padding-bottom in styles.css.
 const BODY_PAD = 8;
+// How much narrower than its tile a tile's body and header line are, and how wide each kind of tool row is, learned
+// from the tiles laid out on screen: every tile has the same frame. content-visibility skips laying out a far tile's
+// contents, so the observer reports only its outer box; this turns that width into its columns and header wrap.
+const learned = { body: NaN, line: NaN, tools: new Map<string, number>() };
 
 const reducedMotion = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -333,6 +341,8 @@ function RepoTileImpl({
   menuNow.current = menu;
   // A tile far below the fold renders no rows until it nears the viewport; 62 tiles x 200 rows is ~160k DOM nodes.
   const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
+  // Where the observer last saw the tile; a turn to build rows that comes after it left again is skipped.
+  const wantNear = useRef(false);
   // Offscreen tiles skip the minute tick; their relative times catch up when they scroll back in.
   const [nowMs, refreshClock] = useClockWhile(minuteClock, visibleRef);
   // Maxed, or holding the search match the board steps to: it will scroll to its rows.
@@ -357,6 +367,10 @@ function RepoTileImpl({
   const [headWrap, setHeadWrap] = useState(false);
   const lineRef = useRef<HTMLDivElement>(null);
   const toolsRef = useRef<HTMLDivElement>(null);
+  // Widths the column and header decisions are made from, and the body's height for the row window, as the shared
+  // ResizeObserver last reported them (0 until then): a commit reads none of them from the DOM.
+  // bodyAt / lineAt: the tile width each was measured at; toolsKey: the set of tools toolsW was measured with.
+  const box = useRef({ tileW: 0, bodyW: 0, bodyAt: 0, viewH: 0, lineW: 0, lineAt: 0, toolsW: 0, toolsKey: "" });
   const hasGrip = !maxed && !!onDragStart;
   const gripRef = useRef(hasGrip);
   gripRef.current = hasGrip;
@@ -471,6 +485,13 @@ function RepoTileImpl({
     [later],
   );
 
+  // Where the body is scrolled to, as the last scroll event or scroll set from code left it: reading scrollTop in a
+  // commit would force a layout. Without ResizeObserver (jsdom) the body is read as before.
+  const scrollNow = () => (canObserveSize() ? scrolledTo.current : bodyRef.current?.scrollTop ?? 0);
+  const scrollBody = (body: HTMLElement, top: number) => {
+    body.scrollTop = top;
+    scrolledTo.current = top;
+  };
   // Set on the element directly: it must land before paint, in the same layout pass that sets scrollTop.
   const setSlack = useCallback((px: number) => {
     slackRef.current = px;
@@ -521,7 +542,8 @@ function RepoTileImpl({
   useLayoutEffect(() => {
     if (sel.a) return;
     if (slackRef.current) setSlack(0);
-    if ((bodyRef.current?.scrollTop ?? 0) < ROW) setPendingNew((p) => (p.length ? [] : p));
+    // pendingNew is read as it is when the detail closes.
+    if (pendingNew.length && scrollNow() < ROW) setPendingNew([]);
   }, [sel.a, ROW, setSlack]);
 
   // A density or 글자 크기 switch changes the row height; the next live update must anchor against the height on screen.
@@ -544,25 +566,34 @@ function RepoTileImpl({
     if (filterChanged) {
       quietDrop.current = true;
       setSlack(0);
-      body.scrollTop = 0;
+      scrollBody(body, 0);
       setPendingNew([]);
       return;
     }
 
     // Less than a row down still reads as the top: the new row slides in there instead of hiding behind a pill.
-    const atTop = body.scrollTop < ROW;
+    // The common case (at the top, nothing open) reads no layout; only an anchoring correction measures the body,
+    // all of it at once before the writes, and reads back where the webview actually put it.
+    const atTop = scrollNow() < ROW;
     const calm = atTop && !sel.a && !menu;
+    let top: number;
     if (!calm) {
-      const want = (sel.a ? rowAnchoredScrollTop(prev, next, body.scrollTop, body.clientHeight, sel.a) : null) ?? anchoredScrollTop(prev, next, body.scrollTop);
-      setSlack(anchorSlack(want, contentH(body), body.clientHeight, slackRef.current));
+      const was = body.scrollTop;
+      const viewH = body.clientHeight;
+      const content = contentH(body);
+      const want = (sel.a ? rowAnchoredScrollTop(prev, next, was, viewH, sel.a) : null) ?? anchoredScrollTop(prev, next, was);
+      setSlack(anchorSlack(want, content, viewH, slackRef.current));
       body.scrollTop = want;
-    } else if (visibleRef.current) {
-      const wtWas = prev.shas[0] === WORKTREE;
-      const wtIs = next.shas[0] === WORKTREE;
-      slideRows(slideDistance(prev, next), wtWas && wtIs, wtWas && !wtIs);
+      top = scrolledTo.current = body.scrollTop;
+    } else {
+      if (visibleRef.current) {
+        const wtWas = prev.shas[0] === WORKTREE;
+        const wtIs = next.shas[0] === WORKTREE;
+        slideRows(slideDistance(prev, next), wtWas && wtIs, wtWas && !wtIs);
+      }
+      top = scrollNow();
     }
     // Only rows that landed above the viewport get the "↑ 새 커밋" pill; the rest are on screen (or below) and just flash.
-    const top = body.scrollTop;
     const above = (sha: string) => {
       const j = next.shas.indexOf(sha);
       return j >= 0 && rowTop(next, j) < top;
@@ -621,7 +652,9 @@ function RepoTileImpl({
     const stop = observeIntersection(
       el,
       (entry) => {
-        if (entry.isIntersecting) return setNear(true);
+        wantNear.current = entry.isIntersecting;
+        // Where nothing is laid out (jsdom) there is no frame to spread over.
+        if (entry.isIntersecting) return canObserveSize() ? nearTurns(() => wantNear.current && setNear(true)) : setNear(true);
         // A tile set aside while another is maxed keeps its rows for when the board comes back.
         if (holdRows.current || searchHiddenRef.current || el.parentElement?.classList.contains("has-max") || el.contains(document.activeElement)) return;
         keptScroll.current = scrolledTo.current;
@@ -639,16 +672,28 @@ function RepoTileImpl({
   // Columns follow the tile's real width, so a narrow tile in any column count keeps its subject readable.
   // A tile the search hides measures 0 x 0, so it keeps its last columns and view (the ResizeObserver catches up on reveal);
   // hiding and showing it then re-renders nothing and forces no layout.
+  // Pure: the widths come from the ResizeObserver (read from the DOM only where there is none, as in jsdom).
   const measureCols = useCallback(() => {
     const el = bodyRef.current;
     if (!el || searchHiddenRef.current) return;
-    const next = rowColumns(el.clientWidth, fitInput.current.graphW, fitInput.current.fontScale);
-    setFitCols((cur) => (sameColumns(cur, next) ? cur : next));
     const line = lineRef.current;
     const tools = toolsRef.current;
+    const m = box.current;
+    if (!canObserveSize()) {
+      m.bodyW = el.clientWidth;
+      m.lineW = line?.clientWidth ?? 0;
+      m.toolsW = tools ? [...tools.children].reduce((w, c) => w + (c as HTMLElement).offsetWidth, 0) : 0;
+    }
+    // A part not measured at the tile's current width (never laid out, or skipped since) is taken from the tile's.
+    const fresh = (w: number, at: number, inset: number) => (at === m.tileW || !(m.tileW > 0) || Number.isNaN(inset) ? w : m.tileW - inset);
+    const key = toolsKey.current;
+    const bodyW = fresh(m.bodyW, m.bodyAt, learned.body);
+    const lineW = fresh(m.lineW, m.lineAt, learned.line);
+    const toolsW = m.toolsKey === key || !learned.tools.has(key) ? m.toolsW : learned.tools.get(key)!;
+    const next = rowColumns(bodyW, fitInput.current.graphW, fitInput.current.fontScale);
+    setFitCols((cur) => (sameColumns(cur, next) ? cur : next));
     if (!line || !tools) return;
-    const toolsW = [...tools.children].reduce((w, c) => w + (c as HTMLElement).offsetWidth, 0);
-    setHeadWrap(headWraps(line.clientWidth, toolsW, fitInput.current.fontScale, gripRef.current));
+    setHeadWrap(headWraps(lineW, toolsW, fitInput.current.fontScale, gripRef.current));
   }, []);
   // Graph geometry scales with the row, in Git Graph's proportions (lane 16, line 2, dot radius 4 at a 24px row).
   // Whole-pixel lane spacing keeps the 2px verticals sharp.
@@ -656,26 +701,71 @@ function RepoTileImpl({
   const strokeW = Math.max(2, Math.round(ROW / 12));
   const dotR = Math.round(ROW / 3) / 2;
   const graphW = laneW * (graph.laneCount + 1);
+  // The tools a tile shows, which decide their width.
+  const toolSet = [fontScale, maxed, !!onPathFilter, !!onLabel, !!onTerminal, !maxed && onResize ? (customW || customH ? "custom" : size) : ""].join("|");
+  const toolsKey = useRef(toolSet);
+  toolsKey.current = toolSet;
   useLayoutEffect(() => {
     fitInput.current = { graphW, fontScale };
     measureCols();
-  }, [graphW, fontScale, hasGrip, maxed, customW, customH, measureCols]);
-  const syncView = useCallback(() => {
+  }, [graphW, fontScale, hasGrip, maxed, customW, customH, toolSet, measureCols]);
+  // The row window follows the scroll offset last seen (a scroll event, or a scroll set from code) and the height the
+  // ResizeObserver reported; `read` takes the offset from the body instead, for a restored position the browser may clamp.
+  const syncView = useCallback((read = false) => {
     const el = bodyRef.current;
     if (!el || searchHiddenRef.current) return;
-    setViewTop(Math.floor(el.scrollTop / rowPx.current) * rowPx.current);
-    setViewH(el.clientHeight);
+    const live = canObserveSize();
+    if (read || !live) scrolledTo.current = el.scrollTop;
+    setViewTop(Math.floor(scrolledTo.current / rowPx.current) * rowPx.current);
+    if (!live) setViewH(el.clientHeight);
   }, []);
   useEffect(() => {
-    const el = bodyRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => {
-      measureCols();
-      syncView();
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [measureCols, syncView]);
+    const body = bodyRef.current;
+    const line = lineRef.current;
+    const tools = toolsRef.current;
+    if (!body) return;
+    const m = box.current;
+    // A tile the search hides measures 0 x 0; it keeps its last sizes, and the observer reports them again on reveal.
+    const shown = (w: number) => w > 0 && !searchHiddenRef.current;
+    // The tile under a resize handle follows its own width in the same frame, as it did when measured in the commit.
+    const urgent = () => !!articleRef.current?.dataset.resizing;
+    // A maxed tile has no width handle beside its body, so it teaches the other tiles nothing.
+    const teaches = () => !articleRef.current?.classList.contains("maxed");
+    // Observed first, so in a batch that resizes the tile and its parts the parts are measured against its new width.
+    const article = articleRef.current;
+    const stops = [
+      article && observeSize(article, (s) => {
+        if (!shown(s.borderWidth)) return;
+        m.tileW = Math.round(s.borderWidth);
+        measureCols();
+      }, urgent),
+      observeSize(body, (s) => {
+        if (!shown(s.width)) return;
+        m.bodyW = Math.round(s.width);
+        m.bodyAt = m.tileW;
+        if (m.tileW > 0 && teaches()) learned.body = m.tileW - m.bodyW;
+        m.viewH = Math.round(s.borderHeight);
+        measureCols();
+        setViewH(m.viewH);
+      }, urgent),
+      line && observeSize(line, (s) => {
+        if (!shown(s.width)) return;
+        m.lineW = Math.round(s.width);
+        m.lineAt = m.tileW;
+        if (m.tileW > 0 && teaches()) learned.line = m.tileW - m.lineW;
+        measureCols();
+      }, urgent),
+      // Its width is the tools' own: it never stretches, even on a line of its own (see .tile-line.wrap).
+      tools && observeSize(tools, (s) => {
+        if (!shown(s.borderWidth)) return;
+        m.toolsW = Math.round(s.borderWidth);
+        m.toolsKey = toolsKey.current;
+        learned.tools.set(m.toolsKey, m.toolsW);
+        measureCols();
+      }, urgent),
+    ];
+    return () => stops.forEach((stop) => stop?.());
+  }, [measureCols]);
 
   // Rows rebuilt after the tile comes back near pick up the scroll position they were dropped at. Only a restored
   // position moves the row window: reading it for every tile a search or a scroll brings near forced a layout of all
@@ -684,7 +774,7 @@ function RepoTileImpl({
     const restore = near && keptScroll.current && bodyRef.current;
     if (restore) bodyRef.current!.scrollTop = keptScroll.current;
     keptScroll.current = 0;
-    if (restore) syncView();
+    if (restore) syncView(true);
   }, [near, syncView]);
 
   // Set when what the row window depends on changed while the tile was hidden: the restored scroll may then be clamped
@@ -692,11 +782,11 @@ function RepoTileImpl({
   const viewStale = useRef(false);
   useLayoutEffect(() => {
     if (searchHidden) return;
-    if (hiddenScroll.current && bodyRef.current) bodyRef.current.scrollTop = hiddenScroll.current;
+    if (hiddenScroll.current && bodyRef.current) scrollBody(bodyRef.current, hiddenScroll.current);
     hiddenScroll.current = null;
     if (viewStale.current) {
       viewStale.current = false;
-      syncView();
+      syncView(true);
     }
   }, [searchHidden, syncView]);
 
@@ -771,7 +861,7 @@ function RepoTileImpl({
       const target = revealScrollTop(body.scrollTop, viewH, top, top + ROW + detailH);
       if (target === body.scrollTop) return;
       if (typeof body.scrollTo === "function") body.scrollTo({ top: target, behavior: reducedMotion() ? "auto" : "smooth" });
-      else body.scrollTop = target;
+      else scrollBody(body, target);
     });
     return () => cancelAnimationFrame(raf);
     // Only a user opening a row should scroll, not a new log.
@@ -780,7 +870,7 @@ function RepoTileImpl({
   const pendingCount = pendingNew.filter((s) => bySha.has(s)).length;
 
   const onScroll = () => {
-    syncView();
+    syncView(true);
     if (morePop) setMorePop(null);
     const body = bodyRef.current;
     scrolledTo.current = body?.scrollTop ?? 0;
@@ -794,7 +884,7 @@ function RepoTileImpl({
     setPendingNew([]);
     onMarkSeen(repo.path);
     if (!body || body.scrollTop === 0 || reducedMotion() || typeof body.scrollTo !== "function") {
-      if (body) body.scrollTop = 0;
+      if (body) scrollBody(body, 0);
       flash(shas, 0, false);
       return;
     }
@@ -890,9 +980,9 @@ function RepoTileImpl({
       const top = rowTop({ shas: items.map((c) => c.sha), openSha: open, row: ROW, detail: detailH }, i);
       const target = centerScrollTop(top, open === head ? ROW + detailH : ROW, body.clientHeight);
       if (!smooth || Math.abs(target - body.scrollTop) < 1 || typeof body.scrollTo !== "function") {
-        body.scrollTop = target;
+        scrollBody(body, target);
       } else {
-        body.scrollTop = glideFrom(body.scrollTop, target, body.clientHeight);
+        scrollBody(body, glideFrom(body.scrollTop, target, body.clientHeight));
         waits.push((done) => afterScroll(body, done));
         body.scrollTo({ top: target, behavior: "smooth" });
       }
@@ -1205,8 +1295,11 @@ function RepoTileImpl({
 
   // Only rows in and near the body's viewport are built; unmeasured (no layout, as in jsdom) builds them all.
   // A maxed body grows to fit and .main scrolls instead, so its window covers every row; maxed tiles are left unwindowed on purpose.
-  const win: [number, number] = viewH > 0
-    ? rowWindow(items.length, ROW, viewTop, viewH, detailSha ? detailIdx : -1, detailH, OVERSCAN)
+  // Until the observer has reported, a sized body is as tall as its style says, so a tile that mounts with its log
+  // already loaded builds a window, not all 200 rows, for the one commit before the measurement.
+  const viewNow = viewH > 0 ? viewH : !maxed && canObserveSize() ? bodyH + (detailOpen ? detailH : 0) : 0;
+  const win: [number, number] = viewNow > 0
+    ? rowWindow(items.length, ROW, viewTop, viewNow, detailSha ? detailIdx : -1, detailH, OVERSCAN)
     : [0, items.length - 1];
   // Rows that hold focus, the roving tab stop, a selection, the menu or a search target stay built when scrolled away.
   const pinned = [activeSha, focusSha, sel.a, sel.b, menu?.sha, activeMatch, revealSha].map((sha) => (sha ? indexOf.get(sha) ?? -1 : -1));

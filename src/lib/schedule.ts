@@ -79,6 +79,29 @@ export function createStagger(max: number, gap: number, burstMs: number) {
   };
 }
 
+// Runs the first call now and each one queued behind it in a later frame, so work a single event hands out for many
+// items (tiles that all come near at once) is spread over frames instead of landing in one long task.
+export function createFrameQueue(nextFrame: (cb: () => void) => void = (cb) => requestAnimationFrame(() => cb())) {
+  const queue: (() => void)[] = [];
+  let running = false;
+  const step = () => {
+    const fn = queue.shift();
+    if (!fn) {
+      running = false;
+      return;
+    }
+    fn();
+    nextFrame(step);
+  };
+  return (fn: () => void) => {
+    queue.push(fn);
+    if (!running) {
+      running = true;
+      step();
+    }
+  };
+}
+
 // Turning auto fetch on later restarts the first round, so never-fetched repos still spread over the jitter window.
 export const firstRoundStart = (prevInterval: number, nextInterval: number, startedAt: number, now: number) =>
   prevInterval <= 0 && nextInterval > 0 ? now : startedAt;

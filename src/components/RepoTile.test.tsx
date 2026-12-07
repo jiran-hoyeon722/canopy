@@ -1658,3 +1658,108 @@ describe("RepoTile hidden by the search", () => {
     expect(reads).toBeGreaterThan(0);
   });
 });
+
+describe("RepoTile measured by the shared ResizeObserver", () => {
+  let deliver: (entries: unknown[]) => void = () => {};
+  const reads = { clientWidth: 0, offsetWidth: 0, scrollTop: 0, clientHeight: 0 };
+  const props = {
+    repo: { path: "/w/sample", name: "sample", kind: "repo" as const, linkedTo: null }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+    onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
+  };
+  const heads = (c: HTMLElement) => [...c.querySelectorAll(".head-row > span")].map((s) => s.textContent);
+  const size = (target: Element | null, w: number, h = 32, bw = w) => ({
+    target, contentRect: { width: w, height: h }, contentBoxSize: [{ inlineSize: w, blockSize: h }], borderBoxSize: [{ inlineSize: bw, blockSize: h }],
+  });
+  const report = (c: HTMLElement, { body: w, line, tools }: { body: number; line: number; tools: number }) =>
+    act(() => deliver([size(c.querySelector(".tile-body"), w, 312, w), size(c.querySelector(".tile-line"), line), size(c.querySelector(".tile-tools"), 0, 28, tools)]));
+
+  beforeEach(() => {
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(cb: (entries: unknown[]) => void) {
+        deliver = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    for (const k of Object.keys(reads) as (keyof typeof reads)[]) {
+      reads[k] = 0;
+      vi.spyOn(HTMLElement.prototype, k, "get").mockImplementation(() => (reads[k]++, 0));
+    }
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("picks its columns and header wrap from the reported sizes without reading the DOM", () => {
+    const view = render(<RepoTile {...props} log={state(base)} />);
+    report(view.container, { body: 362, line: 346, tools: 180 });
+    expect(heads(view.container)).toEqual(["", "설명", "커밋"]);
+    expect(view.container.querySelector(".tile-line")!.classList.contains("wrap")).toBe(true);
+    report(view.container, { body: 700, line: 684, tools: 180 });
+    expect(heads(view.container).slice(1)).toEqual(["설명", "날짜", "작성자", "커밋"]);
+    expect(view.container.querySelector(".tile-line")!.classList.contains("wrap")).toBe(false);
+    expect(reads).toEqual({ clientWidth: 0, offsetWidth: 0, scrollTop: 0, clientHeight: 0 });
+  });
+
+  it("windows its rows by the reported height, and by its styled height before the first report", () => {
+    const sha = (n: number) => `w${String(n).padStart(7, "0")}`;
+    const long = repoLog(Array.from({ length: 200 }, (_, k) => commit(sha(199 - k), k < 199 ? [sha(198 - k)] : [], 10_000 - k, [], `줄 ${k}번`)));
+    const view = render(<RepoTile {...props} log={state(long)} />);
+    const built = () => view.container.querySelectorAll(".commit-row").length;
+    expect(built()).toBeLessThan(60);
+    report(view.container, { body: 700, line: 684, tools: 180 });
+    expect(built()).toBeLessThan(60);
+    expect(built()).toBeGreaterThan(10);
+  });
+
+  it("gives a far tile, whose contents the browser skips laying out, the columns and header of a laid-out one as wide", () => {
+    const near = render(<RepoTile {...props} log={state(base)} />);
+    const tileOf = (c: HTMLElement) => c.querySelector("article")!;
+    act(() => deliver([size(tileOf(near.container), 378), size(near.container.querySelector(".tile-body"), 362, 312), size(near.container.querySelector(".tile-line"), 346), size(near.container.querySelector(".tile-tools"), 0, 28, 180)]));
+    const far = render(<RepoTile {...props} repo={{ ...props.repo, path: "/w/far" }} log={state(base)} />);
+    // Only its own box is laid out.
+    act(() => deliver([size(tileOf(far.container), 378)]));
+    expect(heads(far.container)).toEqual(["", "설명", "커밋"]);
+    expect(far.container.querySelector(".tile-line")!.classList.contains("wrap")).toBe(true);
+    // Widened while still far: it follows its own width.
+    act(() => deliver([size(tileOf(far.container), 716)]));
+    expect(heads(far.container).slice(1)).toEqual(["설명", "날짜", "작성자", "커밋"]);
+    expect(far.container.querySelector(".tile-line")!.classList.contains("wrap")).toBe(false);
+    expect(reads.clientWidth + reads.offsetWidth).toBe(0);
+  });
+
+  it("builds the rows of tiles that come near together one tile per frame", () => {
+    let io: (entries: { isIntersecting: boolean; target: Element }[]) => void = () => {};
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(cb: typeof io, opts?: IntersectionObserverInit) {
+        if (opts?.rootMargin) io = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
+    const view = render(<><RepoTile {...props} log={state(base)} /><RepoTile {...props} repo={{ ...props.repo, path: "/w/two", name: "two" }} log={state(base)} /></>);
+    const [one, two] = [...view.container.querySelectorAll("article")];
+    const rows = (t: Element) => t.querySelectorAll(".commit-row").length;
+    act(() => io([{ isIntersecting: true, target: one }, { isIntersecting: true, target: two }]));
+    expect([rows(one), rows(two)]).toEqual([3, 0]);
+    act(() => frames.shift()!(0));
+    expect([rows(one), rows(two)]).toEqual([3, 3]);
+    act(() => frames.shift()!(0));
+    expect(frames).toHaveLength(0);
+  });
+
+  it("reads no scroll offset for a new log while it sits at the top", () => {
+    const view = render(<RepoTile {...props} log={state(base)} />);
+    report(view.container, { body: 700, line: 684, tools: 180 });
+    const next = repoLog([commit("ddddddd1", ["ccccccc1"], 400, [main], "네 번째 커밋"), ...base.commits.map((c) => ({ ...c, refs: [] }))]);
+    view.rerender(<RepoTile {...props} log={state(next)} />);
+    expect(screen.getByRole("option", { name: /네 번째 커밋/ })).toBeTruthy();
+    expect(reads.scrollTop).toBe(0);
+    expect(reads.clientHeight).toBe(0);
+  });
+});
