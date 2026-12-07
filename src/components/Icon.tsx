@@ -20,6 +20,7 @@ const PATHS = {
   branch: "M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9",
   code: "M8.5 7 3.5 12l5 5M15.5 7l5 5-5 5",
   info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 16v-5M12 8h.01",
+  tileSize: "M4 4h7v7H4zM14 4h6v16h-6zM4 14h7v6H4z",
   command: "M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z",
 } as const;
 
@@ -37,13 +38,14 @@ export function Icon({ name, size = 15, className }: { name: IconName; size?: nu
 // Drawn for ref labels; a 10×14 box so branch and tag stand at the same height inside the label's icon cell.
 const REF_PATHS = {
   branch: "M3 4.2V9.8M7.6 5.2C7.6 8 3 7.4 3 9.8",
-  tag: "M5 1.2 8.8 4.8V12.8H1.2V4.8Z",
+  // A price tag turned 45°: its point at the top left, the flat end down to the right.
+  tag: "M0.8 2.8H5L9.2 7 5 11.2 0.8 7Z",
 } as const;
 const REF_DOTS = {
   branch: [[3, 2.6], [3, 11.4], [7.6, 3.6]],
-  tag: [[5, 5.6]],
+  tag: [[2.9, 4.9]],
 } as const;
-const REF_R = { branch: 1.6, tag: 1.1 } as const;
+const REF_R = { branch: 1.6, tag: 1 } as const;
 
 export function RefIcon({ name }: { name: keyof typeof REF_PATHS }) {
   return (

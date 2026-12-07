@@ -735,11 +735,11 @@ describe("RepoTile P2 interactions", () => {
     const cols = (c: HTMLElement) => (c.querySelector(".head-row") as HTMLElement).style.gridTemplateColumns.split(" ");
     const view = render(<RepoTile {...props} rowH={26} fontScale={1} log={state(base)} />);
     const [graph1, ...rest1] = cols(view.container);
-    expect(rest1.slice(-3)).toEqual(["92px", "72px", "62px"]);
+    expect(rest1.slice(-3)).toEqual(["64px", "96px", "62px"]);
     view.rerender(<RepoTile {...props} rowH={33} fontScale={18 / 14} log={state(base)} />);
     const [graph2, ...rest2] = cols(view.container);
     expect([graph1, graph2]).toEqual(["34px", "44px"]);
-    expect(rest2.slice(-3)).toEqual(["118px", "93px", "80px"]);
+    expect(rest2.slice(-3)).toEqual(["82px", "123px", "80px"]);
   });
 });
 
@@ -1006,15 +1006,75 @@ describe("RepoTile layout controls", () => {
     expect(span({ size: "normal", colSpan: 18, customW: true })).toEqual(["18", "18"]);
   });
 
+  it("cycles the preset size from an icon button like the other tools, naming the size in its label", () => {
+    const onResize = vi.fn();
+    const { view } = renderTile({ size: "normal", onResize, onResizeStart: vi.fn() });
+    const btn = screen.getByRole("button", { name: "타일 크기 바꾸기 (현재 보통)" });
+    expect(btn.className).toBe("icon-btn");
+    expect(btn.textContent).toBe("");
+    expect([...view.container.querySelectorAll(".tile-tools button")].some((b) => b.textContent === "보통")).toBe(false);
+    fireEvent.click(btn);
+    expect(onResize).toHaveBeenCalledWith("/w/sample", "large");
+  });
+
   it("shows a manual size on the size button and clears it on the first click", () => {
     const onResizeFree = vi.fn();
     const onResize = vi.fn();
     renderTile({ size: "normal", customW: true, onResize, onResizeFree, onResizeStart: vi.fn() });
     const btn = screen.getByRole("button", { name: /직접 조절한 크기 되돌리기/ });
-    expect(btn.textContent).toBe("직접");
+    // An icon like the other tools, lit while the size is a dragged one.
+    expect(btn.className).toBe("icon-btn on");
+    expect(btn.querySelector("svg")).not.toBeNull();
+    expect(btn.textContent).toBe("");
     fireEvent.click(btn);
     expect(onResizeFree).toHaveBeenCalledWith("/w/sample", { w: null, h: null });
     expect(onResize).not.toHaveBeenCalled();
+  });
+});
+
+describe("RepoTile row text columns", () => {
+  it("sets date, author and hash in one size, drops a bot's [bot] suffix and keeps the full name in the tooltip", () => {
+    const bot = { ...commit("ddddddd1", ["ccccccc1"], 400, [], "chore(deps): bump"), author: "dependabot[bot]" };
+    const { view } = setup(state(repoLog([bot, ...base.commits])));
+    const cells = [...row("chore\\(deps\\)").children].slice(2) as HTMLElement[];
+    expect(cells.map((c) => c.className)).toEqual(["meta dim", "meta muted", "meta mono dim"]);
+    expect(cells[1].textContent).toBe("dependabot");
+    expect(cells[1].title).toBe("dependabot[bot]");
+    expect(cells[2].textContent).toBe("ddddddd");
+    expect(view.container.querySelectorAll(".small")).toHaveLength(0);
+  });
+
+  it("leaves the working-tree row's date and hash cells empty", () => {
+    setup(state(repoLog(base.commits, { uncommitted: 2 })));
+    const wt = row("작업 중 변경");
+    const cells = [...wt.children].slice(2).map((c) => c.textContent);
+    expect(cells).toEqual(["", "", ""]);
+  });
+});
+
+describe("RepoTile detail height", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("sizes the open detail to the taller of its two sides, never past the old fixed height", async () => {
+    let need = { meta: 120, files: 70 };
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("detail-meta") ? need.meta : this.classList.contains("detail-files") ? need.files : 0;
+    });
+    // A 1px border on each side of the panel.
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("detail") ? 2 : 0;
+    });
+    const { view, props } = setup();
+    const tile = view.container.querySelector("article") as HTMLElement;
+    fireEvent.click(row("두 번째 커밋"));
+    await waitFor(() => expect(view.container.querySelector(".file-row")).not.toBeNull());
+    expect(tile.style.getPropertyValue("--detail-h")).toBe(`${120 + 2 + 8}px`);
+    expect((view.container.querySelector(".detail") as HTMLElement).style.height).toBe(`${120 + 2}px`);
+    // A longer file list grows it, up to the 220px it used to always take.
+    need = { meta: 120, files: 400 };
+    view.rerender(<RepoTile {...props} log={state(base)} fontScale={1} />);
+    fireEvent.click(row("세 번째 커밋"));
+    await waitFor(() => expect(tile.style.getPropertyValue("--detail-h")).toBe("220px"));
   });
 });
 
@@ -1701,6 +1761,37 @@ describe("RepoTile measured by the shared ResizeObserver", () => {
     expect(heads(view.container).slice(1)).toEqual(["설명", "날짜", "작성자", "커밋"]);
     expect(view.container.querySelector(".tile-line")!.classList.contains("wrap")).toBe(false);
     expect(reads).toEqual({ clientWidth: 0, offsetWidth: 0, scrollTop: 0, clientHeight: 0 });
+  });
+
+  it("fades the body's bottom edge until it is scrolled to the end, flipping the class only when that changes", () => {
+    const sha = (n: number) => `f${String(n).padStart(7, "0")}`;
+    const long = repoLog(Array.from({ length: 40 }, (_, k) => commit(sha(39 - k), k < 39 ? [sha(38 - k)] : [], 10_000 - k, [], `줄 ${k}번`)));
+    const view = render(<RepoTile {...props} log={state(long)} />);
+    const el = view.container.querySelector(".tile-body") as HTMLElement;
+    report(view.container, { body: 700, line: 684, tools: 180 });
+    expect(el.classList.contains("at-end")).toBe(false);
+    const toggle = vi.spyOn(el.classList, "toggle");
+    let top = 0;
+    Object.defineProperty(el, "scrollTop", { configurable: true, get: () => top });
+    top = 100;
+    fireEvent.scroll(el);
+    expect(toggle).not.toHaveBeenCalled();
+    // 40 rows of 26px and the 8px bottom padding, seen through the 312px the observer reported.
+    top = 40 * 26 + 8 - 312;
+    fireEvent.scroll(el);
+    expect(el.classList.contains("at-end")).toBe(true);
+    fireEvent.scroll(el);
+    expect(toggle).toHaveBeenCalledTimes(1);
+    top = 0;
+    fireEvent.scroll(el);
+    expect(el.classList.contains("at-end")).toBe(false);
+    expect(reads.clientHeight).toBe(0);
+  });
+
+  it("drops the fade when every row fits", () => {
+    const view = render(<RepoTile {...props} log={state(base)} />);
+    report(view.container, { body: 700, line: 684, tools: 180 });
+    expect(view.container.querySelector(".tile-body")!.classList.contains("at-end")).toBe(true);
   });
 
   it("windows its rows by the reported height, and by its styled height before the first report", () => {

@@ -279,16 +279,22 @@ export interface RowColumns {
 export const ALL_COLUMNS: RowColumns = { date: true, author: true, sha: true, pills: 2 };
 
 const COL_GAP = 8;
-const ROW_PAD_RIGHT = 10;
+// The scrollbar gutter beside the rows keeps them off the tile's edge, so their own right padding stays small.
+const ROW_PAD_RIGHT = 6;
 
 // Which commit-row columns fit a tile of this width: the subject keeps a minimum, and author, then date, then sha drop out.
+// Text column widths at 글자 크기 1: the date fits '23시간 전', the author a 12-letter login, the hash 7 mono digits.
+export const DATE_COL = 64;
+export const AUTHOR_COL = 96;
+export const SHA_COL = 62;
+
 export function rowColumns(width: number, graphW: number, scale = 1): RowColumns {
   if (!(width > 0)) return ALL_COLUMNS;
   const s = (n: number) => Math.round(n * scale);
   const room = width - ROW_PAD_RIGHT - graphW - COL_GAP;
   const subjectMin = s(180);
   const cols = { date: true, author: true, sha: true };
-  const used = () => (cols.date ? s(92) + COL_GAP : 0) + (cols.author ? s(72) + COL_GAP : 0) + (cols.sha ? s(62) + COL_GAP : 0);
+  const used = () => (cols.date ? s(DATE_COL) + COL_GAP : 0) + (cols.author ? s(AUTHOR_COL) + COL_GAP : 0) + (cols.sha ? s(SHA_COL) + COL_GAP : 0);
   for (const k of ["author", "date", "sha"] as const) {
     if (room - used() >= subjectMin) break;
     cols[k] = false;

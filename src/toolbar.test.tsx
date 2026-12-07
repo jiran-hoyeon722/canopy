@@ -85,7 +85,8 @@ describe("toolbar layout", () => {
 
   it("sizes every toolbar item independently of its content and sticks to the top", () => {
     expect(decls(".toolbar")).toMatchObject({ position: "sticky", top: "0" });
-    expect(decls(".search").flex).toBe("none");
+    // The search takes what the line has left, between its basis and 300px; lines break on the basis alone.
+    expect(decls(".search")).toMatchObject({ flex: "1 1 calc(220px * var(--fs))", "max-width": "calc(300px * var(--fs))" });
     const live = decls(".toolbar-live");
     // A slot no narrower than its basis, tall enough for its chips even when empty, and nothing clipped.
     expect(live["min-width"]).toBe(live.flex.replace(/^1 1 /, ""));

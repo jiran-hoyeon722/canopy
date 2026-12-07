@@ -143,7 +143,7 @@ describe("button and chip feedback", () => {
     .some((m) => r.at > m.index! && r.at < css.indexOf("\n}", m.index!));
   const press = rules.filter((r) => /scale: 0\.97/.test(r.body) && !reduced(r));
 
-  it.each([".icon-btn", ".chip", ".btn", ".seg", ".set-nav-item", ".chip-jump > .branch-chip", ".commit-row", ".palette-item", ".size-btn", ".link-btn", ".term-tab"])(
+  it.each([".icon-btn", ".chip", ".btn", ".seg", ".set-nav-item", ".chip-jump > .branch-chip", ".commit-row", ".palette-item", ".link-btn", ".term-tab"])(
     "%s eases colour in --dur-instant and never transitions all or a layout property",
     (sel) => {
       const transition = rule(sel)?.body.match(/transition: ([^;]*);/)?.[1] ?? "";
@@ -159,7 +159,7 @@ describe("button and chip feedback", () => {
     expect(press).toHaveLength(1);
     const sel = press[0].sel;
     expect(press[0].body).toContain("transition-duration: 0s");
-    for (const s of [".icon-btn", ".chip", ".btn", "button.seg", ".set-nav-item", ".size-btn", ".link-btn", ".chip-jump:active > .branch-chip", ".term-tab"]) expect(sel).toContain(s);
+    for (const s of [".icon-btn", ".chip", ".btn", "button.seg", ".set-nav-item", ".link-btn", ".chip-jump:active > .branch-chip", ".term-tab"]) expect(sel).toContain(s);
     expect(sel).toContain(":active:not(:disabled)");
     expect(sel).toContain(".icon-btn:not(.drag-handle)");
     expect(sel).not.toMatch(/(^|[\s,(])\.seg\b/);

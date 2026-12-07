@@ -17,7 +17,7 @@ import { canObserveSize, observeSize } from "../lib/resize";
 import { anchorSlack, anchoredScrollTop, centerScrollTop, clampMenu, glideFrom, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { josa, particle } from "../lib/josa";
-import { ALL_COLUMNS, bodyPx, fitSpan, GRID_GAP, headWraps, HEAD_WRAP_H, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SUB_COLS, sizeLabel, TILE_CHROME, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
+import { ALL_COLUMNS, AUTHOR_COL, bodyPx, DATE_COL, fitSpan, GRID_GAP, headWraps, HEAD_WRAP_H, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SHA_COL, SUB_COLS, sizeLabel, TILE_CHROME, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
 import type { ResizeAxis } from "../hooks/useTileResize";
 import { packedSpan } from "../hooks/usePackedGrid";
 import { highlightRanges } from "../lib/search";
@@ -28,6 +28,8 @@ import { EASE_STD, FLIP_MS, SETTLE_MS as FLIP_SETTLE_MS } from "../lib/flip";
 
 const BASE_ROW = ROW_PX;
 const DETAIL_H = 220;
+// .detail's bottom margin, inside the detail's slot.
+const DETAIL_GAP = 8;
 const VISIBLE_ROWS = 12;
 const MENU_W = 220;
 const ROW_FLASH_MS = 3_000;
@@ -173,6 +175,9 @@ function Skeleton({ cols, shimmer }: { cols: string; shimmer: boolean }) {
   );
 }
 
+// A bot account's '[bot]' suffix takes room the name needs; the row's tooltip keeps the full name.
+export const authorLabel = (name: string) => name.replace(/\s*\[bot\]$/, "");
+
 const NO_TERMS: string[] = [];
 const NO_FLASH = new Set<string>();
 
@@ -233,11 +238,11 @@ const RowContent = memo(function RowContent({ c, isWt, showRemote, detached, fit
         )}
         <span className={`subject trunc${isWt ? " wt" : ""}`}><Highlight text={c.subject} terms={terms} /></span>
       </span>
-      {fit.date && <span className="dim small trunc">{isWt ? "" : formatCommitAgo(c.time, nowMs)}</span>}
-      {fit.author && <span className="trunc muted">{c.author}</span>}
+      {fit.date && <span className="meta dim">{isWt ? "" : formatCommitAgo(c.time, nowMs)}</span>}
+      {fit.author && <span className="meta muted" title={c.author || undefined}>{authorLabel(c.author)}</span>}
       {fit.sha && (
-        <span className="mono dim small">
-          {shaHit ? <mark className="hit">{shortSha(c.sha)}</mark> : shortSha(c.sha)}
+        <span className="meta mono dim">
+          {isWt ? "" : shaHit ? <mark className="hit">{shortSha(c.sha)}</mark> : shortSha(c.sha)}
         </span>
       )}
     </>
@@ -311,7 +316,9 @@ function RepoTileImpl({
   const rowPx = useRef(ROW);
   rowPx.current = ROW;
   const baseRow = Math.round(BASE_ROW * fontScale);
-  const detailH = Math.round(DETAIL_H * fontScale);
+  // The detail is as tall as the taller of its two sides (measured below), up to DETAIL_H; null until first measured.
+  const [detailFit, setDetailFit] = useState<number | null>(null);
+  const detailCap = Math.round(DETAIL_H * fontScale);
   const px = (n: number) => `${Math.round(n * fontScale)}px`;
   // A preset height is in rows, so it grows with 글자 크기; a dragged height stays the px the user chose.
   const bodyH = customH ? givenBodyH : Math.round(((givenBodyH - 8) / BASE_ROW) * baseRow) + 8;
@@ -363,6 +370,8 @@ function RepoTileImpl({
   if (searchHidden && hiddenScroll.current === null) hiddenScroll.current = scrolledTo.current;
   searchHiddenRef.current = searchHidden;
   const [fitCols, setFitCols] = useState<RowColumns>(ALL_COLUMNS);
+  // Side by side, the panel fits its content; stacked (a narrow tile) it keeps the full height for both parts.
+  const detailH = detailFit !== null && (fitCols.date || fitCols.author) ? Math.min(detailCap, detailFit) : detailCap;
   const fitInput = useRef({ graphW: 0, fontScale });
   const [headWrap, setHeadWrap] = useState(false);
   const lineRef = useRef<HTMLDivElement>(null);
@@ -869,6 +878,20 @@ function RepoTileImpl({
 
   const pendingCount = pendingNew.filter((s) => bySha.has(s)).length;
 
+  // The fade under the last row in view goes once nothing is left below. Worked out from the row count, the scroll offset
+  // last seen and the measured height (no layout read), and set on the element only when it flips.
+  const fadeOff = useRef<boolean | null>(null);
+  const syncFade = () => {
+    const body = bodyRef.current;
+    if (!body || searchHiddenRef.current) return;
+    const rowsH = near ? items.length * ROW + (detailOpen ? detailH : 0) : 0;
+    const off = !(viewH > 0) || scrolledTo.current + viewH >= rowsH + BODY_PAD + slackRef.current - 1;
+    if (fadeOff.current === off) return;
+    fadeOff.current = off;
+    body.classList.toggle("at-end", off);
+  };
+  useLayoutEffect(syncFade);
+
   const onScroll = () => {
     syncView(true);
     if (morePop) setMorePop(null);
@@ -876,6 +899,7 @@ function RepoTileImpl({
     scrolledTo.current = body?.scrollTop ?? 0;
     if (body && slackRef.current) setSlack(trimSlack(body.scrollTop, contentH(body), body.clientHeight, slackRef.current));
     if (pendingNew.length && (body?.scrollTop ?? 0) < ROW) setPendingNew([]);
+    syncFade();
   };
 
   const jumpToNew = () => {
@@ -1140,8 +1164,20 @@ function RepoTileImpl({
   const lx = (lane: number) => laneW * (lane + 1) + (strokeW % 2) / 2;
   const fit = fitCols;
   const stacked = !fit.date && !fit.author;
+  // Read once per change to what the open detail shows, not per frame: each side is laid out at its own height
+  // (.detail-meta / .detail-files), so their scroll heights are what they need.
+  useLayoutEffect(() => {
+    if (!detailOpen || stacked) return;
+    const panel = bodyRef.current?.querySelector<HTMLElement>(".detail-wrap:not(.closing) .detail");
+    const sides = panel ? [...panel.querySelectorAll<HTMLElement>(".detail-meta, .detail-files")] : [];
+    const content = Math.max(0, ...sides.map((el) => el.scrollHeight));
+    // Not laid out (a test DOM): keep the full height.
+    if (!panel || !(content > 0)) return;
+    const need = content + panel.offsetHeight - panel.clientHeight + DETAIL_GAP;
+    setDetailFit((h) => (h === need ? h : need));
+  }, [detailOpen, detailSha, sel.b, stacked, files, fontScale, range]);
   // The text columns grow with 글자 크기 so their text keeps fitting; the graph column keeps its lane geometry.
-  const cols = [`${graphW}px`, "minmax(0,1fr)", fit.date && px(92), fit.author && px(72), fit.sha && px(62)].filter(Boolean).join(" ");
+  const cols = [`${graphW}px`, "minmax(0,1fr)", fit.date && px(DATE_COL), fit.author && px(AUTHOR_COL), fit.sha && px(SHA_COL)].filter(Boolean).join(" ");
   // '그래프' needs about 32px of text past the 10px padding; a one- or two-lane column leaves the header blank instead of wrapping it.
   const graphLabel = graphW >= 10 + Math.round(32 * fontScale);
 
@@ -1167,7 +1203,7 @@ function RepoTileImpl({
     const dels = list.reduce((n, f) => n + (f.deletions ?? 0), 0);
     const label = rangeLabel(aSha, bSha);
     return (
-      <div className={`detail${stacked ? " stacked" : ""}`} style={{ marginLeft: stacked ? 24 : graphW, height: detailH - 8 }}>
+      <div className={`detail${stacked ? " stacked" : ""}`} style={{ marginLeft: stacked ? 24 : graphW, height: detailH - DETAIL_GAP }}>
         <div className="detail-meta">
           <div className="detail-title">{r ? `범위 ${endLabel(r.from)} … ${endLabel(r.to)} · 커밋 ${r.shas.size}개` : b ? `${label} 비교` : a.subject}</div>
           <dl>
@@ -1566,14 +1602,14 @@ function RepoTileImpl({
             </button>
             {!maxed && onResize && (
               customW || customH ? (
-                <button className="size-btn" aria-label={`직접 조절한 크기 되돌리기 (현재 직접, 기본 ${sizeLabel(size)})`} data-tip={`직접 조절한 크기를 ${josa(sizeLabel(size), "로/으로")} 되돌리기`}
+                <button className="icon-btn on" aria-label={`직접 조절한 크기 되돌리기 (현재 직접, 기본 ${sizeLabel(size)})`} data-tip={`직접 조절한 크기를 ${josa(sizeLabel(size), "로/으로")} 되돌리기`}
                   onClick={() => onResizeFree ? onResizeFree(repo.path, { w: null, h: null }) : onResize(repo.path, size)}>
-                  직접
+                  <Icon name="tileSize" />
                 </button>
               ) : (
-                <button className="size-btn" aria-label={`타일 크기 바꾸기 (현재 ${sizeLabel(size)})`} data-tip="타일 크기 바꾸기 (작게 → 보통 → 크게 → 넓게)"
+                <button className="icon-btn" aria-label={`타일 크기 바꾸기 (현재 ${sizeLabel(size)})`} data-tip={`타일 크기 바꾸기: 지금 ${sizeLabel(size)} (작게 → 보통 → 크게 → 넓게)`}
                   onClick={() => onResize(repo.path, nextSize(size))}>
-                  {sizeLabel(size)}
+                  <Icon name="tileSize" />
                 </button>
               )
             )}

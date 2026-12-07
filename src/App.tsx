@@ -1095,7 +1095,7 @@ export default function App() {
             {statusText && <span className="toolbar-status dim small" title={statusText}>{statusText}</span>}
             <span className="sr" role="status">{status}</span>
           </div>
-          <div className="row gap12 push">
+          <div className="row push toolbar-end">
             <div className="stack">
               <div role="group" aria-label="열 수" className={`seg-group${maxed ? " off" : ""}`}>
                 {[1, 2, 3].map((n) => (
@@ -1105,7 +1105,7 @@ export default function App() {
               <button className={`btn${maxed ? "" : " off"}`} onClick={unmax} data-tip="크게 보기를 닫고 모든 레포 보기 (Esc)">바둑판으로 돌아가기</button>
             </div>
             <label className="check">
-              정렬
+              <span className="sr">정렬</span>
               <select className="select" value={sortMode} onChange={(e) => pickSort(e.target.value as SortMode)} data-tip="타일 정렬 기준. 타일 손잡이를 끌면 사용자 지정 순서로 바뀝니다">
                 <option value="recent">최근 활동순</option>
                 <option value="name">이름순</option>

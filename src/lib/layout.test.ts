@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   bodyPx, clampBody, dropSide, MAX_BODY, mergeOrder, MIN_BODY, MIN_SPAN, moveBy, moveTo, nextSize, normalizeCustom, normalizePaths, normalizeSizes,
-  fitSpan, packSpan, packTiles, resolveTile, restackTiles, rowColumns, sameOrder, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, headWraps,
+  fitSpan, packSpan, packTiles, resolveTile, restackTiles, rowColumns, sameOrder, DATE_COL, AUTHOR_COL, SHA_COL, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, headWraps,
 } from "./layout";
 
 describe("moveTo", () => {
@@ -275,6 +275,14 @@ describe("rowColumns", () => {
     expect(rowColumns(470, 42)).toMatchObject({ date: true, author: false, sha: true });
     // The narrowest dragged tile keeps only the subject and folds extra pills into +N.
     expect(rowColumns(232, 28)).toEqual({ date: false, author: false, sha: false, pills: 1 });
+  });
+
+  it("keeps every column while the subject has its 180px beside date 64, author 96 and hash 62", () => {
+    expect([DATE_COL, AUTHOR_COL, SHA_COL]).toEqual([64, 96, 62]);
+    // Row padding 6, the graph, a gap, then the three columns with a gap each.
+    const all = 6 + 42 + 8 + 180 + (64 + 8) + (96 + 8) + (62 + 8);
+    expect(rowColumns(all, 42).author).toBe(true);
+    expect(rowColumns(all - 1, 42)).toMatchObject({ date: true, author: false, sha: true });
   });
 
   it("drops columns earlier at a larger font size", () => {

@@ -83,17 +83,22 @@ button:disabled { cursor: not-allowed; }
 
 .main { flex: 1; min-width: 0; overflow: auto; padding: 0 24px 32px; display: flex; flex-direction: column; gap: 12px; scroll-padding-top: var(--toolbar-h, 0px); }
 /* Every item has a width that does not depend on transient content, so live updates never change the row count. */
-.toolbar { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0 -24px -8px; padding: 18px 24px 8px; background: var(--bg); }
-.search { position: relative; flex: none; width: calc(300px * var(--fs)); }
+.toolbar { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 -24px -8px; padding: 18px 24px 8px; background: var(--bg); }
+/* Lines break on flex-basis, so the search asks for 220px and grows to 300px with what the line has left: at 1440px
+   everything fits on one line. */
+.search { position: relative; flex: 1 1 calc(220px * var(--fs)); max-width: calc(300px * var(--fs)); }
 /* Wide enough for '모두 확인' and '변경 N' together; only the status text gives way. */
-.toolbar-live { flex: 1 1 calc(170px * var(--fs)); min-width: calc(170px * var(--fs)); min-height: 32px; display: flex; align-items: center; gap: 8px; }
+.toolbar-live { flex: 1 1 calc(140px * var(--fs)); min-width: calc(140px * var(--fs)); min-height: 32px; display: flex; align-items: center; gap: 8px; }
+.toolbar-end { gap: 8px; }
+.toolbar :is(.chip, .btn) { padding: 0 10px; }
+.toolbar .seg { padding: 0 8px; }
 .toolbar-live > button { flex: none; }
 .stack { display: grid; justify-items: end; align-items: center; }
 .stack > * { grid-area: 1 / 1; }
 .stack > .off { visibility: hidden; }
 .toolbar-status { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .search-icon { position: absolute; left: 12px; top: 12px; color: var(--dim); }
-.search input { width: 100%; height: 40px; padding: 0 12px 0 36px; border-radius: 10px; border: 1px solid var(--line-3); background: #181b21; outline: none; }
+.search input { width: 100%; height: 40px; padding: 0 12px 0 36px; border-radius: 10px; border: 1px solid var(--line-3); background: #181b21; outline: none; text-overflow: ellipsis; }
 .search input::placeholder { color: #7d8592; }
 .search.searching input { padding-right: calc(80px * var(--fs)); }
 .search input::-webkit-search-cancel-button { margin-right: 2px; }
@@ -131,9 +136,9 @@ button.seg:hover:not(:disabled):not(.on) { background: #1f232b; color: var(--tex
 .icon-btn:hover:not(:disabled) { background: #232833; color: var(--text); }
 /* Press: controls shrink a touch, snapping in so the click reads on the next frame and easing back out over --dur-instant.
    `scale` (not transform) so it composes with a control's own translate. */
-:is(.icon-btn:not(.drag-handle), .chip, .btn, button.seg, .set-nav-item, .size-btn, .link-btn):active:not(:disabled), .chip-jump:active > .branch-chip:not(.chip-out), .term-tab:has(> .term-tab-label:active) { scale: 0.97; transition-duration: 0s; }
+:is(.icon-btn:not(.drag-handle), .chip, .btn, button.seg, .set-nav-item, .link-btn):active:not(:disabled), .chip-jump:active > .branch-chip:not(.chip-out), .term-tab:has(> .term-tab-label:active) { scale: 0.97; transition-duration: 0s; }
 @media (prefers-reduced-motion: reduce) {
-  :is(.icon-btn:not(.drag-handle), .chip, .btn, button.seg, .set-nav-item, .size-btn, .link-btn):active:not(:disabled), .chip-jump:active > .branch-chip:not(.chip-out), .term-tab:has(> .term-tab-label:active) { scale: none; }
+  :is(.icon-btn:not(.drag-handle), .chip, .btn, button.seg, .set-nav-item, .link-btn):active:not(:disabled), .chip-jump:active > .branch-chip:not(.chip-out), .term-tab:has(> .term-tab-label:active) { scale: none; }
 }
 .icon-btn.danger { color: var(--del); }
 .live { display: inline-flex; align-items: center; gap: 6px; font-size: calc(12px * var(--fs)); color: var(--muted); }
@@ -265,8 +270,6 @@ body.tile-dragging, body.tile-dragging * { cursor: grabbing !important; user-sel
 body.tile-resizing-x, body.tile-resizing-x * { cursor: ew-resize !important; user-select: none; }
 body.tile-resizing-y, body.tile-resizing-y * { cursor: ns-resize !important; user-select: none; }
 body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important; user-select: none; }
-.size-btn { flex: none; height: 22px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--line-3); background: transparent; color: var(--muted); font-size: calc(11px * var(--fs)); transition: background-color var(--dur-instant) var(--ease-std), color var(--dur-instant) var(--ease-std), border-color var(--dur-instant) var(--ease-std), scale var(--dur-instant) var(--ease-std); }
-.size-btn:hover { color: var(--text); background: #232833; }
 .tile-banner { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: calc(12px * var(--fs)); color: #e5c07b; background: rgba(229, 192, 123, 0.08); border-bottom: 1px solid var(--line-2); }
 .link-btn { border: 0; background: transparent; color: var(--accent); font-size: calc(12px * var(--fs)); padding: 2px 4px; border-radius: 4px; transition: background-color var(--dur-instant) var(--ease-std), color var(--dur-instant) var(--ease-std), border-color var(--dur-instant) var(--ease-std), scale var(--dur-instant) var(--ease-std); }
 .link-btn:hover { background: #232833; }
@@ -301,10 +304,13 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 .tile-title { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .tile-title > .tile-name { flex: 0 1 auto; min-width: 0; }
 .tile-tools { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 2px 0; max-width: 100%; margin-left: auto; }
+/* Quiet until the tile is in use; a tool that is on (or failing) says so at full strength. */
+.tile-tools > .icon-btn { opacity: 0.45; transition: opacity var(--dur-fast) var(--ease-std), background-color var(--dur-instant) var(--ease-std), color var(--dur-instant) var(--ease-std), scale var(--dur-instant) var(--ease-std); }
+.tile:is(:hover, :focus-within) .tile-tools > .icon-btn, .tile-tools > .icon-btn:is(.on, .danger) { opacity: 1; }
 /* The title takes the first line rather than the tools stretching over the second: the tools keep their own width, which
    RepoTile measures. */
 .tile-line.wrap > .tile-title { flex-basis: 100%; }
-.tile-sub { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; font-size: calc(11px * var(--fs)); color: var(--dim); }
+.tile-sub { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; font-size: calc(12px * var(--fs)); color: var(--dim); }
 .stat { flex: none; font-size: calc(12px * var(--fs)); color: var(--text-2); font-variant-numeric: tabular-nums; }
 .stat.dirty { color: #e5c07b; }
 .stat.dim { color: var(--dim); }
@@ -314,8 +320,21 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 .tile-real { flex: 0 1000 auto; min-width: 0; max-width: 50%; margin-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(11px * var(--fs)); font-weight: 400; color: var(--dim); }
 .badge { flex: none; height: 22px; padding: 0 8px; border-radius: 999px; border: 0; background: var(--accent-bg); color: #a9c1ff; font-size: calc(12px * var(--fs)); font-weight: 600; }
 .badge:hover { background: #2a3a60; }
-.tile-body { flex: 1 1 auto; position: relative; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; padding-bottom: 8px; transition: height var(--dur-med) var(--ease-out); }
-.new-pill-wrap { position: relative; height: 0; z-index: 3; display: grid; column-gap: 8px; padding: 0 10px 0 0; }
+.tile-body { flex: 1 1 auto; position: relative; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; padding-bottom: 8px; transition: height var(--dur-med) var(--ease-out);
+  scrollbar-gutter: stable; --fade: linear-gradient(to bottom, #000 calc(100% - 14px), transparent); -webkit-mask-image: var(--fade); mask-image: var(--fade); }
+/* Nothing more below: the last row ends clean instead of fading out. */
+.tile-body.at-end { -webkit-mask-image: none; mask-image: none; }
+.tile-body::-webkit-scrollbar { width: 8px; height: 8px; }
+.tile-body::-webkit-scrollbar-track, .tile-body::-webkit-scrollbar-corner { background: transparent; }
+.tile-body::-webkit-scrollbar-thumb { border-radius: 4px; border: 2px solid transparent; background: rgba(255, 255, 255, 0.14) padding-box; }
+.tile-body::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, 0.24); }
+/* Chromium drops the ::-webkit-scrollbar rules once either standard property is set, so only engines without them get these. */
+@supports not selector(::-webkit-scrollbar) { .tile-body { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.14) transparent; } }
+/* The header row and the new-commit pill line up with the rows, which end before the body's scrollbar gutter (8px) and,
+   beside the width handle, its 6px margin. */
+.head-row, .new-pill-wrap { --gutter: 8px; }
+.tile:has(> .resize-x) > :is(.head-row, .new-pill-wrap) { --gutter: 14px; }
+.new-pill-wrap { position: relative; height: 0; z-index: 3; display: grid; column-gap: 8px; padding: 0 calc(6px + var(--gutter)) 0 0; }
 .new-pill { grid-column: 2; justify-self: end; position: relative; bottom: calc((30px * var(--fs) + 22px) / 2); white-space: nowrap; height: 22px; padding: 0 10px; border-radius: 999px; border: 0; background: var(--accent); color: #0d1530; font-size: calc(12px * var(--fs)); font-weight: 600; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4); animation: chip-in var(--dur-fast) var(--ease-out); }
 .skeleton { padding-top: 0; }
 .sk-row { pointer-events: none; }
@@ -330,14 +349,16 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 .graph .dot { pointer-events: auto; cursor: pointer; }
 .graph .lane-path { pointer-events: stroke; }
 
-.grow-row { width: 100%; height: var(--row-h, 26px); display: grid; align-items: center; column-gap: 8px; padding: 0 10px 0 0; font-size: calc(13px * var(--fs)); }
-.head-row { height: calc(30px * var(--fs)); font-size: calc(12px * var(--fs)); font-weight: 600; color: var(--text-2); border-bottom: 1px solid var(--line-3); }
-.head-row > span { align-self: stretch; line-height: calc(30px * var(--fs) - 1px); text-align: center; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-/* Column rules live only in the header; the rows below stay unruled. */
-.head-row > span + span { box-shadow: inset 1px 0 0 var(--line-2); }
+.grow-row { width: 100%; height: var(--row-h, 26px); display: grid; align-items: center; column-gap: 8px; padding: 0 6px 0 0; font-size: calc(13px * var(--fs)); }
+.head-row { height: calc(30px * var(--fs)); padding-right: calc(6px + var(--gutter)); font-size: calc(12px * var(--fs)); font-weight: 600; color: var(--text-2); border-bottom: 1px solid var(--line-3); }
+/* Each label starts where its column's text does. */
+.head-row > span { align-self: stretch; line-height: calc(30px * var(--fs) - 1px); text-align: left; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.head-row > .pl { padding-left: 10px; }
+/* Column rules live only in the header, halfway into the gap before each label; the rows below stay unruled. */
+.head-row > span + span { margin-left: -4px; padding-left: 4px; box-shadow: inset 1px 0 0 var(--line-2); }
 .commit-row { border: 0; background: transparent; color: var(--text-2); text-align: left; cursor: pointer; user-select: none; transition: background-color var(--dur-instant) var(--ease-std), color var(--dur-instant) var(--ease-std); }
 .commit-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.commit-row:hover { background: #22262e; }
+.commit-row:hover { background: #252a33; }
 .commit-row.fresh { background: rgba(122, 162, 255, 0.06); }
 .commit-row.on { background: var(--accent-bg); }
 .commit-row.cmp { background: #2b2545; }
@@ -351,13 +372,15 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 @keyframes row-hi { 0%, 50% { background: rgba(122, 162, 255, 0.18); } }
 .desc { display: flex; align-items: center; gap: calc(7px * var(--fs)); min-width: 0; overflow: hidden; color: var(--text-2); }
 .desc .subject { flex: 1 1 8ch; min-width: 8ch; }
-.desc .wt { color: var(--text); font-style: normal; font-weight: 600; }
+.desc .wt { color: var(--text); font-style: normal; font-weight: 500; }
 /* Dimming is for text only: ref labels on a dimmed row keep full strength. */
 .commit-row.faint .subject, .commit-row.faint > span:not(.desc) { opacity: 0.5; }
 .commit-row.rng { background: rgba(155, 125, 255, 0.1); }
 /* Press: a light wash over whatever the row's state colour is (plain, selected, compared, fresh, matched). */
 .commit-row:active, .commit-row.match.on:active { background-image: linear-gradient(rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.06)); }
 .tile.dense .grow-row { font-size: calc(12px * var(--fs)); }
+/* Date, author and hash share one size and line box so they sit on one line; only their colour sets them apart. */
+.grow-row > .meta { font-size: calc(12px * var(--fs)); line-height: calc(16px * var(--fs)); font-variant-numeric: tabular-nums; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .detail-lanes span.hot { width: 4px; margin-left: -1px; }
 .icon-btn.on { color: var(--accent); background: var(--accent-bg); }
 .path-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 14px; font-size: calc(12px * var(--fs)); color: var(--text-2); background: #161a22; border-bottom: 1px solid var(--line-2); }
@@ -405,16 +428,17 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 .detail-lanes { position: absolute; inset: 0; pointer-events: none; }
 .detail-lanes span { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--c); }
 .detail-lanes span.dashed { background: repeating-linear-gradient(to bottom, var(--c) 0 3px, transparent 3px 6px); }
-.detail.stacked { flex-direction: column; }
-.detail.stacked .detail-meta { flex: 0 1 auto; max-height: 45%; border-right: 0; border-bottom: 1px solid var(--line-2); padding: 8px 12px; }
+.detail.stacked { flex-direction: column; align-items: stretch; background: var(--sunken); }
+.detail.stacked .detail-meta { flex: 0 1 auto; max-height: 45%; border-bottom: 1px solid var(--line-2); padding: 8px 12px; }
 .files-skeleton { display: flex; flex-direction: column; gap: 10px; padding: 6px 8px; }
-.detail { display: flex; margin: 0 8px 8px; background: var(--sunken); border: 1px solid var(--line-3); border-radius: 8px; position: relative; z-index: 2; }
-.detail-meta { flex: 1 1 0; min-width: 0; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; border-right: 1px solid var(--line-2); overflow: auto; }
+.detail { display: flex; align-items: flex-start; margin: 0 8px 8px; background: linear-gradient(var(--line-2), var(--line-2)) 50% 0 / 1px 100% no-repeat, var(--sunken); border: 1px solid var(--line-3); border-radius: 8px; position: relative; z-index: 2; }
+/* Each side is as tall as its content up to the panel, which RepoTile sizes to the taller of the two. */
+.detail-meta { flex: 1 1 0; min-width: 0; max-height: 100%; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; overflow: auto; }
 .detail-title { font-size: calc(13px * var(--fs)); font-weight: 600; line-height: 1.4; }
 .detail dl { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 4px 8px; margin: 0; font-size: calc(12px * var(--fs)); }
 .detail dt { color: var(--dim); }
 .detail dd { margin: 0; color: var(--text-2); }
-.detail-files { flex: 1 1 0; min-width: 0; padding: 10px 8px; display: flex; flex-direction: column; gap: 2px; overflow: auto; }
+.detail-files { flex: 1 1 0; min-width: 0; max-height: 100%; padding: 10px 8px; display: flex; flex-direction: column; gap: 2px; overflow: auto; }
 .files-head { display: flex; gap: 8px; padding: 0 8px 4px; font-size: calc(11px * var(--fs)); color: var(--dim); }
 .files-head span:first-child { flex: 1; }
 .file-item { width: 100%; min-height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); display: flex; align-items: center; gap: 8px; padding: 0 8px; text-align: left; font-size: calc(12px * var(--fs)); }
