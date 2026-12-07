@@ -592,15 +592,53 @@ pub fn diff_sides(path: &str, sha: &str, compare_to: Option<&str>, file: &str, o
     })
 }
 
-/// Opens the repo folder in Finder or a Terminal window. Only paths that are git repos are accepted.
-pub fn open_in(path: &str, target: &str) -> Result<(), String> {
+/// Editors and terminals the repo can be opened in. The webview names one of these and only the entry from this
+/// list reaches `open -a`, so no other app or argument can be launched.
+pub const EDITOR_APPS: [&str; 6] = ["Visual Studio Code", "Cursor", "Windsurf", "Zed", "Sublime Text", "VSCodium"];
+pub const TERMINAL_APPS: [&str; 4] = ["Terminal", "iTerm", "Warp", "Ghostty"];
+
+#[derive(Serialize)]
+pub struct InstalledApps {
+    pub editors: Vec<&'static str>,
+    pub terminals: Vec<&'static str>,
+}
+
+fn allowed_app(list: &[&'static str], app: &str) -> Result<&'static str, String> {
+    list.iter().copied().find(|a| *a == app).ok_or_else(|| format!("지원하지 않는 앱입니다: {app}"))
+}
+
+fn app_bundles(app: &str, home: Option<&Path>) -> Vec<PathBuf> {
+    let bundle = format!("{app}.app");
+    let mut dirs = vec![PathBuf::from("/Applications"), PathBuf::from("/System/Applications/Utilities"), PathBuf::from("/Applications/Utilities")];
+    dirs.extend(home.map(|h| h.join("Applications")));
+    dirs.into_iter().map(|d| d.join(&bundle)).collect()
+}
+
+fn installed_in(list: &[&'static str], home: Option<&Path>) -> Vec<&'static str> {
+    list.iter().copied().filter(|a| app_bundles(a, home).iter().any(|b| b.is_dir())).collect()
+}
+
+/// The allowlisted editors and terminals that have an app bundle in /Applications or ~/Applications (macOS only).
+pub fn installed_apps() -> InstalledApps {
+    if std::env::consts::OS != "macos" {
+        return InstalledApps { editors: vec![], terminals: vec![] };
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    InstalledApps { editors: installed_in(&EDITOR_APPS, home.as_deref()), terminals: installed_in(&TERMINAL_APPS, home.as_deref()) }
+}
+
+/// Opens the repo folder in Finder, a terminal or an editor. Only paths that are git repos are accepted, and the app
+/// must be one of the allowlisted ones (the terminal defaults to Terminal.app).
+pub fn open_in(path: &str, target: &str, app: Option<&str>) -> Result<(), String> {
     let repo = repo_path(path)?;
+    let open_app = |name: &str| { let mut c = Command::new("open"); c.args(["-a", name]).arg(&repo); c };
     let mut cmd = match (target, std::env::consts::OS) {
         ("finder", "macos") => { let mut c = Command::new("open"); c.arg(&repo); c }
-        ("terminal", "macos") => { let mut c = Command::new("open"); c.args(["-a", "Terminal"]).arg(&repo); c }
+        ("terminal", "macos") => open_app(allowed_app(&TERMINAL_APPS, app.unwrap_or("Terminal"))?),
+        ("editor", "macos") => open_app(allowed_app(&EDITOR_APPS, app.ok_or("에디터를 고르지 않았습니다")?)?),
         ("finder", "windows") => { let mut c = Command::new("explorer"); c.arg(&repo); c }
         ("finder", _) => { let mut c = Command::new("xdg-open"); c.arg(&repo); c }
-        ("terminal", _) => return Err("이 운영체제에서는 터미널 열기를 지원하지 않습니다".into()),
+        ("terminal" | "editor", _) => return Err("이 운영체제에서는 지원하지 않습니다".into()),
         _ => return Err(format!("알 수 없는 대상: {target}")),
     };
     let status = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|e| format!("열기 실패: {e}"))?;
@@ -979,9 +1017,35 @@ mod tests {
     #[test]
     fn open_in_rejects_unknown_targets_and_non_repos() {
         let repo = fixture();
-        assert!(open_in(repo.to_str().unwrap(), "calculator").is_err());
-        assert!(open_in("/definitely/not/a/repo", "finder").is_err());
+        assert!(open_in(repo.to_str().unwrap(), "calculator", None).is_err());
+        assert!(open_in("/definitely/not/a/repo", "finder", None).is_err());
+        assert!(open_in("/definitely/not/a/repo", "editor", Some("Cursor")).is_err());
+        // Never reaches `open`: the app name is checked against the allowlist first.
+        assert!(open_in(repo.to_str().unwrap(), "editor", Some("Calculator")).is_err());
+        assert!(open_in(repo.to_str().unwrap(), "terminal", Some("Terminal; rm -rf ~")).is_err());
+        assert!(open_in(repo.to_str().unwrap(), "editor", None).is_err());
         fs::remove_dir_all(repo.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn app_allowlist_matches_exact_names_only() {
+        assert_eq!(allowed_app(&EDITOR_APPS, "Visual Studio Code"), Ok("Visual Studio Code"));
+        assert_eq!(allowed_app(&TERMINAL_APPS, "Ghostty"), Ok("Ghostty"));
+        for bad in ["", "cursor", "Cursor ", "Terminal", "/Applications/Cursor.app", "-n", "Cursor\0"] {
+            assert!(allowed_app(&EDITOR_APPS, bad).is_err(), "{bad:?}");
+        }
+        assert!(allowed_app(&TERMINAL_APPS, "Visual Studio Code").is_err(), "an editor is not a terminal");
+    }
+
+    #[test]
+    fn installed_apps_look_for_bundles_in_the_home_applications_folder() {
+        let home = std::env::temp_dir().join(format!("rgb-apps-{}", std::process::id()));
+        fs::create_dir_all(home.join("Applications/Zed.app")).unwrap();
+        fs::create_dir_all(home.join("Applications/Warp.app")).unwrap();
+        assert!(installed_in(&EDITOR_APPS, Some(&home)).contains(&"Zed"));
+        assert!(installed_in(&TERMINAL_APPS, Some(&home)).contains(&"Warp"));
+        assert!(!installed_in(&EDITOR_APPS, Some(&home)).contains(&"Warp"));
+        fs::remove_dir_all(&home).ok();
     }
 
     fn spawned() -> usize {

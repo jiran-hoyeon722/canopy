@@ -4,7 +4,7 @@ mod terminal;
 mod watch;
 
 use editor_theme::EditorTheme;
-use git::{DiffSides, FileChange, Identity, RepoFingerprint, RepoInfo, RepoLog};
+use git::{DiffSides, FileChange, Identity, InstalledApps, RepoFingerprint, RepoInfo, RepoLog};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use terminal::{Spawn, TermEvent, Terminals};
@@ -25,8 +25,13 @@ async fn repo_log(path: String, limit: Option<u32>, filter: Option<String>) -> R
 }
 
 #[tauri::command]
-async fn open_in(path: String, target: String) -> Result<(), String> {
-    blocking(move || git::open_in(&path, &target)).await
+async fn open_in(path: String, target: String, app: Option<String>) -> Result<(), String> {
+    blocking(move || git::open_in(&path, &target, app.as_deref())).await
+}
+
+#[tauri::command]
+async fn installed_apps() -> Result<InstalledApps, String> {
+    blocking(|| Ok(git::installed_apps())).await
 }
 
 #[tauri::command]
@@ -132,7 +137,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            scan_repos, repo_log, commit_diff, diff_sides, editor_theme, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in,
+            scan_repos, repo_log, commit_diff, diff_sides, editor_theme, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in, installed_apps,
             terminal_open, terminal_write, terminal_resize, terminal_ack, terminal_close
         ])
         .build(tauri::generate_context!())

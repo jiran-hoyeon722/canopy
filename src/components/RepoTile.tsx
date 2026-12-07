@@ -134,6 +134,9 @@ interface Props {
   onResizeStart?: (path: string, axis: ResizeAxis, e: ReactPointerEvent, at: { cols: number; span: number; bodyH: number }) => void;
   onResizeFree?: (path: string, patch: CustomPatch) => void;
   onTerminal?: (path: string) => void;
+  /** Opens the repo in the editor chosen in settings; `editorName` is that editor's display name. */
+  onEditor?: (path: string) => void;
+  editorName?: string;
 }
 
 
@@ -316,7 +319,7 @@ function RepoTileImpl({
   repo, label, onLabel, log, maxed, showRemote, freshCount, periodic, fetching, fetchError, activeMatch, hidden: searchHidden = false, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
   size = "normal", colSpan = SUB_COLS, bodyH: givenBodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, minColSpan = MIN_SPAN, customW, customH, onDragStart, onMove, onResize,
-  onResizeStart, onResizeFree, onTerminal,
+  onResizeStart, onResizeFree, onTerminal, onEditor, editorName,
 }: Omit<Props, "search">) {
   const [sel, setSel] = useState<Selection>({ a: null, b: null });
   const [files, setFiles] = useState<{ key: string; data?: FileChange[]; error?: string } | null>(null);
@@ -788,7 +791,7 @@ function RepoTileImpl({
     return () => window.clearTimeout(shrinkTimer.current);
   }, [graphW, nearW]);
   // The tools a tile shows, which decide their width.
-  const toolSet = [fontScale, maxed, !!onPathFilter, !!onLabel, !!onTerminal, !maxed && onResize ? (customW || customH ? "custom" : size) : ""].join("|");
+  const toolSet = [fontScale, maxed, !!onPathFilter, !!onLabel, !!onTerminal, !!onEditor, !maxed && onResize ? (customW || customH ? "custom" : size) : ""].join("|");
   const toolsKey = useRef(toolSet);
   toolsKey.current = toolSet;
   useLayoutEffect(() => {
@@ -1103,10 +1106,12 @@ function RepoTileImpl({
   jumpRef.current = jumpToHead;
 
   const onTileKey = (e: KeyboardEvent<HTMLElement>) => {
-    if (e.defaultPrevented || e.key !== "h" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    if (e.defaultPrevented || (e.key !== "h" && e.key !== "e") || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     if (isTypingTarget(e.target) || (e.target as HTMLElement).closest?.("[role=menu]")) return;
+    if (e.key === "e" && !onEditor) return;
     e.preventDefault();
-    jumpToHead();
+    if (e.key === "e") onEditor?.(repo.path);
+    else jumpToHead();
   };
   const onJumpClick = () => jumpToHead();
 
@@ -1717,6 +1722,11 @@ function RepoTileImpl({
                 <Icon name="edit" />
               </button>
             )}
+            {onEditor && (
+              <button className="icon-btn" aria-label="에디터에서 열기" aria-keyshortcuts="e" data-tip={`${editorName ?? "에디터"}에서 열기 · e`} onClick={() => onEditor(repo.path)}>
+                <Icon name="code" />
+              </button>
+            )}
             {onTerminal && (
               <button className="icon-btn" aria-label="이 레포에서 터미널 열기" data-tip="이 레포에서 터미널 열기" onClick={() => onTerminal(repo.path)}>
                 <Icon name="terminal" />
@@ -1937,6 +1947,11 @@ function RepoTileImpl({
             {onTerminal && (
               <button role="menuitem" tabIndex={-1} className="menu-item" onClick={() => { closeMenu(false); onTerminal(repo.path); }}>
                 이 레포에서 터미널 열기
+              </button>
+            )}
+            {onEditor && (
+              <button role="menuitem" tabIndex={-1} className="menu-item" onClick={() => { closeMenu(false); onEditor(repo.path); }}>
+                {editorName ?? "에디터"}에서 열기
               </button>
             )}
           </div>
