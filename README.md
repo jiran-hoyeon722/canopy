@@ -44,7 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/jiran-hoyeon722/canopy/main/install
 curl -fsSL https://raw.githubusercontent.com/jiran-hoyeon722/canopy/main/install.sh | CANOPY_VERSION=v0.3.0 bash
 ```
 
-업데이트도 같은 명령을 다시 실행하면 됩니다.
+업데이트도 같은 명령을 다시 실행하면 됩니다. 앱은 켤 때 하루 한 번 GitHub에서 새 릴리스를 확인해 보드 위에 알려 주며, 환경설정 › 정보에서 설치 명령을 복사하거나 자동 확인을 끌 수 있습니다.
 
 ### 2. .dmg로 직접 설치하기
 
@@ -140,6 +140,7 @@ pnpm dev:mock          # http://localhost:1430
 | `?fixture=real` | `.qa/fixtures.json` 스냅샷. 파일이 있으면 파라미터 없이도 이쪽을 씁니다 |
 | `?repos=N` | 레포 개수 |
 | `?empty=1` | 스캔 폴더 없이 시작 (빈 화면 확인용) |
+| `?update=new` | 업데이트 확인이 새 버전(v9.9.9)을 돌려줌. `fail`은 네트워크 실패, 생략하면 최신 버전. 하루 한 번만 자동 확인하므로 다시 보려면 환경설정 › 정보 › [지금 확인] |
 
 실제 레포 스냅샷은 읽기 전용 git 명령(status, log)만으로 만들며 `.qa/`는 git에 올라가지 않습니다.
 

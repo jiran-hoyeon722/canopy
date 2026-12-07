@@ -1,6 +1,7 @@
 mod editor_theme;
 mod git;
 mod terminal;
+mod update;
 mod watch;
 
 use editor_theme::EditorTheme;
@@ -8,6 +9,7 @@ use git::{DiffSides, FileChange, Identity, InstalledApps, RepoFingerprint, RepoI
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use terminal::{Spawn, TermEvent, Terminals};
+use update::UpdateInfo;
 use watch::RepoWatcher;
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
@@ -76,6 +78,13 @@ async fn watch_repos(paths: Vec<String>, app: AppHandle) -> Result<Option<Vec<St
     blocking(move || Ok(app.state::<RepoWatcher>().set(&paths))).await
 }
 
+// Takes no input from the webview: the URL is fixed and only the app's own version is compared.
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
+    let current = app.package_info().version.to_string();
+    blocking(move || update::check(&current)).await
+}
+
 // Sessions are keyed to the window that opened them, so one window cannot drive another's shell.
 #[tauri::command]
 async fn terminal_open(cwd: Option<String>, cols: u16, rows: u16, on_event: Channel<TermEvent>, window: tauri::Window, app: AppHandle) -> Result<String, String> {
@@ -138,7 +147,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            scan_repos, repo_log, commit_diff, diff_sides, editor_theme, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in, installed_apps,
+            scan_repos, repo_log, commit_diff, diff_sides, editor_theme, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in, installed_apps, check_update,
             terminal_open, terminal_write, terminal_resize, terminal_ack, terminal_close
         ])
         .build(tauri::generate_context!())

@@ -152,6 +152,8 @@ button.seg:hover:not(:disabled):not(.on) { background: #1f232b; color: var(--tex
 .coach { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 12px; border-radius: 8px; background: #161a22; border: 1px solid var(--line-2); font-size: calc(12px * var(--fs)); color: var(--dim); }
 .coach b { color: var(--text-2); font-weight: 600; }
 .coach .link-btn { margin-left: auto; }
+.update-banner > .row { margin-left: auto; }
+.set-note { margin: 0; }
 .search-count { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); max-width: calc(66px * var(--fs)); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: calc(12px * var(--fs)); font-variant-numeric: tabular-nums; color: var(--dim); pointer-events: none; }
 .search-summary { display: flex; align-items: center; gap: 8px; min-height: calc(20px * var(--fs)); font-size: calc(13px * var(--fs)); color: var(--muted); font-variant-numeric: tabular-nums; }
 .search-summary b { color: var(--text-2); font-weight: 600; }

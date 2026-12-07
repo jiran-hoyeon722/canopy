@@ -5,6 +5,9 @@ import { Icon, type IconName } from "./Icon";
 import { FONT_DEFAULT, FONT_MAX, FONT_MIN } from "../lib/font";
 import { markParts, searchSettings, searchTerms } from "../lib/settings";
 import { inTerminal } from "../lib/terminal";
+import { formatAgo } from "../lib/time";
+import { INSTALL_COMMAND, releaseUrl, type UpdateInfo } from "../lib/update";
+import type { UpdateNote } from "../hooks/useUpdateCheck";
 import { useOverlayFocus, type Presence } from "../hooks/usePresence";
 
 export const APP_NAME = "Canopy";
@@ -72,13 +75,51 @@ export function AppVersion() {
   return <span className="set-value mono">{version === undefined ? "…" : version ?? "알 수 없음"}</span>;
 }
 
-export const aboutSection = (): SettingSection => ({
+export interface UpdateControls {
+  available: UpdateInfo | null;
+  auto: boolean;
+  setAuto: (on: boolean) => void;
+  lastCheck: number;
+  checking: boolean;
+  note: UpdateNote | null;
+  check: () => void;
+  onCopyInstall: () => void;
+}
+
+export function UpdateActions({ info, onCopyInstall }: { info: UpdateInfo; onCopyInstall: () => void }) {
+  return (
+    <div className="row gap6">
+      <button className="btn" data-tip={`브라우저에서 v${info.latest} 릴리스 노트 열기`} onClick={() => openUrl(releaseUrl(info.url)).catch(() => {})}>릴리스 노트 열기</button>
+      <button className="btn" data-tip={`터미널에 붙여 넣을 설치 명령 복사\n${INSTALL_COMMAND}`} onClick={onCopyInstall}>설치 명령 복사</button>
+    </div>
+  );
+}
+
+const updateItems = (u: UpdateControls): SettingItem[] => [
+  ...(u.available ? [{
+    id: "about.update", label: `새 버전 v${u.available.latest}`, hint: `지금 쓰는 버전은 v${u.available.current}입니다. 설치 명령을 터미널에서 실행하면 업데이트됩니다`,
+    keywords: ["update", "업데이트", "release", "릴리스", "설치", "install"],
+    control: <UpdateActions info={u.available} onCopyInstall={u.onCopyInstall} />,
+  }] : []),
+  {
+    id: "about.autoUpdate", label: "업데이트 자동 확인", hint: "앱을 켤 때 하루 한 번 GitHub에서 새 릴리스가 있는지 확인합니다", keywords: ["update", "업데이트", "release", "릴리스"],
+    control: <input type="checkbox" className="set-check" aria-label="업데이트 자동 확인" checked={u.auto} onChange={(e) => u.setAuto(e.target.checked)} />,
+  },
+  {
+    id: "about.checkNow", label: "새 버전 확인", hint: u.lastCheck > 0 ? `마지막 확인: ${formatAgo(u.lastCheck)}` : "아직 확인하지 않았습니다", keywords: ["update", "업데이트", "지금 확인"],
+    control: <button className="btn" disabled={u.checking} data-tip="GitHub에서 최신 릴리스를 지금 확인" onClick={u.check}>{u.checking ? "확인 중…" : "지금 확인"}</button>,
+    body: u.note && <p className={u.note.error ? "error set-note" : "dim small set-note"} role={u.note.error ? "alert" : "status"}>{u.note.text}</p>,
+  },
+];
+
+export const aboutSection = (update?: UpdateControls): SettingSection => ({
   id: "about", nav: "앱", title: "정보", icon: "info", description: `${APP_NAME} 버전과 소스 코드`,
   groups: [{
     title: APP_NAME,
     items: [
       { id: "about.app", label: "앱", keywords: ["이름", "name"], control: <span className="set-value">{APP_NAME}</span> },
       { id: "about.version", label: "버전", keywords: ["version", "업데이트"], control: <AppVersion /> },
+      ...(update ? updateItems(update) : []),
       { id: "about.source", label: "소스 코드", hint: REPO_URL.replace("https://", ""), keywords: ["github", "저장소", "repo"],
         control: <button className="btn" data-tip="브라우저에서 소스 저장소 열기" onClick={() => openUrl(REPO_URL).catch(() => {})}>GitHub에서 보기</button> },
     ],
