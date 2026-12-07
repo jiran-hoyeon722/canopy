@@ -105,6 +105,10 @@ export function useBoard() {
   const [pathFilters, setPathFilters] = useState<Record<string, string>>({});
   const pathFiltersRef = useRef(pathFilters);
   const [fetchSlots] = useState(() => createSemaphore(FETCH_POOL));
+  // The 2-minute check and the 30-second status reads share these slots, so together they never run more than RELOAD_POOL git reads.
+  const [reloadSlots] = useState(() => createSemaphore(RELOAD_POOL));
+  const lastReadRef = useRef<Record<string, number>>({});
+  const lastRescanRef = useRef(Date.now());
 
   const loadLog = useCallback(
     async (path: string, opts: LoadOptions = {}) => {
@@ -186,6 +190,7 @@ export function useBoard() {
         return;
       }
       try {
+        lastReadRef.current[path] = Date.now();
         const fp = await repoFingerprint(path);
         const now = logsRef.current[path]?.data;
         if (!now) return;
@@ -215,7 +220,7 @@ export function useBoard() {
   };
 
   const sync = useCallback(async () => {
-    lastSyncRef.current = Date.now();
+    lastSyncRef.current = lastRescanRef.current = Date.now();
     const gen = ++syncGen.current;
     const stale = () => syncGen.current !== gen;
     syncingRef.current = true;
@@ -246,13 +251,14 @@ export function useBoard() {
     if (syncingRef.current || pageHidden() || Date.now() - lastSyncRef.current < MIN_SYNC_GAP_MS) return;
     lastSyncRef.current = Date.now();
     const gen = ++checkGen.current;
-    await runPool(reposRef.current.map((r) => r.path), RELOAD_POOL, (p) => (checkGen.current !== gen ? Promise.resolve() : checkOne(p)));
+    await runPool(reposRef.current.map((r) => r.path), RELOAD_POOL, (p) => (checkGen.current !== gen ? Promise.resolve() : reloadSlots.run(() => checkOne(p))));
     if (checkGen.current === gen) setSyncedAt(Date.now());
-  }, [checkOne]);
+  }, [checkOne, reloadSlots]);
 
   // Picks up repos cloned into or removed from the scanned folders without the user pressing sync.
   const rescan = useCallback(async () => {
-    if (syncingRef.current) return;
+    if (syncingRef.current || pageHidden()) return;
+    lastRescanRef.current = Date.now();
     const gen = syncGen.current;
     const { found, errors } = await scan();
     if (syncingRef.current || syncGen.current !== gen) return;
@@ -279,13 +285,20 @@ export function useBoard() {
       if (!paths.length) return;
       busy = true;
       try {
-        await runPool(paths, RELOAD_POOL, (p) => repoStatus(p).then((n) => patchUncommitted(p, n), () => {}));
+        await runPool(paths, RELOAD_POOL, (p) =>
+          reloadSlots.run(async () => {
+            // The 2-minute check may have just read it: its fingerprint already carries the count.
+            if (Date.now() - (lastReadRef.current[p] ?? 0) < VISIBLE_STATUS_MS) return;
+            lastReadRef.current[p] = Date.now();
+            await repoStatus(p).then((n) => patchUncommitted(p, n), () => {});
+          }),
+        );
       } finally {
         busy = false;
       }
     }, VISIBLE_STATUS_MS);
     return () => window.clearInterval(timer);
-  }, [patchUncommitted]);
+  }, [patchUncommitted, reloadSlots]);
 
   useEffect(() => {
     const timer = window.setInterval(rescan, RESCAN_MS);
@@ -364,6 +377,7 @@ export function useBoard() {
   // Every fetch path (timer, focus, button) shares the same FETCH_POOL slots; inFlight is claimed while queued so a repo is never queued twice.
   const fetchOne = useCallback(
     async (path: string) => {
+      if (!isOnline()) return false;
       if (inFlight.current.has(path)) return true;
       inFlight.current.add(path);
       let ok = true;
@@ -466,6 +480,7 @@ export function useBoard() {
   useEffect(() => {
     const onFocus = () => {
       check();
+      if (Date.now() - lastRescanRef.current >= RESCAN_MS) rescan();
       if (!fetchInterval) return;
       const now = Date.now();
       const stale = [...visibleRef.current].filter((p) => now - (lastFetchRef.current[p] ?? 0) > FOCUS_FETCH_GAP_MS && !backingOff(p, now));
@@ -480,7 +495,7 @@ export function useBoard() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [check, fetchInterval, fetchMany, backingOff]);
+  }, [check, rescan, fetchInterval, fetchMany, backingOff]);
 
   useEffect(() => {
     const onOnline = () => {

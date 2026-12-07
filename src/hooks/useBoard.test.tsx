@@ -23,6 +23,11 @@ const log = repoLog([
 let hidden = false;
 let online = true;
 let fetchError: string | null = null;
+let dropNetworkOnFetch = false;
+let repoNames = ["alpha", "beta"];
+let gitDelay = 0;
+let running = 0;
+let peak = 0;
 const calls: { cmd: string; path?: string; at: number }[] = [];
 const callsOf = (cmd: string) => calls.filter((c) => c.cmd === cmd);
 const pathsOf = (cmd: string) => callsOf(cmd).map((c) => c.path);
@@ -32,6 +37,11 @@ beforeEach(() => {
   hidden = false;
   online = true;
   fetchError = null;
+  dropNetworkOnFetch = false;
+  repoNames = ["alpha", "beta"];
+  gitDelay = 0;
+  running = 0;
+  peak = 0;
   calls.length = 0;
   vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
   vi.spyOn(navigator, "onLine", "get").mockImplementation(() => online);
@@ -39,13 +49,19 @@ beforeEach(() => {
   vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
     const path = (args as { path?: string } | undefined)?.path;
     calls.push({ cmd, path, at: Date.now() });
-    if (cmd === "scan_repos") return [{ path: "/w/alpha", name: "alpha" }, { path: "/w/beta", name: "beta" }];
+    if (cmd === "scan_repos") return repoNames.map((name) => ({ path: `/w/${name}`, name }));
+    if (gitDelay && (cmd === "repo_fingerprint" || cmd === "repo_status")) {
+      peak = Math.max(peak, ++running);
+      await new Promise((r) => setTimeout(r, gitDelay));
+      running--;
+    }
     if (cmd === "repo_log") return structuredClone(log);
     if (cmd === "watch_repos") return [];
     if (cmd === "git_identity") return { name: null, email: null };
     if (cmd === "repo_fingerprint") return { refs: log.fingerprint, uncommitted: 0 };
     if (cmd === "repo_status") return 3;
     if (cmd === "fetch_repo") {
+      if (dropNetworkOnFetch) online = false;
       if (fetchError) throw new Error(fetchError);
       return false;
     }
@@ -84,8 +100,26 @@ describe("status reads", () => {
     expect(pathsOf("repo_status")).toEqual(["/w/alpha", "/w/alpha"]);
     expect(callsOf("repo_fingerprint")).toHaveLength(0);
     await advance(60_000);
+    // At 2 minutes the check's fingerprint already read alpha's count, so the 30-second round skips it.
     expect(pathsOf("repo_fingerprint").sort()).toEqual(["/w/alpha", "/w/beta"]);
+    expect(pathsOf("repo_status")).toEqual(Array(3).fill("/w/alpha"));
+    await advance(30_000);
     expect(pathsOf("repo_status")).toEqual(Array(4).fill("/w/alpha"));
+  });
+
+  it("never runs more than 4 git reads at once when the 2-minute check and the 30-second round meet", async () => {
+    repoNames = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    const { result } = await boot(0);
+    act(() => repoNames.forEach((n) => result.current.markVisible(`/w/${n}`, true)));
+    gitDelay = 20_000;
+    await advance(90_000);
+    peak = 0;
+    calls.length = 0;
+    await advance(29_999);
+    // The 30-second round started at 90s is still running when the check fires at 120s.
+    await advance(60_000);
+    expect(callsOf("repo_fingerprint").length).toBeGreaterThan(0);
+    expect(peak).toBeLessThanOrEqual(4);
   });
 });
 
@@ -94,11 +128,12 @@ describe("hidden window", () => {
     await boot(60_000);
     hidden = true;
     await advance(600_000);
-    expect(calls.map((c) => c.cmd).filter((c) => c !== "scan_repos")).toEqual([]);
+    expect(calls).toEqual([]);
 
     hidden = false;
     act(() => document.dispatchEvent(new Event("visibilitychange")));
     await advance(0);
+    expect(callsOf("scan_repos")).toHaveLength(1);
     expect(pathsOf("repo_fingerprint").sort()).toEqual(["/w/alpha", "/w/beta"]);
     expect(pathsOf("fetch_repo")[0]).toBe("/w/alpha");
   });
@@ -127,8 +162,9 @@ describe("offline", () => {
   it("does not count a fetch that lost the network as a failure", async () => {
     const { result } = await boot(0);
     fetchError = "Could not resolve host";
-    online = false;
+    dropNetworkOnFetch = true;
     await act(() => result.current.fetchOne("/w/alpha"));
+    expect(callsOf("fetch_repo")).toHaveLength(1);
     expect(result.current.fetchErrors).toEqual({});
     expect(result.current.fetchRetryAt).toEqual({});
   });
@@ -157,6 +193,14 @@ describe("offline", () => {
     act(() => window.dispatchEvent(new Event("offline")));
     expect(screen.getByText("오프라인")).toBeTruthy();
     expect(screen.queryByText("2개 실패")).toBeNull();
+
+    calls.length = 0;
+    act(() => fetchBtn.click());
+    expect(screen.getAllByText("오프라인이라 fetch하지 않았습니다").length).toBeGreaterThan(0);
+    await advance(5_000);
+    act(() => screen.getByRole("button", { name: "Fetch" }).click());
+    expect(screen.getAllByText("오프라인이라 fetch하지 않았습니다").length).toBeGreaterThan(0);
+    expect(callsOf("fetch_repo")).toHaveLength(0);
     vi.unstubAllGlobals();
   });
 });

@@ -45,6 +45,7 @@ const TerminalPanel = lazy(() => import("./components/TerminalPanel").then((m) =
 const WEEK_S = 7 * 24 * 3600;
 const STATUS_BATCH_MS = 1_000;
 const STATUS_CLEAR_MS = 5_000;
+const OFFLINE_NOTE = "오프라인이라 fetch하지 않았습니다";
 const TOAST_MS = 6_000;
 const MINUTE_MS = 60_000;
 // The longest the board holds its tiles back on a first launch, for the logs that decide their order.
@@ -437,6 +438,13 @@ export default function App() {
   }, []);
   const labelsRef = useRef(labels);
   labelsRef.current = labels;
+  const onlineRef = useRef(board.online);
+  onlineRef.current = board.online;
+  const { fetchOne } = board;
+  const fetchOneByUser = useCallback((path: string) => {
+    if (!onlineRef.current) announce(OFFLINE_NOTE);
+    else void fetchOne(path);
+  }, [fetchOne, announce]);
   const openTerminalAt = useCallback((path: string | null) => {
     const r = path ? paths.current.repos.find((x) => x.path === path) : undefined;
     setTerms((s) => addTab(s, path, r ? repoTitle(r.name, labelsRef.current[r.path]) : folderTitle(path)));
@@ -786,6 +794,7 @@ export default function App() {
     .filter((p) => (board.online && board.fetchErrors[p]) || board.logs[p]?.error || crashed.has(p));
   // Only the fetch the user asked for is announced; background rounds keep the count on the toolbar line.
   const fetchAll = async () => {
+    if (!board.online) return announce(OFFLINE_NOTE);
     const failed = await board.fetchAll();
     if (failed) announce(`레포 ${failed}개 fetch 실패`);
   };
@@ -895,7 +904,7 @@ export default function App() {
         ...(editorApp ? [{ id: "ctx:editor", group: n, label: `${appLabel(editorApp)}에서 열기`, hint: "e", keywords: [n, "에디터", "editor", "code"], run: () => open(ctx, "editor") }] : []),
         { id: "ctx:terminal", group: n, label: `${terminalName}에서 열기`, keywords: [n, "터미널", "terminal", "shell"], run: () => open(ctx, "terminal") },
         { id: "ctx:term", group: n, label: "이 레포에서 터미널 열기", keywords: [n, "terminal", "shell", "셸", "인앱"], run: () => openTerminalAt(ctx) },
-        { id: "ctx:fetch", group: n, label: `이 레포 fetch`, keywords: [n, "원격"], run: () => board.fetchOne(ctx) },
+        { id: "ctx:fetch", group: n, label: `이 레포 fetch`, keywords: [n, "원격"], run: () => fetchOneByUser(ctx) },
         { id: "ctx:max", group: n, label: maxed === ctx ? "바둑판으로 돌아가기" : "크게 보기", keywords: [n], run: () => onToggleMax(ctx) },
       );
       if (!maxed) {
@@ -1269,7 +1278,7 @@ export default function App() {
                   fetching={!!board.fetching[r.path]}
                   fetchError={board.fetchErrors[r.path]}
                   fetchRetryAt={board.fetchRetryAt[r.path]}
-                  onFetch={board.fetchOne}
+                  onFetch={fetchOneByUser}
                   onOpenDiff={setDiff}
                   onVisible={board.markVisible}
                   onChange={onTileChange}
