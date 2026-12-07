@@ -11,7 +11,10 @@ import { SearchField } from "./components/SearchField";
 import { ThemePanel } from "./components/ThemePanel";
 import { TooltipLayer } from "./components/Tooltip";
 import { APP_NAMES, BUILTIN_THEMES, diffFontHint, ensureEditors, normalizeChoice, refreshEditors, setFollowFont, setThemeChoice, useDiffAppearance } from "./lib/editorTheme";
-import { aboutSection, FontSizeControl, ModalDialog, SettingsPage, type SettingSection } from "./components/Settings";
+import { aboutSection, FontSizeControl, ModalDialog, SettingsPage, UpdateActions, type SettingSection } from "./components/Settings";
+import { useUpdateCheck } from "./hooks/useUpdateCheck";
+import { INSTALL_COMMAND } from "./lib/update";
+import { particle } from "./lib/josa";
 import { formatAgo } from "./lib/time";
 import { applyOrder, normalizeTimes, openingOrder, rememberTimes, sortPaths, type SortMode } from "./lib/order";
 import {
@@ -182,6 +185,7 @@ export default function App() {
     return () => clearTimeout(t);
   }, []);
   const [toast, setToast] = useState<Toast | null>(null);
+  const update = useUpdateCheck();
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [cursor, setCursor] = useState(-1);
@@ -770,6 +774,12 @@ export default function App() {
     setToast({ ...t, id: Date.now() });
     toastTimer.current = setTimeout(() => setToast(null), TOAST_MS);
   };
+  const copyInstall = () => {
+    const done = () => showToast({ text: "설치 명령을 복사했습니다. 터미널에 붙여 넣어 실행하세요" });
+    const failed = () => showToast({ text: "복사하지 못했습니다" });
+    if (navigator.clipboard) navigator.clipboard.writeText(INSTALL_COMMAND).then(done, failed);
+    else failed();
+  };
   const pauseToast = () => clearTimeout(toastTimer.current);
   const resumeToast = () => {
     clearTimeout(toastTimer.current);
@@ -1122,7 +1132,7 @@ export default function App() {
           : [{ id: "hidden.none", label: "숨긴 레포 없음", keywords: ["숨김", "hide"] }],
       }],
     },
-    aboutSection(),
+    aboutSection({ ...update, onCopyInstall: copyInstall }),
   ];
 
   const renderEmpty = () => {
@@ -1275,6 +1285,14 @@ export default function App() {
           <div className="coach" role="note">
             <span><b>클릭</b> 커밋 상세 · <b>⌘ 클릭</b> 두 커밋 비교 · <b>⇧ 클릭</b> 범위 비교 · <b>우클릭</b> 메뉴 · 모든 명령은 <span className="kbd">⌘K</span> · 단축키는 <span className="kbd">?</span></span>
             <button className="link-btn" onClick={() => setCoachSeen(true)}>알겠습니다</button>
+          </div>
+        )}
+
+        {update.banner && (
+          <div className="coach update-banner" role="note">
+            <span><b>새 버전 v{update.banner.latest}</b>{particle(update.banner.latest, "이/가")} 나왔습니다 · 지금 쓰는 버전 v{update.banner.current}</span>
+            <UpdateActions info={update.banner} onCopyInstall={copyInstall} />
+            <button className="icon-btn sm" aria-label="새 버전 알림 닫기" data-tip="이 버전 알림 다시 보지 않기 (환경설정 › 정보에서 계속 볼 수 있습니다)" onClick={update.dismiss}><Icon name="close" size={12} /></button>
           </div>
         )}
 

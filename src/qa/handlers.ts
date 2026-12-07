@@ -8,9 +8,13 @@ export interface World {
   root: string;
   repos: MockRepo[];
   unwatched: string[];
+  // What check_update answers: a newer release, already up to date (default), or a network failure.
+  update?: "new" | "none" | "fail";
 }
 
 type Args = Record<string, unknown>;
+
+const QA_VERSION = "0.0.0-qa";
 type Handler = (args: Args) => unknown;
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -130,9 +134,15 @@ export function createHandlers(world: World): Record<string, Handler> {
     watch_repos: ({ paths }) => (paths as string[]).filter((p) => world.unwatched.includes(p)),
     open_in: ({ path, target, app }) => console.info(`[qa] open_in ${String(target)}${app ? ` (${String(app)})` : ""}: ${String(path)}`),
     installed_apps: () => ({ editors: ["Visual Studio Code", "Cursor"], terminals: ["Terminal", "iTerm", "Ghostty"] }),
+    check_update: async () => {
+      await jitter(200, 600);
+      if (world.update === "fail") throw "네트워크에 연결하지 못했습니다";
+      const latest = world.update === "new" ? "9.9.9" : QA_VERSION;
+      return { current: QA_VERSION, latest, newer: world.update === "new", url: `https://github.com/jiran-hoyeon722/canopy/releases/tag/v${latest}` };
+    },
     ...fakeShell(),
     "plugin:dialog|open": () => world.root,
-    "plugin:app|version": () => "0.0.0-qa",
+    "plugin:app|version": () => QA_VERSION,
     "plugin:opener|open_url": ({ url }) => console.info(`[qa] open_url: ${String(url)}`),
     // Rejecting sends the app down its CSS zoom fallback, which is what a browser can show.
     "plugin:webview|set_webview_zoom": () => Promise.reject("QA 모드: 웹뷰 줌 대신 CSS zoom을 씁니다"),

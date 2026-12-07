@@ -27,11 +27,13 @@ async function loadWorld(params: URLSearchParams): Promise<World> {
   const snap = want === "synthetic" ? null : await loadSnapshot();
   if (want === "real" && !snap) console.warn(`[qa] ${SNAPSHOT_URL} 이 없어 합성 픽스처를 씁니다. pnpm qa:snapshot <폴더> 로 만드세요.`);
   const unwatched = JSON.parse(sessionStorage.getItem(UNWATCHED_KEY) ?? "[]") as string[];
+  const u = params.get("update");
+  const update = u === "new" || u === "fail" ? u : "none";
   if (snap) {
     const repos = fromSnapshot(snap);
-    return { kind: "real", root: snap.root, repos: count === undefined ? repos : repos.slice(0, count), unwatched };
+    return { kind: "real", root: snap.root, repos: count === undefined ? repos : repos.slice(0, count), unwatched, update };
   }
-  return { kind: "synthetic", root: SYNTH_ROOT, repos: generateRepos({ count: count ?? DEFAULT_REPO_COUNT }), unwatched };
+  return { kind: "synthetic", root: SYNTH_ROOT, repos: generateRepos({ count: count ?? DEFAULT_REPO_COUNT }), unwatched, update };
 }
 
 // Port 1430 has its own localStorage, so the desktop app's settings never leak in. Switching fixtures swaps the
