@@ -140,6 +140,10 @@ interface Props {
   /** Opens the repo in the editor chosen in settings; `editorName` is that editor's display name. */
   onEditor?: (path: string) => void;
   editorName?: string;
+  // Left out of the timed and on-focus fetches; the fetch button still works.
+  autoFetchOff?: boolean;
+  onToggleAutoFetch?: (path: string) => void;
+  onHide?: (path: string) => void;
 }
 
 
@@ -334,7 +338,7 @@ function RepoTileImpl({
   repo, label, onLabel, log, maxed, showRemote, freshCount, periodic, fetching, fetchError, activeMatch, hidden: searchHidden = false, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
   size = "normal", colSpan = SUB_COLS, bodyH: givenBodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, minColSpan = MIN_SPAN, customW, customH, onDragStart, onMove, onResize,
-  onResizeStart, onResizeFree, onTerminal, onEditor, editorName,
+  onResizeStart, onResizeFree, onTerminal, onEditor, editorName, autoFetchOff = false, onToggleAutoFetch, onHide,
 }: Omit<Props, "search">) {
   const [sel, setSel] = useState<Selection>({ a: null, b: null });
   // The next selection change came from the arrow keys, so its file list waits KEY_DIFF_MS.
@@ -1815,6 +1819,7 @@ function RepoTileImpl({
           {!!data?.uncommitted && <span className="stat dirty" title={`커밋되지 않은 변경 ${data.uncommitted}개`}>● {data.uncommitted}</span>}
           {top && <span className="stat dim" title={`마지막 커밋 ${formatFull(top.time)}`}>{formatCommitAgo(top.time, nowMs)}</span>}
           {periodic && <span className="periodic" title="이 레포는 파일 감시를 하지 못해 2분마다 확인합니다">주기 갱신</span>}
+          {autoFetchOff && <span className="no-autofetch" title="자동 fetch에서 뺀 레포입니다. 로컬 변경은 그대로 반영되고, fetch 버튼으로 직접 확인할 수 있습니다">자동 fetch 끔</span>}
           {identity && <span className="repo-kind-slot"><span className="repo-kind" tabIndex={0} title="" data-tip={identity.tip}>{identity.label}</span></span>}
         </div>
       </header>
@@ -2007,6 +2012,16 @@ function RepoTileImpl({
             {onEditor && (
               <button role="menuitem" tabIndex={-1} className="menu-item" onClick={() => { closeMenu(false); onEditor(repo.path); }}>
                 {editorName ?? "에디터"}에서 열기
+              </button>
+            )}
+            {onToggleAutoFetch && (
+              <button role="menuitem" tabIndex={-1} className="menu-item" onClick={() => { closeMenu(); onToggleAutoFetch(repo.path); }}>
+                {autoFetchOff ? "자동 fetch에 다시 넣기" : "자동 fetch에서 빼기"}
+              </button>
+            )}
+            {onHide && (
+              <button role="menuitem" tabIndex={-1} className="menu-item" onClick={() => { closeMenu(false); onHide(repo.path); }}>
+                이 레포 숨기기
               </button>
             )}
           </div>

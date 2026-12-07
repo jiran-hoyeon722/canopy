@@ -171,9 +171,10 @@ function SectionView({ section, flash }: { section: SettingSection; flash: strin
 }
 
 // A full-window page in place of the board: categories and search on the left, one category (or every search hit) on the right.
-export function SettingsPage({ sections, onClose, closing = false, exitProps }: { sections: SettingSection[]; onClose: () => void; closing?: boolean; exitProps?: Presence<unknown>["exitProps"] }) {
+export function SettingsPage({ sections, initialSection, onClose, closing = false, exitProps }: { sections: SettingSection[]; initialSection?: string; onClose: () => void; closing?: boolean; exitProps?: Presence<unknown>["exitProps"] }) {
   const pageRef = useRef<HTMLDivElement>(null);
-  const [active, setActive] = useState(sections[0]?.id ?? "");
+  const startAt = sections.some((s) => s.id === initialSection) ? initialSection! : sections[0]?.id ?? "";
+  const [active, setActive] = useState(startAt);
   const [query, setQuery] = useState("");
   const [pick, setPick] = useState(0);
   const pending = useRef<{ id: string; focus: boolean } | null>(null);
@@ -205,7 +206,7 @@ export function SettingsPage({ sections, onClose, closing = false, exitProps }: 
     if (reopened.current) {
       setQuery("");
       setPick(0);
-      setActive(sections[0]?.id ?? "");
+      setActive(startAt);
     }
     reopened.current = true;
     searchRef.current?.focus();
