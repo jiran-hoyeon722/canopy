@@ -1862,7 +1862,7 @@ function RepoTileImpl({
           )}
           {!!data?.ahead && <span className="stat" title={`원격보다 커밋 ${data.ahead}개 앞섬 (push 안 함)`}>↑{data.ahead}</span>}
           {!!data?.behind && <span className="stat" title={`원격보다 커밋 ${data.behind}개 뒤처짐 (pull 필요)`}>↓{data.behind}</span>}
-          {!!data?.unpushedBranches.length && <span className="no-upstream" title={unpushedTip(data.unpushedBranches, data.branch)}>원격 없음</span>}
+          {!!data?.unpushedBranches.length && <span className="no-upstream" title={unpushedTip(data.unpushedBranches, data.branch, data.hasRemote)}>원격 없음</span>}
           {!!data?.stashes && <span className="stash-chip" title={`stash에 보관한 변경 ${data.stashes}개 (git stash list)`}>stash {data.stashes}</span>}
           {!!data?.uncommitted && <span className="stat dirty" title={`커밋되지 않은 변경 ${data.uncommitted}개`}>● {data.uncommitted}</span>}
           {top && <span className="stat dim" title={`마지막 커밋 ${formatFull(top.time)}`}>{formatCommitAgo(top.time, nowMs)}</span>}

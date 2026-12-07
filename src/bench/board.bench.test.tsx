@@ -50,7 +50,7 @@ export function synthLog(seed: number, n = COMMITS): RepoLog {
   commits[trunk].refs.push({ name: "main", kind: "local", isHead: true }, { name: "origin/main", kind: "remote", isHead: false });
   open.forEach((b, k) => commits[b.tip].refs.push({ name: b.name, kind: k % 2 ? "remote" : "local", isHead: false }));
   commits.reverse();
-  return { head: sha(trunk), branch: "main", uncommitted: seed % 3, fingerprint: `fp${seed}`, ahead: 0, behind: 0, hasUpstream: true, unpushedBranches: [], stashes: 0, commits };
+  return { head: sha(trunk), branch: "main", uncommitted: seed % 3, fingerprint: `fp${seed}`, ahead: 0, behind: 0, hasUpstream: true, unpushedBranches: [], hasRemote: true, stashes: 0, commits };
 }
 
 async function loadData(): Promise<{ path: string; name: string; log: RepoLog }[]> {

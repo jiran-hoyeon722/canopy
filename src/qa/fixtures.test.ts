@@ -178,7 +178,7 @@ describe("fromSnapshot", () => {
       at("c2", 30, ["c1"]),
       at("c1", 20, []),
     ];
-    const log = { head: "c3", branch: "main", uncommitted: 0, fingerprint: "", ahead: null, behind: null, hasUpstream: null, unpushedBranches: [], stashes: 0, commits };
+    const log = { head: "c3", branch: "main", uncommitted: 0, fingerprint: "", ahead: null, behind: null, hasUpstream: null, unpushedBranches: [], hasRemote: true, stashes: 0, commits };
     const [repo] = fromSnapshot({ version: 1, root: "/r", createdAt: "", repos: [{ path: "/r/x", name: "x", log }] });
     expect(buildLog(repo).commits.map((c) => c.sha)).toEqual(["c3", "c2", "c1"]);
 

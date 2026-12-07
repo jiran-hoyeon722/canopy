@@ -424,7 +424,7 @@ describe("RepoTile header, pills and search", () => {
 
   it("marks branches never pushed and counts stashes, with tooltips", () => {
     setup(state(repoLog(base.commits, { hasUpstream: false, unpushedBranches: ["main", "wip"], stashes: 2 })));
-    expect(screen.getByText("원격 없음").getAttribute("title")).toBe("push된 적 없는 브랜치 2개 (원격 추적 브랜치 없음) · 현재 브랜치 포함: main, wip");
+    expect(screen.getByText("원격 없음").getAttribute("title")).toBe("push된 적 없는 브랜치 2개: main (현재), wip · 원격 추적 브랜치 없음");
     expect(screen.getByText("stash 2").getAttribute("title")).toBe("stash에 보관한 변경 2개 (git stash list)");
   });
 

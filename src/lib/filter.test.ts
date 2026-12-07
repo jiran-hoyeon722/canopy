@@ -25,7 +25,7 @@ describe("normalizeFilter", () => {
 });
 
 describe("repo state filters", () => {
-  const log = (p: Partial<RepoLog>): RepoLog => ({ head: "a", branch: "main", uncommitted: 0, fingerprint: "", ahead: null, behind: null, hasUpstream: true, unpushedBranches: [], stashes: 0, commits: [], ...p });
+  const log = (p: Partial<RepoLog>): RepoLog => ({ head: "a", branch: "main", uncommitted: 0, fingerprint: "", ahead: null, behind: null, hasUpstream: true, unpushedBranches: [], hasRemote: true, stashes: 0, commits: [], ...p });
 
   it("counts a repo with uncommitted changes as work in progress", () => {
     expect(isDirty(log({ uncommitted: 3 }))).toBe(true);
@@ -47,9 +47,14 @@ describe("repo state filters", () => {
     expect(isUnsynced(log({ stashes: 3 }))).toBe(false);
   });
 
+  it("leaves a repo with no remote out of push·pull: it has nowhere to push", () => {
+    expect(isUnsynced(log({ hasUpstream: false, unpushedBranches: ["main"], hasRemote: false }))).toBe(false);
+  });
+
   it("names the unpushed branches in the badge tooltip, noting the current one", () => {
-    expect(unpushedTip(["wip"], "main")).toBe("push된 적 없는 브랜치 1개 (원격 추적 브랜치 없음): wip");
+    expect(unpushedTip(["wip"], "main", true)).toBe("push된 적 없는 브랜치 1개: wip · 원격 추적 브랜치 없음");
     const many = ["a", "b", "c", "d", "e", "f", "g"];
-    expect(unpushedTip(many, "a")).toBe("push된 적 없는 브랜치 7개 (원격 추적 브랜치 없음) · 현재 브랜치 포함: a, b, c, d, e 외 2개");
+    expect(unpushedTip(many, "g", true)).toBe("push된 적 없는 브랜치 7개: g (현재), a, b, c, d 외 2개 · 원격 추적 브랜치 없음");
+    expect(unpushedTip(["main"], "main", false)).toBe("push된 적 없는 브랜치 1개: main (현재) · 원격 저장소가 설정되지 않아 push·pull 필터에서는 제외");
   });
 });

@@ -12,6 +12,7 @@ export const repoLog = (commits: Commit[], extra: Partial<RepoLog> = {}): RepoLo
   behind: null,
   hasUpstream: null,
   unpushedBranches: [],
+  hasRemote: true,
   stashes: 0,
   fingerprint: commits.map((c) => c.sha).join(""),
   commits,

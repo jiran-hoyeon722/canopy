@@ -150,6 +150,7 @@ export function buildLog(repo: MockRepo, limit = 200, filter?: string | null): R
     behind: ab?.[1] ?? null,
     hasUpstream: repo.branch === null ? null : tracks(repo, repo.branch),
     unpushedBranches: unpushedBranches(repo),
+    hasRemote: repo.refs.some((r) => r.kind === "remote") || !!repo.webRemote,
     stashes: repo.stashes ?? 0,
     commits: commits.slice(0, Math.max(1, Math.min(limit, 5000))).map((c) => ({ ...c, refs: decorate(repo, c.sha) })),
     ...(repo.webUrl ? { webUrl: repo.webUrl } : {}),

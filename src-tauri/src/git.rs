@@ -66,6 +66,8 @@ pub struct RepoLog {
     pub has_upstream: Option<bool>,
     /// Local branches with no upstream whose tip no remote-tracking ref reaches: work that was never pushed.
     pub unpushed_branches: Vec<String>,
+    /// Whether any remote is configured; without one those branches have nowhere to be pushed.
+    pub has_remote: bool,
     /// Entries in the stash reflog.
     pub stashes: u32,
     pub commits: Vec<Commit>,
@@ -828,10 +830,12 @@ pub fn log(path: &str, limit: u32, filter: Option<&str>) -> Result<RepoLog, Stri
         None => (None, None),
     };
     // Read with the filter names status needed, so it is cached already and costs no git process.
-    let web = local_config(&repo).ok().and_then(|(_, remote)| remote).and_then(|(n, u)| Some((web_url(&u)?, n)));
+    let remote = local_config(&repo).ok().and_then(|(_, remote)| remote);
+    let has_remote = remote.is_some();
+    let web = remote.and_then(|(n, u)| Some((web_url(&u)?, n)));
     let default_branch = web.as_ref().and_then(|(_, n)| remote_default_branch(&repo, n));
     let (web_url, web_remote) = web.unzip();
-    Ok(RepoLog { head, branch, uncommitted, fingerprint, ahead, behind, has_upstream, unpushed_branches, stashes, commits, web_url, web_remote, default_branch })
+    Ok(RepoLog { head, branch, uncommitted, fingerprint, ahead, behind, has_upstream, unpushed_branches, has_remote, stashes, commits, web_url, web_remote, default_branch })
 }
 
 // The line that says what went wrong, with the plain-language line `explain` put in front of it.
@@ -1514,6 +1518,7 @@ mod tests {
         let l = log(path, 5, None).unwrap();
         assert_eq!(l.has_upstream, Some(false));
         assert_eq!(l.unpushed_branches, ["feat/x", "main"], "no remote at all: every branch is unpushed");
+        assert!(!l.has_remote);
         assert_eq!(l.stashes, 1);
 
         let clone = repo.parent().unwrap().join("clone");
@@ -1522,7 +1527,7 @@ mod tests {
         sh(&clone, &["config", "user.email", "t@example.com"]);
         let c = clone.to_str().unwrap();
         let l = log(c, 5, None).unwrap();
-        assert_eq!((l.has_upstream, l.unpushed_branches.len(), l.stashes), (Some(true), 0, 0));
+        assert_eq!((l.has_upstream, l.unpushed_branches.len(), l.stashes, l.has_remote), (Some(true), 0, 0, true));
 
         // Same tip as a remote ref, an older commit a remote reaches, and one with a commit of its own.
         sh(&clone, &["branch", "--no-track", "same", "origin/feat/x"]);
