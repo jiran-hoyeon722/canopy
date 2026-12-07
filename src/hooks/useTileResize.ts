@@ -1,7 +1,7 @@
 import { flushSync } from "react-dom";
 import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
 import { clampBody, MAX_BODY, MIN_BODY, minSpan, ROW_PX, snapSpan, SUB_COLS, type CustomPatch } from "../lib/layout";
-import { packedSpan } from "./usePackedGrid";
+import { packedSpan, primeFlip } from "./usePackedGrid";
 import { EASE_OUT, holdFlip, layoutRect, reducedMotion, type Box } from "../lib/flip";
 
 export type ResizeAxis = "x" | "y" | "xy";
@@ -107,6 +107,12 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
       raf = 0;
       // Read before writing: the tile's box from the last frame, wherever the packer has it sliding.
       const now = tile.getBoundingClientRect();
+      const nextSpan = axis !== "y" ? snapSpan(w0 + lastX - x0, gridW, gap, at.cols) : span;
+      const nextBody = axis !== "x" ? clampBody(at.bodyH + lastY - y0) : bodyH;
+      const step = exact || Math.abs(nextBody - bodyH) >= ROW_PX || nextBody === MIN_BODY || nextBody === MAX_BODY;
+      const growBody = nextBody !== bodyH && step;
+      // The other tiles are measured here, before this frame's writes, for the slide the packer plays after them.
+      if (nextSpan !== span || growBody) primeFlip(grid);
       placeFrame(frame, {
         left: now.left,
         top: now.top,
@@ -117,18 +123,11 @@ export function useTileResize(onCommit: (path: string, patch: CustomPatch) => vo
         const edge = (n: number) => now.left + n * pitch - gap;
         placeFrame(dead, { left: edge(deadFrom), top: now.top, width: edge(tracks) - edge(deadFrom), height: now.height });
       }
-      if (axis !== "y") {
-        const next = snapSpan(w0 + lastX - x0, gridW, gap, at.cols);
-        if (next !== span) {
-          fix(next);
-          tile.style.setProperty("--col-span", String((span = next)));
-        }
+      if (nextSpan !== span) {
+        fix(nextSpan);
+        tile.style.setProperty("--col-span", String((span = nextSpan)));
       }
-      if (axis !== "x") {
-        const next = clampBody(at.bodyH + lastY - y0);
-        const step = exact || Math.abs(next - bodyH) >= ROW_PX || next === MIN_BODY || next === MAX_BODY;
-        if (next !== bodyH && step) tile.style.setProperty("--body-h", `${(bodyH = next)}px`);
-      }
+      if (growBody) tile.style.setProperty("--body-h", `${(bodyH = nextBody)}px`);
     };
     const onMove = (ev: PointerEvent) => {
       if (ev.buttons === 0) return finish(true);

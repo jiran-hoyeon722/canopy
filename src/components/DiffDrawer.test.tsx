@@ -18,6 +18,21 @@ afterEach(() => {
 });
 
 describe("DiffDrawer", () => {
+  it("lays a long file out in blocks the browser can skip off screen", () => {
+    const patch = `@@ -0,0 +1,450 @@\n${Array.from({ length: 450 }, (_, i) => `+line ${i}`).join("\n")}\n`;
+    const { container } = render(<DiffDrawer req={{ ...req, files: [{ ...req.files[0], patch }] }} onClose={() => {}} />);
+    const blocks = [...container.querySelectorAll<HTMLElement>(".diff-block")];
+    expect(blocks.map((b) => b.querySelectorAll(".ln").length)).toEqual([200, 200, 51]);
+    expect(blocks[2].style.getPropertyValue("--blk-n")).toBe("51");
+    expect(blocks[2].style.getPropertyValue("--blk-cols")).toBe("8");
+  });
+
+  it("says why a file the diff left unread has no lines", () => {
+    render(<DiffDrawer req={{ ...req, files: [{ ...req.files[0], omitted: true, patch: "" }] }} onClose={() => {}} />);
+    expect(screen.getByText("변경된 파일이 많아 이 파일의 내용은 읽지 않았습니다.")).toBeTruthy();
+    expect(screen.queryByText("표시할 변경 줄이 없습니다.")).toBeNull();
+  });
+
   it("takes focus on open and gives it back on close", () => {
     const opener = document.createElement("button");
     document.body.appendChild(opener);

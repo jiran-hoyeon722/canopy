@@ -12,7 +12,7 @@ import { rangeDiff } from "../lib/range";
 import { createFrameQueue, createStagger } from "../lib/schedule";
 import { FAST_MS } from "../lib/flip";
 import { minuteClock, useClockWhile } from "../lib/clock";
-import { observeIntersection } from "../lib/intersection";
+import { observeIntersection, setNearView } from "../lib/intersection";
 import { canObserveSize, observeSize } from "../lib/resize";
 import { anchorSlack, anchoredScrollTop, centerScrollTop, clampMenu, glideFrom, graphRows, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
@@ -49,6 +49,8 @@ const BOARD_SETTLE_MAX_MS = 2_500;
 const VIRTUAL_COLOR = "#8B93A1";
 // How far outside the board's scroll area a tile starts building its rows.
 const NEAR_MARGIN = "800px 0px";
+// How long the open detail waits on a row reached by keyboard before reading its diff.
+const KEY_DIFF_MS = 130;
 // Rows built above and below the body's viewport; a near tile builds about 35 rows instead of all ~200.
 const OVERSCAN = 10;
 // How long scrolling has to rest before the graph column narrows to the lanes now in view.
@@ -326,6 +328,8 @@ function RepoTileImpl({
   onResizeStart, onResizeFree, onTerminal, onEditor, editorName,
 }: Omit<Props, "search">) {
   const [sel, setSel] = useState<Selection>({ a: null, b: null });
+  // The next selection change came from the arrow keys, so its file list waits KEY_DIFF_MS.
+  const keyedSel = useRef(false);
   const [files, setFiles] = useState<{ key: string; data?: FileChange[]; error?: string } | null>(null);
   const [menu, setMenu] = useState<{ sha: string; x: number; y: number } | null>(null);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
@@ -496,17 +500,24 @@ function RepoTileImpl({
   const activeSha = (focusSha && indexOf.has(focusSha) ? focusSha : null) ?? (selExists ? sel.a : null) ?? items[0]?.sha ?? null;
 
   useEffect(() => {
+    const keyed = keyedSel.current;
+    keyedSel.current = false;
     // Keep the last file list while the detail plays its close animation.
     if (!selExists || !sel.a || !diffBase) return;
     const key = selKey(sel.a, sel.b, !!range);
     let alive = true;
     // Same comparison re-read (a working-tree compare after git add): keep the list on screen instead of flashing the skeleton.
     setFiles((prev) => (prev?.key === key ? prev : { key }));
-    commitDiff(repo.path, diffBase, diffTarget ?? undefined)
-      .then((d) => alive && setFiles({ key, data: d }))
-      .catch((e) => alive && setFiles({ key, error: String(e) }));
+    const load = () =>
+      commitDiff(repo.path, diffBase, diffTarget ?? undefined)
+        .then((d) => alive && setFiles({ key, data: d }))
+        .catch((e) => alive && setFiles({ key, error: String(e) }));
+    // Holding ↓ walks the detail through a commit per keystroke: only the one it stops on is read.
+    const timer = keyed ? setTimeout(load, KEY_DIFF_MS) : undefined;
+    if (!keyed) load();
     return () => {
       alive = false;
+      clearTimeout(timer);
     };
   }, [sel.a, sel.b, diffBase, diffTarget, repo.path, selExists, reloadToken]);
 
@@ -711,6 +722,7 @@ function RepoTileImpl({
       el,
       (entry) => {
         wantNear.current = entry.isIntersecting;
+        setNearView(el, entry.isIntersecting);
         // Where nothing is laid out (jsdom) there is no frame to spread over.
         if (entry.isIntersecting) return canObserveSize() ? nearTurns(() => wantNear.current && setNear(true)) : setNear(true);
         // A tile set aside while another is maxed keeps its rows for when the board comes back.
@@ -1252,7 +1264,11 @@ function RepoTileImpl({
     const next = items[to].sha;
     focusRow(next);
     // The open detail follows the cursor, as in Git Graph; a comparison stays put.
-    if (sel.a && !sel.b && !sel.pinned) select({ a: next, b: null });
+    if (sel.a && !sel.b && !sel.pinned) {
+      // Landing on the row already selected changes nothing, so no diff effect would clear the flag.
+      if (next !== sel.a) keyedSel.current = true;
+      select({ a: next, b: null });
+    }
   };
 
   const showMore = useCallback((sha: string, pills: Pill[], color: string, el: Element) => {
@@ -1335,6 +1351,7 @@ function RepoTileImpl({
     const ready = !!cur?.data;
     const adds = list.reduce((n, f) => n + (f.additions ?? 0), 0);
     const dels = list.reduce((n, f) => n + (f.deletions ?? 0), 0);
+    const omitted = list.filter((f) => f.omitted).length;
     const label = rangeLabel(aSha, bSha);
     return (
       <div className={`detail${stacked ? " stacked" : ""}`} style={{ marginLeft: stacked ? 24 : "var(--graph-w)", height: detailH - DETAIL_GAP }}>
@@ -1382,6 +1399,7 @@ function RepoTileImpl({
             </div>
           )}
           {cur?.error && <p className="error pad">{cur.error}</p>}
+          {omitted > 0 && <p className="hint pad">파일이 많아 일부만 표시합니다 ({list.length - omitted}/{list.length})</p>}
           {list.map((f) => (
             <div key={f.path} className="file-row">
               <button className="file-item" data-tip={`${f.path} diff 보기`} onClick={() => onOpenDiff({ repoName: repo.name, range: label, files: list, path: f.path, source: diffBase ? { repo: repo.path, sha: diffBase, compareTo: diffTarget ?? null } : undefined })}>

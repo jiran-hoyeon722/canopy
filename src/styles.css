@@ -498,6 +498,17 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 /* One shared column as wide as the longest line, so every row's add/del band runs the full scroll width. */
 .diff:not(.wrap) { display: grid; grid-template-columns: minmax(max-content, 1fr); align-content: start; }
 
+/* Off-screen blocks skip layout and paint; until shown once they are assumed to be their lines' size in the code font. */
+.diff-block {
+  content-visibility: auto;
+  font: calc(12px * var(--fs))/calc(20px * var(--fs)) var(--mono);
+  contain-intrinsic-size: auto calc(var(--blk-cols) * 1ch + 130px) auto calc(var(--blk-n) * 20px * var(--fs));
+}
+.diff.editor-font .diff-block { font-family: var(--code-font); }
+.diff.editor-size .diff-block {
+  font-size: calc(var(--code-size) * var(--fs));
+  contain-intrinsic-size: auto calc(var(--blk-cols) * 1ch + 130px) auto calc(var(--blk-n) * var(--code-lh) * var(--fs));
+}
 .ln { display: grid; grid-template-columns: 48px 48px 18px max-content; min-width: 100%; font: calc(12px * var(--fs))/calc(20px * var(--fs)) var(--mono); color: var(--text-2); }
 .ln .no { color: var(--dim); text-align: right; padding-right: 8px; user-select: none; }
 .ln .mk { color: var(--dim); text-align: center; user-select: none; }

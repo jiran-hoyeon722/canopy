@@ -57,3 +57,14 @@ export function observeIntersection(el: Element, listener: Listener, { root = nu
     }
   };
 }
+
+// Tiles within the board's scroller plus its near margin, as the tiles' shared observer last reported them, so
+// per-frame layout work (sliding, hit-testing) can skip the rest without measuring them first.
+const near = new WeakMap<Element, boolean>();
+
+export function setNearView(el: Element, value: boolean) {
+  near.set(el, value);
+}
+
+// True until the observer has reported on `el` (and always where there is none), so nothing is skipped on a guess.
+export const nearView = (el: Element) => near.get(el) ?? true;

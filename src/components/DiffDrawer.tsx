@@ -59,36 +59,62 @@ function Code({ tokens }: { tokens: Token[] }) {
   return <>{tokens.map(([text, color, bits], i) => <span key={i} style={{ color, ...fontStyle(bits) }}>{text}</span>)}</>;
 }
 
-const Line = memo(function Line({ l, wrap, packed, at }: { l: DiffLine; wrap: boolean; packed?: PackedTokens | null; at?: number }) {
+// --hang is set whatever the wrap mode (only .wrap reads it), so toggling wrap re-renders no line.
+const Line = memo(function Line({ l, packed, at }: { l: DiffLine; packed?: PackedTokens | null; at?: number }) {
   const tokens = packed && at !== undefined ? unpackLine(packed, at, l.text) : null;
   return (
     <div className={`ln ${l.kind}`}>
       <span className="no">{l.oldNo ?? ""}</span>
       <span className="no">{l.newNo ?? ""}</span>
       <span className="mk">{l.kind === "add" ? "+" : l.kind === "del" ? "−" : ""}</span>
-      <span className="code" style={wrap ? ({ "--hang": `${hangingIndent(l.text)}ch` } as CSSProperties) : undefined}>{tokens ? <Code tokens={tokens} /> : l.text}</span>
+      <span className="code" style={{ "--hang": `${hangingIndent(l.text)}ch` } as CSSProperties}>{tokens ? <Code tokens={tokens} /> : l.text}</span>
     </div>
   );
 });
 
-// Colors go in a few hundred lines per task, top first: a 2,000-line file never blocks scrolling for long.
-const CHUNK = 250;
+// Lines go in blocks the browser can skip laying out and painting while they are off screen (content-visibility), and
+// colors arrive a block per task, top first: each step re-renders only the block it colors, and a 2,000-line file never
+// blocks scrolling for long.
+const BLOCK = 200;
+
+// Columns a line takes in a monospace font (tabs to the next stop, wide glyphs as two): the size a skipped block is
+// assumed to have until it has been shown once.
+function textCols(text: string): number {
+  let col = 0;
+  for (const ch of text) {
+    if (ch === "\t") col += 8 - (col % 8);
+    else col += ch.codePointAt(0)! >= 0x1100 ? 2 : 1;
+  }
+  return col;
+}
+
+const Block = memo(function Block({ lines, from, hl }: { lines: DiffLine[]; from: number; hl: Highlighted | null }) {
+  const cols = useMemo(() => lines.reduce((m, l) => Math.max(m, textCols(l.text)), 0), [lines]);
+  return (
+    <div className="diff-block" style={{ "--blk-n": lines.length, "--blk-cols": cols } as CSSProperties}>
+      {lines.map((l, i) => {
+        const ref = hl ? hl.at[from + i] : undefined;
+        return <Line key={i} l={l} packed={ref && hl!.docs[ref[0]]} at={ref?.[1]} />;
+      })}
+    </div>
+  );
+});
 
 function useProgress(hl: Highlighted | null, total: number): number {
   const [prog, setProg] = useState<{ of: Highlighted | null; upto: number }>({ of: null, upto: 0 });
   useEffect(() => {
     if (!hl) return;
-    let upto = CHUNK;
+    let upto = BLOCK;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const step = () => {
-      upto += CHUNK;
+      upto += BLOCK;
       setProg({ of: hl, upto });
       if (upto < total) timer = setTimeout(step, 0);
     };
     if (upto < total) timer = setTimeout(step, 0);
     return () => clearTimeout(timer);
   }, [hl, total]);
-  return prog.of === hl ? prog.upto : CHUNK;
+  return prog.of === hl ? prog.upto : BLOCK;
 }
 
 const fontVars = (font: EditorFont | null): CSSProperties | undefined =>
@@ -117,6 +143,7 @@ export function DiffDrawer({ req, onClose, closing = false, exitProps }: { req: 
   const idx = Math.max(0, req.files.findIndex((f) => f.path === path));
   const file = req.files[idx];
   const lines = useMemo(() => (file ? parsePatch(file.patch) : []), [file]);
+  const blocks = useMemo(() => Array.from({ length: Math.ceil(lines.length / BLOCK) }, (_, b) => lines.slice(b * BLOCK, (b + 1) * BLOCK)), [lines]);
   const look = useDiffAppearance();
   useEffect(ensureEditors, []);
   // Until the editor's font is known the lines are laid out but not shown, so they never jump to a new font.
@@ -203,11 +230,9 @@ export function DiffDrawer({ req, onClose, closing = false, exitProps }: { req: 
             key={file?.path ?? ""} tabIndex={-1}
           >
             {file?.truncated && <p className="hint pad">파일이 커서 앞부분만 보여 줍니다.</p>}
-            {lines.length === 0 && <p className="hint pad">표시할 변경 줄이 없습니다.</p>}
-            {lines.map((l, i) => {
-              const ref = hl && i < upto ? hl.at[i] : undefined;
-              return <Line key={i} l={l} wrap={wrap} packed={ref && hl!.docs[ref[0]]} at={ref?.[1]} />;
-            })}
+            {file?.omitted ? <p className="hint pad">변경된 파일이 많아 이 파일의 내용은 읽지 않았습니다.</p>
+              : lines.length === 0 && <p className="hint pad">표시할 변경 줄이 없습니다.</p>}
+            {blocks.map((b, i) => <Block key={i} lines={b} from={i * BLOCK} hl={hl && i * BLOCK < upto ? hl : null} />)}
           </div>
         </div>
       </aside>

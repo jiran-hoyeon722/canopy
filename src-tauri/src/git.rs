@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 pub const WORKTREE: &str = "WORKTREE";
 const MAX_PATCH_BYTES: usize = 200 * 1024;
+// One diff's patches together: past either cap the rest of the files are listed (with their counts) but not read.
+const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
+const MAX_DIFF_FILES: usize = 300;
 const MAX_SIDE_BYTES: usize = 1024 * 1024;
 const MAX_SIDE_LINES: usize = 20_000;
 const SKIP_DIRS: [&str; 6] = ["node_modules", "target", "dist", "build", "Library", "vendor"];
@@ -81,6 +84,8 @@ pub struct FileChange {
     pub deletions: Option<u32>,
     pub binary: bool,
     pub truncated: bool,
+    /// The diff hit MAX_DIFF_BYTES or MAX_DIFF_FILES before this file's patch, so `patch` is empty.
+    pub omitted: bool,
     pub patch: String,
 }
 
@@ -149,6 +154,73 @@ fn git_with(mut cmd: Command, args: &[&str]) -> Result<String, String> {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+// Where a capped read stopped; `partial` when it stopped inside a patch rather than before one.
+struct Cut {
+    partial: bool,
+}
+
+// `git diff --patch` read up to max_bytes and max_files patches; past either the process is killed instead of
+// producing (and holding in memory) the rest of a huge diff.
+fn git_patch_capped(mut cmd: Command, args: &[&str], max_bytes: usize, max_files: usize) -> Result<(String, Option<Cut>), String> {
+    use std::io::{BufRead, BufReader, Read};
+    #[cfg(test)]
+    SPAWNED.with(|n| n.set(n.get() + 1));
+    let mut child = cmd
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("git 실행 실패: {e}"))?;
+    // Drained alongside stdout: per-file warnings (core.autocrlf) can fill the stderr pipe and stall git otherwise.
+    let stderr = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut err = String::new();
+            let _ = e.read_to_string(&mut err);
+            err
+        })
+    });
+    let mut out = Vec::new();
+    let mut files = 0;
+    let mut cut = None;
+    let mut reader = BufReader::new(child.stdout.take().expect("piped stdout"));
+    let mut line = Vec::new();
+    let read = loop {
+        line.clear();
+        // Bounded so one enormous line (a minified bundle) is not pulled into memory whole.
+        let budget = (max_bytes - out.len() + 1) as u64;
+        match (&mut reader).take(budget).read_until(b'\n', &mut line) {
+            Err(e) => break Err(format!("git 출력 읽기 실패: {e}")),
+            Ok(0) => break Ok(()),
+            Ok(_) => {}
+        }
+        let header = line.starts_with(b"diff --git ");
+        if header {
+            if files == max_files {
+                cut = Some(Cut { partial: false });
+                break Ok(());
+            }
+            files += 1;
+        }
+        if out.len() + line.len() > max_bytes {
+            cut = Some(Cut { partial: !header && files > 0 });
+            break Ok(());
+        }
+        out.extend_from_slice(&line);
+    };
+    drop(reader);
+    if cut.is_some() || read.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|e| format!("git 실행 실패: {e}"));
+    let err = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
+    read?;
+    if cut.is_none() && !status?.success() {
+        return Err(err.trim().to_string());
+    }
+    Ok((String::from_utf8_lossy(&out).into_owned(), cut))
 }
 
 fn repo_path(path: &str) -> Result<PathBuf, String> {
@@ -450,14 +522,18 @@ pub fn diff(path: &str, sha: &str, compare_to: Option<&str>) -> Result<Vec<FileC
         Vec::new()
     };
 
-    let run = |extra: &[&str]| {
+    let args = |extra: &[&'static str]| {
         let mut args = vec!["diff", "-M", "--no-textconv", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"];
         args.extend_from_slice(extra);
         args.extend_from_slice(&range);
+        args
+    };
+    let cmd = || {
         let mut cmd = git_cmd(&repo);
         cmd.envs(filter_env.iter().cloned());
-        git_with(cmd, &args)
+        cmd
     };
+    let run = |extra: &[&'static str]| git_with(cmd(), &args(extra));
 
     let mut status_by_path: HashMap<String, (String, Option<String>)> = HashMap::new();
     for line in run(&["--name-status"])?.lines() {
@@ -481,8 +557,9 @@ pub fn diff(path: &str, sha: &str, compare_to: Option<&str>) -> Result<Vec<FileC
         stat_by_path.insert(p, (cols[0].parse().ok(), cols[1].parse().ok()));
     }
 
-    let patch = run(&["--patch"])?;
+    let (patch, cut) = git_patch_capped(cmd(), &args(&["--patch"]), MAX_DIFF_BYTES, MAX_DIFF_FILES)?;
     let mut patches: HashMap<String, String> = HashMap::new();
+    let mut last = None;
     for chunk in patch.split("\ndiff --git ").map(|c| c.trim_start_matches("diff --git ")) {
         if chunk.is_empty() { continue; }
         let mut target = None;
@@ -492,23 +569,37 @@ pub fn diff(path: &str, sha: &str, compare_to: Option<&str>) -> Result<Vec<FileC
             if let Some(p) = l.strip_prefix("rename to ") { target = Some(p.to_string()); break; }
             if let Some(p) = l.strip_prefix("--- a/") { target = Some(p.trim_end_matches('\t').to_string()); }
         }
+        // Binary, mode-only and empty-file patches have no ---/+++ lines; their header "a/P b/P" still names P.
+        if target.is_none() {
+            let head = chunk.lines().next().unwrap_or("");
+            let n = head.len().saturating_sub(5) / 2;
+            if head.len() == 2 * n + 5 && head.is_char_boundary(n + 2) && head.is_char_boundary(n + 5)
+                && head.starts_with("a/") && &head[n + 2..n + 5] == " b/" && head[2..n + 2] == head[n + 5..]
+            {
+                target = Some(head[n + 5..].to_string());
+            }
+        }
+        last = target.clone();
         if let Some(t) = target {
             patches.insert(t, format!("diff --git {chunk}"));
         }
     }
+    // Judged by what was parsed, not by position: a type change prints two patches for one name-status row.
+    let cut_short = if cut.as_ref().is_some_and(|c| c.partial) { last } else { None };
 
     let mut files: Vec<FileChange> = status_by_path
         .into_iter()
         .map(|(path, (status, old_path))| {
             let (additions, deletions) = stat_by_path.get(&path).cloned().unwrap_or((None, None));
+            let omitted = cut.is_some() && !patches.contains_key(&path);
             let mut patch = patches.remove(&path).unwrap_or_default();
-            let truncated = patch.len() > MAX_PATCH_BYTES;
-            if truncated {
-                let mut cut = MAX_PATCH_BYTES;
-                while !patch.is_char_boundary(cut) { cut -= 1; }
-                patch.truncate(cut);
+            let truncated = cut_short.as_ref() == Some(&path) || patch.len() > MAX_PATCH_BYTES;
+            if patch.len() > MAX_PATCH_BYTES {
+                let mut end = MAX_PATCH_BYTES;
+                while !patch.is_char_boundary(end) { end -= 1; }
+                patch.truncate(end);
             }
-            FileChange { binary: additions.is_none() && deletions.is_none(), path, old_path, status, additions, deletions, truncated, patch }
+            FileChange { binary: additions.is_none() && deletions.is_none(), path, old_path, status, additions, deletions, truncated, omitted, patch }
         })
         .collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -1189,6 +1280,49 @@ mod tests {
         let big = diff_sides(path, WORKTREE, None, "big.txt", None).unwrap();
         assert_eq!(big.new, None, "too many lines");
         assert_eq!(diff_sides(path, WORKTREE, None, "bin.dat", None).unwrap().new, None, "binary");
+    }
+
+    #[test]
+    fn caps_a_huge_diff_but_lists_every_file() {
+        let repo = fixture();
+        let path = repo.to_str().unwrap();
+        fs::write(repo.join("a-t"), "plain\n").unwrap();
+        sh(&repo, &["add", "a-t"]);
+        sh(&repo, &["commit", "-qm", "plain"]);
+        // A type change prints two patches for its one name-status row; a binary file prints no ---/+++ lines.
+        fs::remove_file(repo.join("a-t")).unwrap();
+        std::os::unix::fs::symlink("elsewhere", repo.join("a-t")).unwrap();
+        fs::write(repo.join("a-bin.dat"), [0u8, 1, 2, 0]).unwrap();
+        let many = repo.join("many");
+        fs::create_dir_all(&many).unwrap();
+        for i in 0..MAX_DIFF_FILES + 5 {
+            fs::write(many.join(format!("f{i:04}.txt")), format!("{i}\n")).unwrap();
+        }
+        sh(&repo, &["add", "a-t", "a-bin.dat", "many"]);
+        sh(&repo, &["commit", "-qm", "many"]);
+        let top = log(path, 5, None).unwrap().commits[0].sha.clone();
+        let files = diff(path, &top, None).unwrap();
+        assert_eq!(files.len(), MAX_DIFF_FILES + 7, "the list stays complete");
+        // 300 patches: a-bin.dat, a-t twice, then 297 of the many files.
+        assert_eq!(files.iter().filter(|f| f.omitted).count(), 8);
+        assert!(files.iter().filter(|f| f.omitted).all(|f| f.patch.is_empty() && f.additions == Some(1)), "counts come from numstat");
+        assert!(files.iter().filter(|f| !f.omitted).all(|f| !f.truncated && (f.binary || f.patch.contains("@@"))));
+        assert!(files.iter().any(|f| f.path == "a-bin.dat" && f.binary && !f.omitted));
+
+        let big = repo.join("big");
+        fs::create_dir_all(&big).unwrap();
+        let line = format!("{}\n", "y".repeat(99));
+        for name in ["a", "b", "c", "d"] {
+            fs::write(big.join(format!("{name}.txt")), line.repeat(9_000)).unwrap();
+        }
+        sh(&repo, &["add", "big"]);
+        sh(&repo, &["commit", "-qm", "big"]);
+        let top = log(path, 5, None).unwrap().commits[0].sha.clone();
+        let files = diff(path, &top, None).unwrap();
+        let state: Vec<(bool, bool)> = files.iter().map(|f| (f.truncated, f.omitted)).collect();
+        // 900 KB each: a and b fit (cut to MAX_PATCH_BYTES on their own), c crosses 2 MB, d is never read.
+        assert_eq!(state, vec![(true, false), (true, false), (true, false), (false, true)]);
+        assert!(files.iter().all(|f| f.additions == Some(9_000)));
     }
 
     #[test]
