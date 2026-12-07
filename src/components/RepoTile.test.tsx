@@ -1076,6 +1076,50 @@ describe("RepoTile detail height", () => {
     fireEvent.click(row("세 번째 커밋"));
     await waitFor(() => expect(tile.style.getPropertyValue("--detail-h")).toBe("220px"));
   });
+
+  it("settles once the file list arrives and only grows while it stays open", async () => {
+    let need = { meta: 120, files: 40 };
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("detail-meta") ? need.meta : this.classList.contains("detail-files") ? need.files : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("detail") ? 2 : 0;
+    });
+    const pending: (() => void)[] = [];
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd !== "commit_diff") throw new Error(`unexpected ${cmd}`);
+      return new Promise((resolve) => pending.push(() => resolve([file("src/app.ts")])));
+    });
+    const { view } = setup();
+    const tile = view.container.querySelector("article") as HTMLElement;
+    const h = () => tile.style.getPropertyValue("--detail-h");
+    const arrive = async () => {
+      await waitFor(() => expect(pending.length).toBeGreaterThan(0));
+      await act(async () => pending.splice(0).forEach((r) => r()));
+      await waitFor(() => expect(view.container.querySelector(".files-skeleton")).toBeNull());
+    };
+
+    // While the list loads the panel keeps its height (the cap, on the first open) rather than sizing to the skeleton.
+    fireEvent.click(row("두 번째 커밋"));
+    expect(view.container.querySelector(".files-skeleton")).not.toBeNull();
+    expect(h()).toBe("220px");
+    await arrive();
+    expect(h()).toBe(`${120 + 2 + 8}px`);
+
+    // Stepping to a commit that needs less leaves the rows below where they are.
+    need = { meta: 60, files: 40 };
+    fireEvent.click(row("세 번째 커밋"));
+    expect(h()).toBe("130px");
+    await arrive();
+    expect(h()).toBe("130px");
+
+    // Opened afresh, it fits the smaller commit.
+    fireEvent.click(row("세 번째 커밋"));
+    await waitFor(() => expect(h()).toBe("0px"));
+    fireEvent.click(row("세 번째 커밋"));
+    await arrive();
+    expect(h()).toBe(`${60 + 2 + 8}px`);
+  });
 });
 
 describe("RepoTile terminal", () => {

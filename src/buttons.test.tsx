@@ -187,4 +187,16 @@ describe("button and chip feedback", () => {
     expect(body).toMatch(/opacity: 0/);
     expect(body).toContain("transition: opacity var(--dur-instant) var(--ease-in)");
   });
+
+  it("keeps a disabled tile tool dimmer than the lit ones, declared after the hover rule", () => {
+    const lit = rules.findIndex((r) => r.sel.startsWith(".tile:is(:hover, :focus-within) .tile-tools > .icon-btn"));
+    const off = rules.findIndex((r) => r.sel === ".tile-tools > .icon-btn:disabled");
+    expect(lit).toBeGreaterThan(-1);
+    expect(off).toBeGreaterThan(lit);
+    expect(rules[off].body).toMatch(/opacity: 0\.3/);
+  });
+
+  it("keeps the body's scrollbar room where scrollbar-gutter is missing", () => {
+    expect(css).toMatch(/@supports not \(scrollbar-gutter: stable\) \{ \.tile-body \{ overflow-y: scroll; \} \}/);
+  });
 });

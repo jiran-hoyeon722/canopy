@@ -86,13 +86,16 @@ describe("toolbar layout", () => {
   it("sizes every toolbar item independently of its content and sticks to the top", () => {
     expect(decls(".toolbar")).toMatchObject({ position: "sticky", top: "0" });
     // The search takes what the line has left, between its basis and 300px; lines break on the basis alone.
-    expect(decls(".search")).toMatchObject({ flex: "1 1 calc(220px * var(--fs))", "max-width": "calc(300px * var(--fs))" });
+    expect(decls(".search")).toMatchObject({ flex: "1 1 calc(210px * var(--fs))", "max-width": "calc(300px * var(--fs))" });
     const live = decls(".toolbar-live");
-    // A slot no narrower than its basis, tall enough for its chips even when empty, and nothing clipped.
+    // A slot no narrower than its basis and one chip tall, even when empty.
     expect(live["min-width"]).toBe(live.flex.replace(/^1 1 /, ""));
-    expect(live["min-height"]).toBe("32px");
-    expect(live.overflow).toBeUndefined();
-    expect(decls(".toolbar-status")["text-overflow"]).toBe("ellipsis");
+    expect(live.height).toBe("32px");
+    // '모두 확인' (71px) + gap + '변경 123' (70px) at 13px always fit on the first line, so only the status text can wrap.
+    expect(Number(live["min-width"].match(/(\d+)px/)![1])).toBeGreaterThanOrEqual(71 + 8 + 70);
+    // Too little room for a readable status sends it to the clipped second line instead of leaving '레…'.
+    expect(live).toMatchObject({ "flex-wrap": "wrap", overflow: "hidden" });
+    expect(decls(".toolbar-status")).toMatchObject({ flex: "1 1 calc(7em * var(--fs))", "line-height": "32px", "text-overflow": "ellipsis" });
     expect(decls(".chip .count")).toMatchObject({ "min-width": "var(--count-w, 0)", "font-variant-numeric": "tabular-nums" });
     expect(decls(".stack > *")["grid-area"]).toBe("1 / 1");
     expect(decls(".stack > .off").visibility).toBe("hidden");

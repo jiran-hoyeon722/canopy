@@ -86,9 +86,10 @@ button:disabled { cursor: not-allowed; }
 .toolbar { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 -24px -8px; padding: 18px 24px 8px; background: var(--bg); }
 /* Lines break on flex-basis, so the search asks for 220px and grows to 300px with what the line has left: at 1440px
    everything fits on one line. */
-.search { position: relative; flex: 1 1 calc(220px * var(--fs)); max-width: calc(300px * var(--fs)); }
-/* Wide enough for '모두 확인' and '변경 N' together; only the status text gives way. */
-.toolbar-live { flex: 1 1 calc(140px * var(--fs)); min-width: calc(140px * var(--fs)); min-height: 32px; display: flex; align-items: center; gap: 8px; }
+.search { position: relative; flex: 1 1 calc(210px * var(--fs)); max-width: calc(300px * var(--fs)); }
+/* Wide enough for '모두 확인' and '변경 123' together. The status text takes what is left, and when that is too little to
+   read it moves to a second, clipped line instead of showing as '레…'. */
+.toolbar-live { flex: 1 1 calc(152px * var(--fs)); min-width: calc(152px * var(--fs)); height: 32px; overflow: hidden; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .toolbar-end { gap: 8px; }
 .toolbar :is(.chip, .btn) { padding: 0 10px; }
 .toolbar .seg { padding: 0 8px; }
@@ -96,7 +97,7 @@ button:disabled { cursor: not-allowed; }
 .stack { display: grid; justify-items: end; align-items: center; }
 .stack > * { grid-area: 1 / 1; }
 .stack > .off { visibility: hidden; }
-.toolbar-status { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.toolbar-status { flex: 1 1 calc(7em * var(--fs)); min-width: 0; line-height: 32px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .search-icon { position: absolute; left: 12px; top: 12px; color: var(--dim); }
 .search input { width: 100%; height: 40px; padding: 0 12px 0 36px; border-radius: 10px; border: 1px solid var(--line-3); background: #181b21; outline: none; text-overflow: ellipsis; }
 .search input::placeholder { color: #7d8592; }
@@ -307,6 +308,8 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 /* Quiet until the tile is in use; a tool that is on (or failing) says so at full strength. */
 .tile-tools > .icon-btn { opacity: 0.45; transition: opacity var(--dur-fast) var(--ease-std), background-color var(--dur-instant) var(--ease-std), color var(--dur-instant) var(--ease-std), scale var(--dur-instant) var(--ease-std); }
 .tile:is(:hover, :focus-within) .tile-tools > .icon-btn, .tile-tools > .icon-btn:is(.on, .danger) { opacity: 1; }
+/* A tool that cannot be used now stays quiet even when the tile lights its tools up. */
+.tile-tools > .icon-btn:disabled { opacity: 0.3; }
 /* The title takes the first line rather than the tools stretching over the second: the tools keep their own width, which
    RepoTile measures. */
 .tile-line.wrap > .tile-title { flex-basis: 100%; }
@@ -330,6 +333,9 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 .tile-body::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, 0.24); }
 /* Chromium drops the ::-webkit-scrollbar rules once either standard property is set, so only engines without them get these. */
 @supports not selector(::-webkit-scrollbar) { .tile-body { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.14) transparent; } }
+/* Without scrollbar-gutter a short body would give its rows the gutter's 8px and miss the header row; an always-there
+   (transparent) track keeps the room. */
+@supports not (scrollbar-gutter: stable) { .tile-body { overflow-y: scroll; } }
 /* The header row and the new-commit pill line up with the rows, which end before the body's scrollbar gutter (8px) and,
    beside the width handle, its 6px margin. */
 .head-row, .new-pill-wrap { --gutter: 8px; }

@@ -328,6 +328,8 @@ function RepoTileImpl({
 
   const articleRef = useRef<HTMLElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  // Sizes the open commit detail to its content; set further down, where the detail's inputs are known.
+  const measureDetail = useRef<() => void>(() => {});
   const menuRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
   const rowsRef = useRef<HTMLDivElement>(null);
@@ -750,8 +752,11 @@ function RepoTileImpl({
       }, urgent),
       observeSize(body, (s) => {
         if (!shown(s.width)) return;
+        const widthChanged = m.bodyW !== Math.round(s.width);
         m.bodyW = Math.round(s.width);
         m.bodyAt = m.tileW;
+        // A narrower tile wraps the open detail's text taller.
+        if (widthChanged) measureDetail.current();
         if (m.tileW > 0 && teaches()) learned.body = m.tileW - m.bodyW;
         m.viewH = Math.round(s.borderHeight);
         measureCols();
@@ -1165,16 +1170,26 @@ function RepoTileImpl({
   const fit = fitCols;
   const stacked = !fit.date && !fit.author;
   // Read once per change to what the open detail shows, not per frame: each side is laid out at its own height
-  // (.detail-meta / .detail-files), so their scroll heights are what they need.
-  useLayoutEffect(() => {
+  // (.detail-meta / .detail-files), so their scroll heights are what they need. While the file list loads the panel keeps
+  // its height, so it settles once when the list arrives; while it stays open it only grows, so stepping through commits
+  // (j/k) does not move the rows under it up and down. It may shrink again the next time it opens.
+  const detailGrowOnly = useRef(false);
+  measureDetail.current = () => {
     if (!detailOpen || stacked) return;
     const panel = bodyRef.current?.querySelector<HTMLElement>(".detail-wrap:not(.closing) .detail");
-    const sides = panel ? [...panel.querySelectorAll<HTMLElement>(".detail-meta, .detail-files")] : [];
+    if (!panel || panel.querySelector(".files-skeleton")) return;
+    const sides = [...panel.querySelectorAll<HTMLElement>(".detail-meta, .detail-files")];
     const content = Math.max(0, ...sides.map((el) => el.scrollHeight));
     // Not laid out (a test DOM): keep the full height.
-    if (!panel || !(content > 0)) return;
+    if (!(content > 0)) return;
     const need = content + panel.offsetHeight - panel.clientHeight + DETAIL_GAP;
-    setDetailFit((h) => (h === need ? h : need));
+    const grow = detailGrowOnly.current;
+    detailGrowOnly.current = true;
+    setDetailFit((h) => (h === need || (grow && h !== null && h > need) ? h : need));
+  };
+  useLayoutEffect(() => {
+    if (!detailOpen) detailGrowOnly.current = false;
+    measureDetail.current();
   }, [detailOpen, detailSha, sel.b, stacked, files, fontScale, range]);
   // The text columns grow with 글자 크기 so their text keeps fitting; the graph column keeps its lane geometry.
   const cols = [`${graphW}px`, "minmax(0,1fr)", fit.date && px(DATE_COL), fit.author && px(AUTHOR_COL), fit.sha && px(SHA_COL)].filter(Boolean).join(" ");
