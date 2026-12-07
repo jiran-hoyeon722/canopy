@@ -106,6 +106,8 @@ button:disabled { cursor: not-allowed; }
 .chip { height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line-3); background: transparent; color: var(--muted); font-size: calc(13px * var(--fs)); display: inline-flex; align-items: center; gap: 6px; transition: background-color var(--dur-instant) var(--ease-std), color var(--dur-instant) var(--ease-std), border-color var(--dur-instant) var(--ease-std), scale var(--dur-instant) var(--ease-std); }
 .chip:hover { background: #1c2028; }
 .chip.on { background: var(--accent-bg); border-color: var(--accent-line); color: #dce6ff; }
+.chip.fail { border-color: color-mix(in srgb, var(--del) 45%, transparent); color: var(--del); }
+.chip.fail:hover { background: color-mix(in srgb, var(--del) 12%, transparent); }
 .chip .count { min-width: var(--count-w, 0); text-align: right; font-size: calc(12px * var(--fs)); font-variant-numeric: tabular-nums; opacity: 0.75; }
 .check { display: inline-flex; align-items: center; gap: 6px; font-size: calc(13px * var(--fs)); color: var(--muted); cursor: pointer; }
 .check input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
@@ -233,6 +235,14 @@ button.seg:hover:not(:disabled):not(.on) { background: #1f232b; color: var(--tex
 @starting-style { .toast { opacity: 0; transform: translate(-50%, 8px); } }
 .toast.closing { opacity: 0; transform: translate(-50%, 8px); transition-timing-function: var(--ease-in); }
 .empty { padding: 80px 0; display: flex; flex-direction: column; align-items: center; gap: 16px; color: var(--muted); text-align: center; }
+.empty.first-run p { max-width: 52ch; line-height: 1.6; margin: 0; word-break: keep-all; }
+.app-crash { padding: 80px 24px; }
+.tile-fail { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 12px 14px; }
+.tile-fail-title { margin: 0; color: var(--del); font-size: calc(13px * var(--fs)); }
+.tile-fail-raw { max-width: 100%; color: var(--dim); font-size: calc(12px * var(--fs)); }
+.tile-fail-raw > summary { cursor: pointer; }
+.tile-fail-raw pre { margin: 6px 0 0; max-height: 8lh; overflow: auto; }
+.tile-crashed { min-height: 140px; }
 
 .grid { display: grid; gap: 16px; align-items: start; grid-auto-flow: row dense; }
 .grid.packed { row-gap: 0; }
