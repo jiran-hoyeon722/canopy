@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { freshView, isDirty, isUnsynced, normalizeFilter } from "./filter";
+import { freshView, isDirty, isUnsynced, normalizeFilter, unpushedTip } from "./filter";
 import type { RepoLog } from "./git";
 
 describe("freshView", () => {
@@ -25,7 +25,7 @@ describe("normalizeFilter", () => {
 });
 
 describe("repo state filters", () => {
-  const log = (p: Partial<RepoLog>): RepoLog => ({ head: "a", branch: "main", uncommitted: 0, fingerprint: "", ahead: null, behind: null, commits: [], ...p });
+  const log = (p: Partial<RepoLog>): RepoLog => ({ head: "a", branch: "main", uncommitted: 0, fingerprint: "", ahead: null, behind: null, hasUpstream: true, unpushedBranches: [], stashes: 0, commits: [], ...p });
 
   it("counts a repo with uncommitted changes as work in progress", () => {
     expect(isDirty(log({ uncommitted: 3 }))).toBe(true);
@@ -39,5 +39,17 @@ describe("repo state filters", () => {
     expect(isUnsynced(log({ ahead: 0, behind: 0 }))).toBe(false);
     expect(isUnsynced(log({}))).toBe(false);
     expect(isUnsynced(null)).toBe(false);
+  });
+
+  it("needs a push when a branch with commits was never pushed, but not for stashes alone", () => {
+    expect(isUnsynced(log({ hasUpstream: false, unpushedBranches: ["wip"] }))).toBe(true);
+    expect(isUnsynced(log({ hasUpstream: false, unpushedBranches: [] }))).toBe(false);
+    expect(isUnsynced(log({ stashes: 3 }))).toBe(false);
+  });
+
+  it("names the unpushed branches in the badge tooltip, noting the current one", () => {
+    expect(unpushedTip(["wip"], "main")).toBe("push된 적 없는 브랜치 1개 (원격 추적 브랜치 없음): wip");
+    const many = ["a", "b", "c", "d", "e", "f", "g"];
+    expect(unpushedTip(many, "a")).toBe("push된 적 없는 브랜치 7개 (원격 추적 브랜치 없음) · 현재 브랜치 포함: a, b, c, d, e 외 2개");
   });
 });

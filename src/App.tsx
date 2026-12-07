@@ -84,7 +84,7 @@ const CHIP_TIPS: Record<Filter, string> = {
   fresh: "아직 확인하지 않은 새 커밋이 있는 레포만 보기",
   week: "최근 7일 안에 커밋한 레포만 보기",
   dirty: "커밋하지 않은 변경이 있는 레포만 보기",
-  unsynced: "원격 브랜치보다 앞서거나(push 필요) 뒤처진(pull 필요) 레포만 보기",
+  unsynced: "원격 브랜치보다 앞서거나(push 필요) 뒤처졌거나(pull 필요), push된 적 없는 브랜치에 커밋이 있는 레포만 보기",
 };
 
 const EMPTY_FILTER: Record<Exclude<Filter, "all">, string> = {

@@ -57,6 +57,8 @@ describe("generateRepos", () => {
     expect(refs.some((r) => r.kind === "remote")).toBe(true);
     expect(logs.some((l) => l.uncommitted > 0)).toBe(true);
     expect(logs.some((l) => (l.ahead ?? 0) > 0) && logs.some((l) => (l.behind ?? 0) > 0)).toBe(true);
+    expect(logs.some((l) => l.unpushedBranches.length > 0) && logs.some((l) => l.stashes > 0)).toBe(true);
+    expect(logs.some((l) => l.hasUpstream === false) && logs.some((l) => l.hasUpstream === true)).toBe(true);
     expect(commits.some((c) => /[가-힣]/.test(c.subject))).toBe(true);
     expect(commits.some((c) => c.subject.length > 80)).toBe(true);
     expect(refs.some((r) => r.name.length > 40)).toBe(true);
@@ -123,6 +125,20 @@ describe("QA mutations", () => {
     expect(after.fingerprint).not.toBe(before.fingerprint);
   });
 
+  it("a commit on a branch no remote reaches makes it unpushed; a stash changes the fingerprint", () => {
+    const repo = plain();
+    const local = repo.refs.find((x) => x.kind === "local" && x.name === repo.branch)!;
+    repo.refs = repo.refs.filter((x) => !(x.kind === "remote" && x.name === `origin/${repo.branch}`));
+    repo.refs.push({ kind: "remote", name: `origin/${repo.branch}-elsewhere`, sha: local.sha });
+    repo.aheadBehind = null;
+    expect(buildLog(repo).unpushedBranches).not.toContain(repo.branch);
+    newCommit(repo, NOW + 1000);
+    const log = buildLog(repo);
+    expect([log.hasUpstream, log.unpushedBranches.includes(repo.branch!)]).toEqual([false, true]);
+    repo.stashes = 2;
+    expect(buildLog(repo).fingerprint).not.toBe(log.fingerprint);
+  });
+
   it("checkout, moveBranch, rewriteHistory and fetchUpdate each change the graph", () => {
     const repo = plain();
     let fp = buildLog(repo).fingerprint;
@@ -162,7 +178,7 @@ describe("fromSnapshot", () => {
       at("c2", 30, ["c1"]),
       at("c1", 20, []),
     ];
-    const log = { head: "c3", branch: "main", uncommitted: 0, fingerprint: "", ahead: null, behind: null, commits };
+    const log = { head: "c3", branch: "main", uncommitted: 0, fingerprint: "", ahead: null, behind: null, hasUpstream: null, unpushedBranches: [], stashes: 0, commits };
     const [repo] = fromSnapshot({ version: 1, root: "/r", createdAt: "", repos: [{ path: "/r/x", name: "x", log }] });
     expect(buildLog(repo).commits.map((c) => c.sha)).toEqual(["c3", "c2", "c1"]);
 

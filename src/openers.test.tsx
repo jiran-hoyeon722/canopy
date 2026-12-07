@@ -27,7 +27,7 @@ const commits = (subject: string) => [commit("bbbbbbb1", [], 1_700_000_200, [{ n
 const logs: Record<string, ReturnType<typeof repoLog>> = {
   "/w/alpha": repoLog(commits("알파 커밋"), { uncommitted: 2, ahead: 0, behind: 0 }),
   "/w/beta": repoLog(commits("베타 커밋"), { ahead: 1, behind: 0 }),
-  "/w/gamma": { ...repoLog(commits("감마 커밋"), { ahead: 0, behind: 0 }), webUrl: "https://github.com/me/gamma", webRemote: "origin", defaultBranch: "trunk" },
+  "/w/gamma": { ...repoLog(commits("감마 커밋"), { ahead: 0, behind: 0, unpushedBranches: ["wip"] }), webUrl: "https://github.com/me/gamma", webRemote: "origin", defaultBranch: "trunk" },
 };
 
 const setup = async (apps = { editors: ["Visual Studio Code", "Cursor"], terminals: ["Terminal", "Warp"] }) => {
@@ -64,13 +64,13 @@ describe("repo state filters", () => {
     const dirty = within(group).getByRole("button", { name: /작업 중/ });
     const unsynced = within(group).getByRole("button", { name: /push·pull/ });
     await waitFor(() => expect(dirty.textContent).toBe("작업 중1"));
-    expect(unsynced.textContent).toBe("push·pull1");
+    expect(unsynced.textContent).toBe("push·pull2");
 
     fireEvent.click(dirty);
     await waitFor(() => expect(tileNames()).toEqual(["/w/alpha"]));
     expect(localStorage.getItem("rgb.filter")).toBe('"dirty"');
     fireEvent.click(unsynced);
-    await waitFor(() => expect(tileNames()).toEqual(["/w/beta"]));
+    await waitFor(() => expect(tileNames()).toEqual(["/w/beta", "/w/gamma"]));
   });
 });
 

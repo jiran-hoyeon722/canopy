@@ -96,6 +96,13 @@ function qaApi(world: World) {
       changed("repo-remote-changed", repo.info.path);
       return { path: repo.info.path, ...res };
     },
+    // Stands in for `git stash` / `git stash drop`, which move refs/stash and reach the app as a refs change.
+    stashes: (t: Target, count: number) => {
+      const repo = find(t);
+      repo.stashes = Math.max(0, count);
+      changed("repo-changed", repo.info.path);
+      return { path: repo.info.path, stashes: repo.stashes };
+    },
     // Sticky until cleared with null: the next fetch of this repo (timer or Fetch button) fails with the message.
     fetchError: (t: Target, message: string | null = "fatal: unable to access 'https://example.com/repo.git/': Could not resolve host (QA)") => {
       const repo = find(t);

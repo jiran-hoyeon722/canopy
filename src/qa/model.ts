@@ -25,6 +25,7 @@ export interface MockRepo {
   webUrl?: string;
   webRemote?: string;
   defaultBranch?: string;
+  stashes?: number;
   seq: number;
 }
 
@@ -66,7 +67,7 @@ function decorate(repo: MockRepo, sha: string): GitRef[] {
 
 export function fingerprintOf(repo: MockRepo): string {
   const refs = repo.refs.map((r) => `${r.sha} ${r.kind}/${r.name}`).sort().join("\n");
-  return hex40(`${repo.head}|${repo.branch}|${refs}`).slice(0, 16);
+  return hex40(`${repo.head}|${repo.branch}|${refs}|${repo.stashes ?? 0}`).slice(0, 16);
 }
 
 const upstreamOf = (repo: MockRepo) => repo.refs.find((r) => r.kind === "remote" && r.name === `origin/${repo.branch}`);
@@ -78,6 +79,20 @@ export function aheadBehind(repo: MockRepo): [number, number] | null {
   const mine = reachable(repo, [local.sha]);
   const theirs = reachable(repo, [up.sha]);
   return [[...mine].filter((s) => !theirs.has(s)).length, [...theirs].filter((s) => !mine.has(s)).length];
+}
+
+// Upstream is origin/<branch> here, as in aheadBehind; a snapshot's checked-out branch keeps its recorded tracking.
+const tracks = (repo: MockRepo, name: string) =>
+  repo.refs.some((r) => r.kind === "remote" && r.name === `origin/${name}`) || (name === repo.branch && repo.aheadBehind !== null);
+
+// Stands in for the for-each-ref + rev-list check: branches without upstream whose tip no remote ref reaches.
+export function unpushedBranches(repo: MockRepo): string[] {
+  const remoteTips = repo.refs.filter((r) => r.kind === "remote").map((r) => r.sha);
+  const reached = reachable(repo, remoteTips);
+  return repo.refs
+    .filter((r) => r.kind === "local" && !tracks(repo, r.name) && !reached.has(r.sha))
+    .map((r) => r.name)
+    .sort();
 }
 
 // Stands in for `git log -- <pathspec>`: a directory or file prefix, or a glob where * may cross '/'.
@@ -133,6 +148,9 @@ export function buildLog(repo: MockRepo, limit = 200, filter?: string | null): R
     fingerprint: fingerprintOf(repo),
     ahead: ab?.[0] ?? null,
     behind: ab?.[1] ?? null,
+    hasUpstream: repo.branch === null ? null : tracks(repo, repo.branch),
+    unpushedBranches: unpushedBranches(repo),
+    stashes: repo.stashes ?? 0,
     commits: commits.slice(0, Math.max(1, Math.min(limit, 5000))).map((c) => ({ ...c, refs: decorate(repo, c.sha) })),
     ...(repo.webUrl ? { webUrl: repo.webUrl } : {}),
     ...(repo.webUrl && repo.webRemote ? { webRemote: repo.webRemote } : {}),
