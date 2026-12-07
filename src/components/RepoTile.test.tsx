@@ -2056,11 +2056,11 @@ describe("moveView", () => {
 describe("RepoTile web links and copy items", () => {
   const feat = { name: "feat/x", kind: "local" as const, isHead: false };
   const upstream = { name: "upstream/fix", kind: "remote" as const, isHead: false };
-  const withWeb = (webUrl?: string) => state({ ...repoLog([
+  const withWeb = (webUrl?: string, extra: { webRemote?: string; defaultBranch?: string } = {}) => state({ ...repoLog([
     commit("ccccccc1", ["bbbbbbb1"], 300, [main], "세 번째 커밋"),
     commit("bbbbbbb1", ["aaaaaaa1"], 200, [feat, upstream], "두 번째 커밋"),
     commit("aaaaaaa1", [], 100, [], "첫 커밋"),
-  ]), ...(webUrl ? { webUrl } : {}) });
+  ]), ...(webUrl ? { webUrl, ...extra } : {}) });
   const renderTile = (log: LogState) => {
     const onOpenWeb = vi.fn();
     const writeText = vi.fn(async () => {});
@@ -2131,6 +2131,27 @@ describe("RepoTile web links and copy items", () => {
     renderTile(withWeb("https://git.example.com/me/repo"));
     fireEvent.contextMenu(pill("feat/x"), { clientX: 10, clientY: 10 });
     expect(items()).not.toContain("브랜치 비교·PR 만들기");
+  });
+
+  it("maps the pills of the remote the page comes from, even when it is not origin", () => {
+    const { onOpenWeb } = renderTile(withWeb("https://github.com/up/repo", { webRemote: "upstream" }));
+    fireEvent.contextMenu(pill("upstream/fix"), { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "브랜치 비교·PR 만들기" }));
+    expect(onOpenWeb).toHaveBeenCalledWith("https://github.com/up/repo/compare/fix?expand=1", "https://github.com/up/repo");
+  });
+
+  it("hides compare on the default branch", () => {
+    renderTile(withWeb("https://github.com/me/repo"));
+    fireEvent.contextMenu(pill("main"), { clientX: 10, clientY: 10 });
+    expect(items()).toContain("브랜치 이름 복사");
+    expect(items()).not.toContain("브랜치 비교·PR 만들기");
+    cleanup();
+    renderTile(withWeb("https://github.com/me/repo", { defaultBranch: "feat/x" }));
+    fireEvent.contextMenu(pill("feat/x"), { clientX: 10, clientY: 10 });
+    expect(items()).not.toContain("브랜치 비교·PR 만들기");
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    fireEvent.contextMenu(pill("main"), { clientX: 10, clientY: 10 });
+    expect(items()).toContain("브랜치 비교·PR 만들기");
   });
 
   it("copies a branch name on ⌥-click without selecting the row", () => {

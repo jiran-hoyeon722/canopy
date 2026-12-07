@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 const opened = vi.hoisted(() => [] as string[]);
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async (u: string) => void opened.push(u)) }));
 
-import { commitLink, compareLabel, compareLink, hostLabel, isSafeWebLink, openRepoLabel, openWebLink, webBranch, webHost } from "./weblinks";
+import { commitLink, compareLabel, compareLink, branchCompareLink, hostLabel, isSafeWebLink, openRepoLabel, openWebLink, webBranch, webHost } from "./weblinks";
 
 const GH = "https://github.com/me/repo";
 const GL = "https://gitlab.com/group/sub/repo";
@@ -43,6 +43,17 @@ describe("web links", () => {
     expect(webBranch("upstream/feat/x", "remote")).toBeNull();
     expect(webBranch("origin/HEAD", "remote")).toBeNull();
     expect(webBranch("v1.0", "tag")).toBeNull();
+    expect(webBranch("upstream/feat/x", "remote", "upstream")).toBe("feat/x");
+    expect(webBranch("origin/feat/x", "remote", "upstream")).toBeNull();
+    expect(webBranch("upstream/HEAD", "remote", "upstream")).toBeNull();
+  });
+
+  it("offers no compare page for the default branch", () => {
+    expect(branchCompareLink(GH, "main")).toBeNull();
+    expect(branchCompareLink(GH, "master")).toBeNull();
+    expect(branchCompareLink(GH, "feat/x")).toBe(`${GH}/compare/feat/x?expand=1`);
+    expect(branchCompareLink(GL, "develop", "develop")).toBeNull();
+    expect(branchCompareLink(GH, "main", "develop")).toBe(`${GH}/compare/main?expand=1`);
   });
 
   it("opens only https pages on a known host or the remote's own host", async () => {

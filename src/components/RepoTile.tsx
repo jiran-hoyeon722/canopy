@@ -26,7 +26,7 @@ import { formatCommitAgo, formatFull } from "../lib/time";
 import type { LogState } from "../hooks/useBoard";
 import { Icon, RefIcon } from "./Icon";
 import { EASE_STD, FLIP_MS, SETTLE_MS as FLIP_SETTLE_MS } from "../lib/flip";
-import { commitLink, compareLabel, compareLink, openRepoLabel, webBranch } from "../lib/weblinks";
+import { branchCompareLink, commitLink, compareLabel, openRepoLabel, webBranch } from "../lib/weblinks";
 
 const BASE_ROW = ROW_PX;
 const DETAIL_H = 220;
@@ -2022,8 +2022,8 @@ function RepoTileImpl({
           <div ref={menuRef} role="menu" aria-label={`${shortSha(menu.sha)} 커밋 메뉴`} className="menu" tabIndex={-1} style={menuPos ?? { left: menu.x, top: menu.y }} onKeyDown={onMenuKey}>
             <div className="menu-head mono">{menu.pill ? `${menu.pill.label} · ${shortSha(menu.sha)}` : `${shortSha(menu.sha)} · ${repo.name}`}</div>
             {menu.pill && (() => {
-              const branch = webBranch(menu.pill.label, menu.pill.kind);
-              const compare = webUrl && onOpenWeb && branch ? compareLink(webUrl, branch) : null;
+              const branch = webBranch(menu.pill.label, menu.pill.kind, data?.webRemote);
+              const compare = webUrl && onOpenWeb && branch ? branchCompareLink(webUrl, branch, data?.defaultBranch) : null;
               return (
                 <>
                   {copyItem("ref", menu.pill.kind === "tag" ? "태그 이름 복사" : "브랜치 이름 복사", menu.pill.label)}

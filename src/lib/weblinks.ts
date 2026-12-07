@@ -56,11 +56,21 @@ export function compareLink(webUrl: string, branch: string): string | null {
   }
 }
 
-// The branch a pill names on the remote web links point at: a local branch as is, origin's branch without `origin/`.
-export function webBranch(name: string, kind: "branch" | "remote" | "tag"): string | null {
+// The branch a pill names on the remote web links point at: a local branch as is, that remote's branch without `<remote>/`.
+export function webBranch(name: string, kind: "branch" | "remote" | "tag", remote = "origin"): string | null {
   if (kind === "branch") return name;
-  if (kind === "remote" && name.startsWith("origin/") && name !== "origin/HEAD") return name.slice("origin/".length);
+  const prefix = `${remote}/`;
+  if (kind === "remote" && name.startsWith(prefix) && name !== `${prefix}HEAD`) return name.slice(prefix.length);
   return null;
+}
+
+// Comparing the default branch with itself is an empty page (GitHub) or a request from a branch into itself (GitLab,
+// Bitbucket). Without the remote's HEAD the usual default names stand in.
+export const isDefaultBranch = (branch: string, defaultBranch?: string) =>
+  defaultBranch ? branch === defaultBranch : branch === "main" || branch === "master";
+
+export function branchCompareLink(webUrl: string, branch: string, defaultBranch?: string): string | null {
+  return isDefaultBranch(branch, defaultBranch) ? null : compareLink(webUrl, branch);
 }
 
 // Only https pages on a known host or on the repo's own remote host are opened; the url comes from a repo's config.

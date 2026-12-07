@@ -184,6 +184,9 @@ function synthRepo(i: number, seed: number, now: number, root: string): MockRepo
   }
   repo.uncommitted = r() < 0.35 ? 1 + Math.floor(r() * 15) : 0;
   repo.webUrl = webUrlFor(i, name);
+  repo.webRemote = "origin";
+  // Half the clones carry origin/HEAD; the rest leave the UI to guess main/master.
+  if (repo.refs.some((x) => x.name === "origin/main") && i % 2 === 0) repo.defaultBranch = "main";
   return repo;
 }
 
@@ -213,13 +216,13 @@ export function fromSnapshot(snap: Snapshot): MockRepo[] {
       repo.error = s.error ?? "스냅샷에 로그가 없습니다";
       return repo;
     }
-    const { commits, head, branch, uncommitted, ahead, behind, webUrl } = s.log;
+    const { commits, head, branch, uncommitted, ahead, behind, webUrl, webRemote, defaultBranch } = s.log;
     for (const { refs, ...c } of commits) {
       repo.commits.set(c.sha, c);
       for (const ref of refs) repo.refs.push({ name: ref.name, kind: ref.kind, sha: c.sha });
     }
     repo.gitOrder = new Map(commits.map((c, i) => [c.sha, i]));
-    Object.assign(repo, { head, branch, uncommitted, webUrl, aheadBehind: ahead === null || behind === null ? null : [ahead, behind] });
+    Object.assign(repo, { head, branch, uncommitted, webUrl, webRemote, defaultBranch, aheadBehind: ahead === null || behind === null ? null : [ahead, behind] });
     return repo;
   });
 }

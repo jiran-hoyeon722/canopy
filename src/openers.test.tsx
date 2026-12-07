@@ -27,7 +27,7 @@ const commits = (subject: string) => [commit("bbbbbbb1", [], 1_700_000_200, [{ n
 const logs: Record<string, ReturnType<typeof repoLog>> = {
   "/w/alpha": repoLog(commits("알파 커밋"), { uncommitted: 2, ahead: 0, behind: 0 }),
   "/w/beta": repoLog(commits("베타 커밋"), { ahead: 1, behind: 0 }),
-  "/w/gamma": { ...repoLog(commits("감마 커밋"), { ahead: 0, behind: 0 }), webUrl: "https://github.com/me/gamma" },
+  "/w/gamma": { ...repoLog(commits("감마 커밋"), { ahead: 0, behind: 0 }), webUrl: "https://github.com/me/gamma", webRemote: "origin", defaultBranch: "trunk" },
 };
 
 const setup = async (apps = { editors: ["Visual Studio Code", "Cursor"], terminals: ["Terminal", "Warp"] }) => {

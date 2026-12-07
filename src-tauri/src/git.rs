@@ -66,6 +66,12 @@ pub struct RepoLog {
     /// The https page of origin (or the first remote), when its url names a host with one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub web_url: Option<String>,
+    /// The remote web links are made from, so its `<name>/<branch>` pills map to the page's branches.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_remote: Option<String>,
+    /// The branch that remote's HEAD names, where comparing a branch with itself would show nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -152,7 +158,7 @@ struct FilterNames {
     /// Each config file the names were read from (or would be, once created) and its mtime and size at the time.
     files: Vec<(PathBuf, Stamp)>,
     names: Vec<String>,
-    remote_url: Option<String>,
+    remote: Option<(String, String)>,
 }
 
 fn stamp(path: &Path) -> Stamp {
@@ -171,8 +177,8 @@ fn local_config_files(repo: &Path) -> (Vec<PathBuf>, PathBuf) {
 
 // Filter drivers named in the repo's own config (and the files it includes). The user's global and system ones (git-lfs)
 // are trusted and keep working, so status does not count LFS files as changed.
-// Also returns the files to watch, whether any include is conditional, and origin's url (else the first remote's).
-fn parse_untrusted_filters(repo: &Path, listing: &str) -> (Vec<String>, Vec<PathBuf>, bool, Option<String>) {
+// Also returns the files to watch, whether any include is conditional, and origin's name and url (else the first remote's).
+fn parse_untrusted_filters(repo: &Path, listing: &str) -> (Vec<String>, Vec<PathBuf>, bool, Option<(String, String)>) {
     let mut names = Vec::new();
     let mut files = Vec::new();
     let mut conditional = false;
@@ -216,7 +222,7 @@ fn parse_untrusted_filters(repo: &Path, listing: &str) -> (Vec<String>, Vec<Path
     names.dedup();
     files.sort();
     files.dedup();
-    let remote = remotes.iter().find(|(n, _)| *n == "origin").or(remotes.first()).map(|(_, u)| u.to_string());
+    let remote = remotes.iter().find(|(n, _)| *n == "origin").or(remotes.first()).map(|(n, u)| (n.to_string(), u.to_string()));
     (names, files, conditional, remote)
 }
 
@@ -225,13 +231,13 @@ fn untrusted_filters(repo: &Path) -> Result<Vec<String>, String> {
 }
 
 // One `git config` read per repo until one of its config files changes, instead of one before every status.
-// Returns the untrusted filter names and the remote url web links are made from.
-fn local_config(repo: &Path) -> Result<(Vec<String>, Option<String>), String> {
+// Returns the untrusted filter names and the remote (name, url) web links are made from.
+fn local_config(repo: &Path) -> Result<(Vec<String>, Option<(String, String)>), String> {
     static CACHE: OnceLock<std::sync::Mutex<HashMap<PathBuf, FilterNames>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Some(hit) = cache.lock().unwrap().get(repo) {
         if hit.files.iter().all(|(p, s)| stamp(p) == *s) {
-            return Ok((hit.names.clone(), hit.remote_url.clone()));
+            return Ok((hit.names.clone(), hit.remote.clone()));
         }
     }
     // Stamped before the read: a write that lands during it makes the next call read again.
@@ -244,7 +250,7 @@ fn local_config(repo: &Path) -> Result<(Vec<String>, Option<String>), String> {
     if !out.status.success() {
         return Err(explain(&out.stderr));
     }
-    let (names, more, conditional, remote_url) = parse_untrusted_filters(repo, &String::from_utf8_lossy(&out.stdout));
+    let (names, more, conditional, remote) = parse_untrusted_filters(repo, &String::from_utf8_lossy(&out.stdout));
     if conditional {
         // A checkout can switch an `onbranch:` include on without touching any config file; HEAD changes instead.
         files.push((head, head_stamp));
@@ -255,8 +261,21 @@ fn local_config(repo: &Path) -> Result<(Vec<String>, Option<String>), String> {
             files.push((p, s));
         }
     }
-    cache.lock().unwrap().insert(repo.to_path_buf(), FilterNames { files, names: names.clone(), remote_url: remote_url.clone() });
-    Ok((names, remote_url))
+    cache.lock().unwrap().insert(repo.to_path_buf(), FilterNames { files, names: names.clone(), remote: remote.clone() });
+    Ok((names, remote))
+}
+
+// `<remote>/HEAD` as clone and `remote set-head` leave it: a loose symref file, read without a git process.
+// A reftable repo or one without the symref has none, and callers fall back to guessing.
+fn remote_default_branch(repo: &Path, remote: &str) -> Option<String> {
+    if remote.is_empty() || remote.contains("..") || remote.starts_with('/') {
+        return None;
+    }
+    let (own, _) = local_config_files(repo);
+    let common = own.first()?.parent()?;
+    let text = fs::read_to_string(common.join("refs/remotes").join(remote).join("HEAD")).ok()?;
+    let target = text.trim().strip_prefix("ref: refs/remotes/")?.strip_prefix(remote)?.strip_prefix('/')?;
+    (!target.is_empty() && target != "HEAD").then(|| target.to_string())
 }
 
 const WEB_HOSTS: [&str; 3] = ["github.com", "gitlab.com", "bitbucket.org"];
@@ -799,8 +818,10 @@ pub fn log(path: &str, limit: u32, filter: Option<&str>) -> Result<RepoLog, Stri
         None => (None, None),
     };
     // Read with the filter names status needed, so it is cached already and costs no git process.
-    let web_url = local_config(&repo).ok().and_then(|(_, remote)| remote).and_then(|u| web_url(&u));
-    Ok(RepoLog { head, branch, uncommitted, fingerprint, ahead, behind, commits, web_url })
+    let web = local_config(&repo).ok().and_then(|(_, remote)| remote).and_then(|(n, u)| Some((web_url(&u)?, n)));
+    let default_branch = web.as_ref().and_then(|(_, n)| remote_default_branch(&repo, n));
+    let (web_url, web_remote) = web.unzip();
+    Ok(RepoLog { head, branch, uncommitted, fingerprint, ahead, behind, commits, web_url, web_remote, default_branch })
 }
 
 // The line that says what went wrong, with the plain-language line `explain` put in front of it.
@@ -2073,13 +2094,13 @@ mod tests {
             "local\0file:.git/config\0remote.origin.url\ngit@github.com:me/repo.git",
             "local\0file:.git/config\0remote.origin.url\nhttps://second.example.com/me/repo",
         ]));
-        assert_eq!(url.as_deref(), Some("git@github.com:me/repo.git"));
+        assert_eq!(url, Some(("origin".into(), "git@github.com:me/repo.git".into())));
         let (_, _, _, url) = parse_untrusted_filters(Path::new("/r"), &listing(&[
             "local\0file:.git/config\0remote.my.fork.pushurl\nhttps://github.com/push/repo",
             "local\0file:.git/config\0remote.my.fork.url\nhttps://github.com/fork/repo",
             "local\0file:.git/config\0remote.other.url\nhttps://github.com/other/repo",
         ]));
-        assert_eq!(url.as_deref(), Some("https://github.com/fork/repo"));
+        assert_eq!(url, Some(("my.fork".into(), "https://github.com/fork/repo".into())));
         let (_, _, _, url) = parse_untrusted_filters(Path::new("/r"), &listing(&["local\0file:.git/config\0core.bare\nfalse"]));
         assert_eq!(url, None);
     }
@@ -2094,6 +2115,20 @@ mod tests {
         // A same-second edit of the same length would keep the stamp; the url length differs here.
         sh(&repo, &["remote", "set-url", "origin", "git@gitlab.com:group/sub/repo.git"]);
         assert_eq!(log(path, 5, None).unwrap().web_url.as_deref(), Some("https://gitlab.com/group/sub/repo"));
+        fs::remove_dir_all(repo.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_log_names_the_web_remote_and_its_default_branch() {
+        let repo = fixture();
+        let path = repo.to_str().unwrap();
+        sh(&repo, &["remote", "add", "upstream", "https://github.com/up/repo.git"]);
+        let l = log(path, 5, None).unwrap();
+        assert_eq!((l.web_remote.as_deref(), l.default_branch), (Some("upstream"), None));
+        let head = sh(&repo, &["rev-parse", "HEAD"]);
+        sh(&repo, &["update-ref", "refs/remotes/upstream/trunk", head.trim()]);
+        sh(&repo, &["symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/trunk"]);
+        assert_eq!(log(path, 5, None).unwrap().default_branch.as_deref(), Some("trunk"));
         fs::remove_dir_all(repo.parent().unwrap()).ok();
     }
 

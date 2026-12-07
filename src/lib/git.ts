@@ -30,6 +30,10 @@ export interface RepoLog {
   commits: Commit[];
   /** The https page of origin (or the first remote); absent when the remote has none. */
   webUrl?: string;
+  /** The remote `webUrl` was made from, e.g. `origin`. */
+  webRemote?: string;
+  /** The branch that remote's HEAD names, when it has one. */
+  defaultBranch?: string;
 }
 
 export interface Identity {

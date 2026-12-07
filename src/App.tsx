@@ -26,7 +26,7 @@ import { freshView, isDirty, isUnsynced, normalizeFilter, type Filter } from "./
 import { appLabel, normalizeApp, pickApp } from "./lib/apps";
 import { gitIdentity, installedApps, openIn, type Identity, type InstalledApps, type OpenTarget, type RepoLog } from "./lib/git";
 import type { PaletteCommand } from "./lib/palette";
-import { compareLabel, compareLink, hostLabel, openRepoLabel, openWebLink } from "./lib/weblinks";
+import { branchCompareLink, compareLabel, hostLabel, openRepoLabel, openWebLink } from "./lib/weblinks";
 import { armFlip, freezeFlip, measureSeen, playFade, playFlip, stopFade, stopFlip, type Box } from "./lib/flip";
 import { normalizeDensity, normalizeZoom, stepZoom, zoomLabel, type Density } from "./lib/zoom";
 import { FONT_MAX, FONT_MIN, fontScale, rowHeight } from "./lib/font";
@@ -893,7 +893,7 @@ export default function App() {
       const data = board.logs[p]?.data;
       const web = data?.webUrl;
       if (!web) return [];
-      const compare = data.branch ? compareLink(web, data.branch) : null;
+      const compare = data.branch ? branchCompareLink(web, data.branch, data.defaultBranch) : null;
       return [
         { id: "ctx:web", group: n, label: openRepoLabel(web), keywords: [n, ...webWords(web)], run: () => openWeb(web, web) },
         ...(compare ? [{ id: "ctx:compare", group: n, label: `${data.branch}: ${compareLabel(web)}`, keywords: [n, ...webWords(web), "PR", "MR", "pull request", "비교"], run: () => openWeb(compare, web) }] : []),
