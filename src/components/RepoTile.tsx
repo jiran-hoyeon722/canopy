@@ -1436,7 +1436,7 @@ function RepoTileImpl({
       );
     };
     // A live update re-renders the tile a few times over (flashes, pills); the graph only changes with what it draws.
-    const deps = [graph, items, spans.flat().join(), detailIdx, hot, ROW, sel.a, sel.b, faint, range, search, graphW, e];
+    const deps = [graph, items, spans.flat().join(), detailIdx, hot, ROW, sel.a, sel.b, graphW, e];
     const cached = graphCache.current.get(s);
     const svg = cached && cached.deps.every((d, k) => Object.is(d, deps[k])) ? cached.svg : buildGraph();
     graphCache.current.set(s, { deps, svg });

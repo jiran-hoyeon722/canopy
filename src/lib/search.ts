@@ -99,6 +99,7 @@ function matchIndexed(c: Commit, e: CommitIndex, { p, ctx, email, name }: Prepar
   return true;
 }
 
+// One commit, indexed on the spot: a loop over a log goes through matchRepo, which reuses the cached index.
 export function commitMatches(c: Commit, p: ParsedQuery, ctx: MatchContext): boolean {
   return matchIndexed(c, indexCommit(c), prepare(p, ctx));
 }
