@@ -34,7 +34,7 @@ import { isTypingTarget, nextChanged, type ChangedStep } from "./lib/nav";
 import { normalizeLabels, repoSearchText, repoTitle, withLabel, type RepoLabel, type RepoLabels } from "./lib/alias";
 import { DEFAULT_THEME, laneVars, normalizeLaneTheme, themeColors, type LaneTheme } from "./lib/theme";
 import { addTab, clampHeight, EMPTY_TERMS, folderTitle, inTerminal, isTerminalToggle, normalizeHeight, removeTab, TERM_DEFAULT_H, togglePanel, type TermState } from "./lib/terminal";
-import { isEmptyQuery, matchRepo, matchTargets, parseQuery, stepIndex, type ParsedQuery, type RepoMatch } from "./lib/search";
+import { isEmptyQuery, keepUnchanged, matchRepo, matchTargets, parseQuery, stepIndex, type ParsedQuery, type RepoMatch } from "./lib/search";
 import "./styles.css";
 
 // xterm is about half the bundle; load it only once a terminal is opened.
@@ -528,8 +528,7 @@ export default function App() {
       }
       const commits = data?.commits ?? [];
       const names = parsed.branches.length ? nameCommits(commits, findTrunk(commits)?.name ?? null) : undefined;
-      const m = matchRepo(text, commits, parsed, { nowS: (clock || Date.now()) / 1000, identity, names });
-      const s = m.shas.length ? { shas: new Set(m.shas), terms: parsed.text } : null;
+      const { m, s } = keepUnchanged(hit, matchRepo(text, commits, parsed, { nowS: (clock || Date.now()) / 1000, identity, names }), parsed.text);
       const entry = { data, text, q: parsed, identity, clock, m, s };
       matchCache.current.set(r.path, entry);
       out.set(r.path, entry);

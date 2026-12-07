@@ -44,24 +44,63 @@ export interface MatchContext {
   names?: Map<string, string>;
 }
 
-export function commitMatches(c: Commit, p: ParsedQuery, ctx: MatchContext): boolean {
-  const subject = c.subject.toLowerCase();
-  const sha = c.sha.toLowerCase();
-  if (!p.text.every((t) => subject.includes(t) || sha.startsWith(t))) return false;
-  const who = `${c.author} ${c.email}`.toLowerCase();
-  if (!p.authors.every((a) => who.includes(a))) return false;
+// A commit's searchable text, lowercased once per log instead of on every keystroke.
+interface CommitIndex {
+  subject: string;
+  sha: string;
+  who?: string;
+  author?: string;
+  email?: string;
+  refs?: string[];
+}
+
+const indexCommit = (c: Commit): CommitIndex => ({ subject: c.subject.toLowerCase(), sha: c.sha.toLowerCase() });
+
+// Keyed by the commits array: a new log brings a new array, so a replaced log is indexed again and the old index is collected with it.
+const indexes = new WeakMap<Commit[], CommitIndex[]>();
+
+export function searchIndex(commits: Commit[]): CommitIndex[] {
+  let idx = indexes.get(commits);
+  if (!idx) {
+    idx = commits.map(indexCommit);
+    indexes.set(commits, idx);
+  }
+  return idx;
+}
+
+interface Prepared {
+  p: ParsedQuery;
+  ctx: MatchContext;
+  email?: string;
+  name?: string;
+}
+
+const prepare = (p: ParsedQuery, ctx: MatchContext): Prepared => ({
+  p, ctx, email: ctx.identity?.email?.toLowerCase(), name: ctx.identity?.name?.toLowerCase(),
+});
+
+function matchIndexed(c: Commit, e: CommitIndex, { p, ctx, email, name }: Prepared): boolean {
+  // A plain loop: this runs for every commit of every repo on each keystroke.
+  for (const t of p.text) if (!e.subject.includes(t) && !e.sha.startsWith(t)) return false;
+  if (p.authors.length) {
+    const who = (e.who ??= `${c.author} ${c.email}`.toLowerCase());
+    if (!p.authors.every((a) => who.includes(a))) return false;
+  }
   if (p.me) {
-    const email = ctx.identity?.email?.toLowerCase();
-    const name = ctx.identity?.name?.toLowerCase();
-    if (!((email && c.email.toLowerCase() === email) || (name && c.author.toLowerCase() === name))) return false;
+    const mine = (email && (e.email ??= c.email.toLowerCase()) === email) || (name && (e.author ??= c.author.toLowerCase()) === name);
+    if (!mine) return false;
   }
   if (p.sinceS !== null && c.time < ctx.nowS - p.sinceS) return false;
   if (p.branches.length) {
     const own = ctx.names?.get(c.sha)?.toLowerCase() ?? "";
-    const refs = c.refs.map((r) => r.name.toLowerCase());
+    const refs = (e.refs ??= c.refs.map((r) => r.name.toLowerCase()));
     if (!p.branches.every((b) => own.includes(b) || refs.some((r) => r.includes(b)))) return false;
   }
   return true;
+}
+
+export function commitMatches(c: Commit, p: ParsedQuery, ctx: MatchContext): boolean {
+  return matchIndexed(c, indexCommit(c), prepare(p, ctx));
 }
 
 export interface RepoMatch {
@@ -72,7 +111,28 @@ export interface RepoMatch {
 export function matchRepo(name: string, commits: Commit[], p: ParsedQuery, ctx: MatchContext): RepoMatch {
   const n = name.toLowerCase();
   const nameHit = !hasCommitFilters(p) && p.text.length > 0 && p.text.every((t) => n.includes(t));
-  return { shas: commits.filter((c) => commitMatches(c, p, ctx)).map((c) => c.sha), nameHit };
+  const idx = searchIndex(commits);
+  const q = prepare(p, ctx);
+  const shas: string[] = [];
+  for (let i = 0; i < commits.length; i++) if (matchIndexed(commits[i], idx[i], q)) shas.push(commits[i].sha);
+  return { shas, nameHit };
+}
+
+const sameShas = (a: readonly string[], b: readonly string[]) => a === b || (a.length === b.length && a.every((s, i) => s === b[i]));
+
+// What a tile is handed: the rows that matched and the words to mark in them.
+export interface TileHits {
+  shas: Set<string>;
+  terms: string[];
+}
+
+// A keystroke that leaves a tile's rows and marked words as they were hands it the previous objects, so its memo holds.
+export function keepUnchanged(prev: { m: RepoMatch; s: TileHits | null } | undefined, fresh: RepoMatch, terms: string[]) {
+  const m = prev && prev.m.nameHit === fresh.nameHit && sameShas(prev.m.shas, fresh.shas) ? prev.m : fresh;
+  const s: TileHits | null = !m.shas.length ? null
+    : prev?.s && prev.m === m && sameShas(prev.s.terms, terms) ? prev.s
+    : { shas: new Set(m.shas), terms };
+  return { m, s };
 }
 
 export interface MatchTarget {
