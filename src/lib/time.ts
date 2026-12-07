@@ -25,4 +25,9 @@ export function formatAgo(ms: number, now = Date.now()) {
   return `${Math.floor(d / 365)}년 전`;
 }
 
+export function formatClock(ms: number) {
+  const d = new Date(ms);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export const formatCommitAgo = (unix: number, now = Date.now()) => formatAgo(unix * 1000, now);

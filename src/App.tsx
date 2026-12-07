@@ -48,6 +48,7 @@ const TerminalPanel = lazy(() => import("./components/TerminalPanel").then((m) =
 const WEEK_S = 7 * 24 * 3600;
 const STATUS_BATCH_MS = 1_000;
 const STATUS_CLEAR_MS = 5_000;
+const OFFLINE_NOTE = "오프라인이라 fetch하지 않았습니다";
 const TOAST_MS = 6_000;
 const MINUTE_MS = 60_000;
 // The longest the board holds its tiles back on a first launch, for the logs that decide their order.
@@ -447,6 +448,13 @@ export default function App() {
   }, []);
   const labelsRef = useRef(labels);
   labelsRef.current = labels;
+  const onlineRef = useRef(board.online);
+  onlineRef.current = board.online;
+  const { fetchOne } = board;
+  const fetchOneByUser = useCallback((path: string) => {
+    if (!onlineRef.current) announce(OFFLINE_NOTE);
+    else void fetchOne(path);
+  }, [fetchOne, announce]);
   const openTerminalAt = useCallback((path: string | null) => {
     const r = path ? paths.current.repos.find((x) => x.path === path) : undefined;
     setTerms((s) => addTab(s, path, r ? repoTitle(r.name, labelsRef.current[r.path]) : folderTitle(path)));
@@ -799,16 +807,17 @@ export default function App() {
 
   // Every failed repo counts, even one the filter or search hides, so the toolbar never understates failures.
   const failedPaths = (orderedPaths.length ? orderedPaths : board.repos.map((r) => r.path))
-    .filter((p) => board.fetchErrors[p] || board.logs[p]?.error || crashed.has(p));
+    .filter((p) => (board.online && board.fetchErrors[p]) || board.logs[p]?.error || crashed.has(p));
   // Only the fetch the user asked for is announced; background rounds keep the count on the toolbar line.
   const fetchAll = async () => {
+    if (!board.online) return announce(OFFLINE_NOTE);
     const failed = await board.fetchAll();
     if (failed) announce(`레포 ${failed}개 fetch 실패`);
   };
 
   const statusText = board.scanProgress
     ? `레포 읽는 중 ${board.scanProgress.done}/${board.scanProgress.total}`
-    : zoomNote || status || (fetchingAny ? "원격 확인 중…" : board.fetchedAt ? `${formatAgo(board.fetchedAt, now)} 원격 확인` : "");
+    : zoomNote || status || (!board.online ? "오프라인" : fetchingAny ? "원격 확인 중…" : board.fetchedAt ? `${formatAgo(board.fetchedAt, now)} 원격 확인` : "");
 
   // The toolbar sticks to the top of the board, so scrolling a tile into view must stop below it.
   useEffect(() => {
@@ -839,7 +848,7 @@ export default function App() {
   }).join("\n");
   const fetchLabel = intervalLabel(board.fetchInterval);
   const liveTitle = [
-    `로컬 커밋·브랜치 변경: 즉시 반영 · 원격 push: ${board.fetchInterval ? `${fetchLabel}마다 확인` : "자동 확인 꺼짐"}`,
+    `로컬 커밋·브랜치 변경: 즉시 반영 · 수정 중인 파일: 화면의 타일은 30초마다 · 원격 push: ${!board.online ? "오프라인이라 멈춤" : board.fetchInterval ? `${fetchLabel}마다 확인` : "자동 확인 꺼짐"}`,
     `마지막 동기화 ${board.syncedAt ? formatAgo(board.syncedAt, now) : "아직 없음"}${board.fetchedAt ? ` · 원격 확인 ${formatAgo(board.fetchedAt, now)}` : ""}`,
     ...(board.unwatched.length ? [`감시하지 못한 레포 (2분마다 확인): ${unwatchedNames(board.unwatched, board.repos, labels).join(", ")}`] : []),
   ].join("\n");
@@ -931,7 +940,7 @@ export default function App() {
         ...(editorApp ? [{ id: "ctx:editor", group: n, label: `${appLabel(editorApp)}에서 열기`, hint: "e", keywords: [n, "에디터", "editor", "code"], run: () => open(ctx, "editor") }] : []),
         { id: "ctx:terminal", group: n, label: `${terminalName}에서 열기`, keywords: [n, "터미널", "terminal", "shell"], run: () => open(ctx, "terminal") },
         { id: "ctx:term", group: n, label: "이 레포에서 터미널 열기", keywords: [n, "terminal", "shell", "셸", "인앱"], run: () => openTerminalAt(ctx) },
-        { id: "ctx:fetch", group: n, label: `이 레포 fetch`, keywords: [n, "원격"], run: () => board.fetchOne(ctx) },
+        { id: "ctx:fetch", group: n, label: `이 레포 fetch`, keywords: [n, "원격"], run: () => fetchOneByUser(ctx) },
         { id: "ctx:max", group: n, label: maxed === ctx ? "바둑판으로 돌아가기" : "크게 보기", keywords: [n], run: () => onToggleMax(ctx) },
       );
       if (!maxed) {
@@ -1343,7 +1352,8 @@ export default function App() {
                   onRefresh={onRefresh}
                   fetching={!!board.fetching[r.path]}
                   fetchError={board.fetchErrors[r.path]}
-                  onFetch={board.fetchOne}
+                  fetchRetryAt={noAutoFetch.has(r.path) ? undefined : board.fetchRetryAt[r.path]}
+                  onFetch={fetchOneByUser}
                   onOpenDiff={setDiff}
                   onVisible={board.markVisible}
                   onChange={onTileChange}

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createFrameQueue, createKeyedThrottle, createSemaphore, createStagger, dueForFetch, firstRoundStart, MAX_JITTER_MS, normalizeInterval, randomJitter, visibleFirst } from "./schedule";
+import { backoffDelay, createFrameQueue, createKeyedThrottle, createSemaphore, createStagger, dueForFetch, firstRoundStart, MAX_JITTER_MS, normalizeInterval, randomJitter, visibleFirst } from "./schedule";
 
 describe("fetch interval setting", () => {
   it("defaults to 5 minutes for unknown stored values", () => {
@@ -40,9 +40,28 @@ describe("dueForFetch", () => {
     expect(dueForFetch({ ...base, now: 1e9, inFlight: new Set(["/b"]) })).toEqual(["/a", "/c"]);
   });
 
+  it("backs a repeatedly failing repo off by doubling its wait", () => {
+    const lastFetch = { "/a": 0, "/b": 0, "/c": 0 };
+    const failures = { "/a": 1, "/b": 2, "/c": 3 };
+    expect(dueForFetch({ ...base, lastFetch, failures, now: 300_000 })).toEqual(["/a"]);
+    expect(dueForFetch({ ...base, lastFetch, failures, now: 610_000 })).toEqual(["/a", "/b"]);
+    expect(dueForFetch({ ...base, lastFetch, failures, now: 1_220_000 })).toEqual(["/a", "/b", "/c"]);
+  });
+
   it("puts visible tiles first", () => {
     expect(dueForFetch({ ...base, now: 1e9, visible: new Set(["/c"]) })).toEqual(["/c", "/a", "/b"]);
     expect(visibleFirst(["/a", "/b"], new Set(["/b"]))).toEqual(["/b", "/a"]);
+  });
+});
+
+describe("backoffDelay", () => {
+  it("doubles per identical failure after the first and stops at an hour", () => {
+    expect(backoffDelay(60_000)).toBe(60_000);
+    expect(backoffDelay(60_000, 1)).toBe(60_000);
+    expect(backoffDelay(60_000, 2)).toBe(120_000);
+    expect(backoffDelay(60_000, 4)).toBe(480_000);
+    expect(backoffDelay(60_000, 20)).toBe(3_600_000);
+    expect(backoffDelay(900_000, 9)).toBe(3_600_000);
   });
 });
 

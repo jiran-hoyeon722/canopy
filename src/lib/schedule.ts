@@ -23,15 +23,23 @@ export interface DueInput {
   jitter: Record<string, number>;
   visible: Set<string>;
   inFlight: Set<string>;
+  // Repeated identical failures per repo; each one doubles that repo's wait (see backoffDelay).
+  failures?: Record<string, number>;
 }
 
+export const MAX_BACKOFF_MS = 3_600_000;
+
+// The first failure keeps the normal interval; each identical one after it doubles the wait, up to an hour.
+export const backoffDelay = (interval: number, failures = 0) =>
+  failures <= 1 ? interval : Math.max(interval, Math.min(interval * 2 ** (failures - 1), MAX_BACKOFF_MS));
+
 // A repo never fetched waits only its jitter from start, so the first round spreads over 30s instead of firing at once.
-export function dueForFetch({ now, paths, interval, startedAt, lastFetch, jitter, visible, inFlight }: DueInput): string[] {
+export function dueForFetch({ now, paths, interval, startedAt, lastFetch, jitter, visible, inFlight, failures = {} }: DueInput): string[] {
   if (interval <= 0) return [];
   const due = paths.filter((p) => {
     if (inFlight.has(p)) return false;
     const last = lastFetch[p];
-    const at = (last === undefined ? startedAt : last + interval) + (jitter[p] ?? 0);
+    const at = (last === undefined ? startedAt : last + backoffDelay(interval, failures[p])) + (jitter[p] ?? 0);
     return now >= at;
   });
   return visibleFirst(due, visible);
