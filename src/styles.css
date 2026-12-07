@@ -82,6 +82,10 @@ button:disabled { cursor: not-allowed; }
 .root-item:hover { background: #1a1e25; }
 
 .main { flex: 1; min-width: 0; overflow: auto; padding: 0 24px 32px; display: flex; flex-direction: column; gap: 12px; scroll-padding-top: var(--toolbar-h, 0px); }
+/* WebKit counts the sticky search box as hidden under that padding and scrolls the board ~470px to reveal its caret on
+   each edit (clearing a search landed above the restored place). While it has focus the tiles carry the offset instead. */
+.main:has(#q:focus) { scroll-padding-top: 0; }
+.main:has(#q:focus) .tile { scroll-margin-top: var(--toolbar-h, 0px); }
 /* Every item has a width that does not depend on transient content, so live updates never change the row count. */
 .toolbar { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 -24px -8px; padding: 18px 24px 8px; background: var(--bg); }
 /* Lines break on flex-basis, so the search asks for 220px and grows to 300px with what the line has left: at 1440px

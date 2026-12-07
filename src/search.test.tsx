@@ -126,6 +126,38 @@ describe("header search", () => {
     expect(at).toBe(full);
   });
 
+  it("fades in only the tiles a cleared search brings back on screen", async () => {
+    const box = await setup();
+    fireEvent.change(box, { target: { value: "zzz-없음" } });
+    await waitFor(() => expect(shown()).toEqual([]));
+    const main = document.querySelector<HTMLElement>(".main")!;
+    const rect = (top: number, height: number) => ({ top, bottom: top + height, left: 0, right: 100, width: 100, height, x: 0, y: top, toJSON: () => ({}) });
+    vi.spyOn(main, "getBoundingClientRect").mockReturnValue(rect(0, 800));
+    vi.spyOn(tile("/w/alpha"), "getBoundingClientRect").mockReturnValue(rect(100, 400));
+    vi.spyOn(tile("/w/beta"), "getBoundingClientRect").mockReturnValue(rect(600, 400));
+    vi.spyOn(tile("/w/gamma"), "getBoundingClientRect").mockReturnValue(rect(1200, 400));
+    const faded: string[] = [];
+    Element.prototype.animate = vi.fn(function (this: HTMLElement) {
+      faded.push(this.dataset.path ?? "");
+      return {} as Animation;
+    });
+    try {
+      fireEvent.change(box, { target: { value: "" } });
+      await waitFor(() => expect(shown()).toHaveLength(3));
+      expect(faded.filter((p) => p.startsWith("/w/")).sort()).toEqual(["/w/alpha", "/w/beta"]);
+    } finally {
+      delete (Element.prototype as { animate?: unknown }).animate;
+    }
+  });
+
+  it("focuses the sticky search box from the keyboard without scrolling the board", async () => {
+    const box = await setup();
+    const focus = vi.spyOn(box, "focus");
+    fireEvent.keyDown(document.body, { key: "/" });
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(document.activeElement).toBe(box);
+  });
+
   it("doesn't take typing-time board scrolls as the place to come back to", async () => {
     const box = await setup();
     const main = document.querySelector<HTMLElement>(".main")!;
