@@ -284,7 +284,9 @@ fn git_env() -> &'static GitEnv {
         let inherited = std::env::var_os("PATH").unwrap_or_default();
         let mut dirs: Vec<PathBuf> = ["/opt/homebrew/bin", "/usr/local/bin"].into_iter().map(PathBuf::from).filter(|d| d.is_dir()).collect();
         let found = |dirs: &[PathBuf]| dirs.iter().map(|d| d.join("git")).find(|g| is_executable(g));
-        let bin = found(&dirs).or_else(login_shell_git).or_else(|| found(&std::env::split_paths(&inherited).collect::<Vec<_>>()));
+        let bin = found(&dirs)
+            .or_else(|| std::env::var_os("SHELL").filter(|s| !s.is_empty()).and_then(|s| login_shell_git(&s, Duration::from_secs(2))))
+            .or_else(|| found(&std::env::split_paths(&inherited).collect::<Vec<_>>()));
         if let Some(dir) = bin.as_ref().and_then(|b| b.parent()).filter(|d| !dirs.iter().any(|x| x == d)) {
             dirs.insert(0, dir.to_path_buf());
         }
@@ -305,11 +307,12 @@ fn is_executable(p: &Path) -> bool {
 }
 
 // A git installed somewhere only the user's shell profile knows (MacPorts, nix, a custom prefix).
-fn login_shell_git() -> Option<PathBuf> {
-    let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty())?;
+fn login_shell_git(shell: &std::ffi::OsStr, limit: Duration) -> Option<PathBuf> {
+    use std::os::unix::process::CommandExt;
     let mut cmd = Command::new(shell);
-    cmd.args(["-lc", "command -v git"]);
-    let out = run_captured(&mut cmd, Duration::from_secs(2)).ok().filter(|o| o.status.success())?;
+    // Its own group, so the timeout also kills what a slow profile started (an agent holding stdout open).
+    cmd.args(["-lc", "command -v git"]).process_group(0);
+    let out = run_captured(&mut cmd, limit).ok().filter(|o| o.status.success())?;
     // A profile may print its own lines first; the path is the last one.
     let last = String::from_utf8_lossy(&out.stdout).lines().last()?.trim().to_string();
     let bin = PathBuf::from(last);
@@ -393,7 +396,21 @@ impl Watchdog {
         Watchdog { state }
     }
 
-    /// Whether the limit passed and the group was killed.
+    /// Waits for the child to exit without reaping it, stops the watchdog, then reaps. Until the reap the pid, and
+    /// so the group id `killpg` targets, cannot be reused. Also returns whether the limit passed and the group was killed.
+    fn finish_and_reap(self, child: &mut std::process::Child) -> (std::io::Result<std::process::ExitStatus>, bool) {
+        let pid = child.id() as libc::id_t;
+        loop {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let r = unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) };
+            if r == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                break;
+            }
+        }
+        let killed = self.finish();
+        (child.wait(), killed)
+    }
+
     fn finish(self) -> bool {
         let (lock, cv) = &*self.state;
         let mut s = lock.lock().unwrap();
@@ -429,8 +446,9 @@ fn run_captured(cmd: &mut Command, limit: Duration) -> Result<Captured, String> 
     let mut stdout = Vec::new();
     let read = child.stdout.take().map(|mut o| o.read_to_end(&mut stdout));
     let err = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
-    let status = child.wait();
-    if dog.finish() {
+    let (status, killed) = dog.finish_and_reap(&mut child);
+    // A command that exited on its own just before the limit is not a timeout.
+    if killed && !status.as_ref().is_ok_and(|s| s.success()) {
         return Err(timeout_error(limit));
     }
     if let Some(Err(e)) = read {
@@ -499,11 +517,12 @@ fn git_patch_capped(mut cmd: Command, args: &[&str], max_bytes: usize, max_files
     if cut.is_some() || read.is_err() {
         let _ = child.kill();
     }
-    let status = child.wait().map_err(|e| format!("git 실행 실패: {e}"));
+    let (status, killed) = dog.finish_and_reap(&mut child);
     let err = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
-    if dog.finish() {
+    if killed && !status.as_ref().is_ok_and(|s| s.success()) {
         return Err(timeout_error(read_timeout()));
     }
+    let status = status.map_err(|e| format!("git 실행 실패: {e}"));
     read?;
     if cut.is_none() && !status?.success() {
         return Err(explain(&err));
@@ -672,7 +691,7 @@ pub fn log(path: &str, limit: u32, filter: Option<&str>) -> Result<RepoLog, Stri
     let commits = match git(&repo, &args) {
         Err(e) if filter.is_some() => return Err(e),
         // HEAD names a branch that has no commit yet; any other failure is a broken repo, not an empty one.
-        Err(_) if head.is_none() && branch.is_some() => Vec::new(),
+        Err(_) if head.is_none() && branch.is_some() && is_unborn(&repo) => Vec::new(),
         Err(e) => return Err(first_line(&e)),
         Ok(raw) => raw.split('\x1e')
             .map(|r| r.trim_start_matches('\n'))
@@ -728,7 +747,8 @@ fn parse_status(out: &str) -> Status {
         if let Some(oid) = header.strip_prefix("branch.oid ") {
             st.head = (oid != "(initial)").then(|| oid.to_string());
         } else if let Some(name) = header.strip_prefix("branch.head ") {
-            st.branch = (name != "(detached)").then(|| name.to_string());
+            // "(unknown)": HEAD names a branch whose ref file is unreadable, a broken repo rather than an unborn one.
+            st.branch = (name != "(detached)" && name != "(unknown)").then(|| name.to_string());
         } else if let Some(ab) = header.strip_prefix("branch.ab ") {
             let mut it = ab.split_whitespace();
             let ahead = it.next().and_then(|a| a.strip_prefix('+')?.parse().ok());
@@ -743,6 +763,12 @@ fn read_status(repo: &Path, ahead_behind: bool) -> Result<Status, String> {
     let ab = if ahead_behind { "--ahead-behind" } else { "--no-ahead-behind" };
     // A dirty submodule would be read by a `git status` run inside it, under the submodule's own filter drivers.
     git_with(without_filters(repo)?, &["status", "--porcelain=v2", "--branch", "--ignore-submodules=dirty", ab]).map(|out| parse_status(&out))
+}
+
+// HEAD is a symref to a branch that does not exist yet. A garbage ref file fails symbolic-ref itself.
+fn is_unborn(repo: &Path) -> bool {
+    git(repo, &["symbolic-ref", "-q", "HEAD"])
+        .is_ok_and(|r| git(repo, &["show-ref", "--verify", "-q", r.trim()]).is_err())
 }
 
 // When status itself fails (a broken index, say) the graph can still be read.
@@ -1540,6 +1566,10 @@ mod tests {
         fs::write(broken.join(".git/refs/heads/main"), "0123456789012345678901234567890123456789\n").unwrap();
         let err = log_of(&broken).err().expect("a branch pointing at a missing commit is an error, not an empty repo");
         assert!(err.contains("bad object") && !err.contains('\n'), "{err}");
+
+        // Not a commit id at all: status reports the branch as "(unknown)" and log fails.
+        fs::write(broken.join(".git/refs/heads/main"), "garbage\n").unwrap();
+        assert!(log_of(&broken).is_err(), "a garbage branch ref is an error, not an empty repo");
         fs::remove_dir_all(&root).ok();
     }
 
@@ -1589,6 +1619,21 @@ mod tests {
     }
 
     #[test]
+    fn a_hanging_login_shell_gives_up_on_time() {
+        let root = std::env::temp_dir().join(format!("rgb-shell-{}", unique()));
+        fs::create_dir_all(&root).unwrap();
+        let shell = root.join("slow-shell");
+        // A background child that keeps stdout open, like an agent a profile starts.
+        fs::write(&shell, "#!/bin/sh\nsleep 10 &\nsleep 10\necho /bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+        let start = Instant::now();
+        assert_eq!(login_shell_git(shell.as_os_str(), Duration::from_millis(500)), None);
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn a_root_the_app_may_not_read_is_an_error_not_an_empty_board() {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("rgb-noaccess-{}", unique()));
@@ -1604,6 +1649,8 @@ mod tests {
     fn parses_porcelain_v2_status() {
         let st = parse_status("# branch.oid abc123\n# branch.head feat/x\n# branch.upstream origin/feat/x\n# branch.ab +2 -3\n1 .M N... 100644 100644 100644 a b src/a.ts\n? new.txt\n");
         assert_eq!(st, Status { head: Some("abc123".into()), branch: Some("feat/x".into()), ahead_behind: Some((2, 3)), uncommitted: 2 });
+        let garbage = parse_status("# branch.oid (initial)\n# branch.head (unknown)\n");
+        assert_eq!(garbage.branch, None);
         let unborn = parse_status("# branch.oid (initial)\n# branch.head main\n");
         assert_eq!(unborn, Status { head: None, branch: Some("main".into()), ahead_behind: None, uncommitted: 0 });
         let detached = parse_status("# branch.oid abc123\n# branch.head (detached)\n");
