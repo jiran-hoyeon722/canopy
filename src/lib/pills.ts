@@ -41,3 +41,56 @@ export function splitPills(pills: Pill[], max = MAX_PILLS) {
 }
 
 export const pillMoved = (p: Pill, moved: Set<string>) => moved.has(p.label) || (!!p.remote && moved.has(p.remote));
+
+// A long ref name that does not fit, cut in the middle so it keeps where it lives (the remote and the first folder) and
+// what it is about: origin/dependabot/npm_and_yarn/npm-security-678b280d76 → origin/dependabot/…/npm-security-678b280d76.
+// Folders go from the inside out; when even origin/…/<last> does not fit, the last segment keeps its start (the words)
+// rather than its end (often a hash): origin/…/npm-security-6…. A name without folders keeps both ends.
+// `fits` says whether a candidate fits the room, so the cut follows the width the text really takes.
+const MIN_TAIL = 8;
+
+export function shortenRef(name: string, fits: (s: string) => boolean): string {
+  if (fits(name)) return name;
+  const segs = name.split("/");
+  const last = segs[segs.length - 1];
+  for (let k = segs.length - 2; k >= 1; k--) {
+    const cut = `${segs.slice(0, k).join("/")}/…/${last}`;
+    if (fits(cut)) return cut;
+  }
+  const longest = (make: (n: number) => string, max: number) => {
+    let lo = 1;
+    let hi = max;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (fits(make(mid))) lo = mid;
+      else hi = mid - 1;
+    }
+    return make(lo);
+  };
+  const lead = segs.length > 2 ? `${segs[0]}/…/` : `${segs[0]}/`;
+  if (segs.length > 1) {
+    const cut = longest((n) => `${lead}${last.slice(0, n)}…`, last.length - 1);
+    // Fewer than a word's worth of the last segment says less than the folders in front of it: cut the end instead.
+    if (segs.length === 2 || cut.length - lead.length - 1 >= MIN_TAIL) return cut;
+    return longest((n) => `${name.slice(0, n)}…`, name.length - 1);
+  }
+  return longest((n) => `${name.slice(0, Math.ceil(n / 2))}…${name.slice(name.length - Math.floor(n / 2))}`, name.length - 1);
+}
+
+let measureCtx: OffscreenCanvasRenderingContext2D | null | undefined;
+const widths = new Map<string, number>();
+
+// The width of text in a CSS font, or null where there is no canvas to measure with (jsdom).
+export function textWidth(text: string, font: string): number | null {
+  if (measureCtx === undefined) measureCtx = typeof OffscreenCanvas === "undefined" ? null : new OffscreenCanvas(1, 1).getContext("2d");
+  if (!measureCtx) return null;
+  const key = `${font}|${text}`;
+  let w = widths.get(key);
+  if (w === undefined) {
+    if (widths.size > 4000) widths.clear();
+    measureCtx.font = font;
+    w = measureCtx.measureText(text).width;
+    widths.set(key, w);
+  }
+  return w;
+}

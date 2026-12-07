@@ -773,11 +773,17 @@ describe("RepoTile P2 interactions", () => {
     };
     const cols = (c: HTMLElement) => (c.querySelector(".head-row") as HTMLElement).style.gridTemplateColumns.split(" ");
     const view = render(<RepoTile {...props} rowH={26} fontScale={1} log={state(base)} />);
-    const [graph1, ...rest1] = cols(view.container);
+    const graphW = (c: HTMLElement) => (c.querySelector(".tile") as HTMLElement).style.getPropertyValue("--graph-w");
+    const [first1, ...rest1] = cols(view.container);
+    // Every row takes the graph column from the tile, so a column that follows the scroll writes no row's style.
+    expect(first1).toBe("var(--graph-w)");
+    const graph1 = graphW(view.container);
     expect(rest1.slice(-3)).toEqual(["64px", "96px", "62px"]);
     view.rerender(<RepoTile {...props} rowH={33} fontScale={18 / 14} log={state(base)} />);
-    const [graph2, ...rest2] = cols(view.container);
-    expect([graph1, graph2]).toEqual(["34px", "44px"]);
+    const [, ...rest2] = cols(view.container);
+    const graph2 = graphW(view.container);
+    // One lane: the dot at laneW plus its radius and a 4px tail (17 + 4.5 + 4, then 22 + 5.5 + 4), rounded up.
+    expect([graph1, graph2]).toEqual(["26px", "32px"]);
     expect(rest2.slice(-3)).toEqual(["82px", "123px", "80px"]);
   });
 });
@@ -1192,8 +1198,8 @@ describe("RepoTile narrow layout", () => {
   it("picks its columns from its own width, not the board's column count", () => {
     width = 362;
     const { container } = render(<RepoTile {...props} log={state(base)} />);
-    expect(heads(container)).toEqual(["", "설명", "커밋"]);
-    expect(container.querySelector(".commit-row")!.children).toHaveLength(3);
+    expect(heads(container)).toEqual(["", "설명", "날짜", "커밋"]);
+    expect(container.querySelector(".commit-row")!.children).toHaveLength(4);
   });
 
   it("keeps every column in a wide tile", () => {
@@ -1852,7 +1858,7 @@ describe("RepoTile measured by the shared ResizeObserver", () => {
   it("picks its columns and header wrap from the reported sizes without reading the DOM", () => {
     const view = render(<RepoTile {...props} log={state(base)} />);
     report(view.container, { body: 362, line: 346, tools: 180 });
-    expect(heads(view.container)).toEqual(["", "설명", "커밋"]);
+    expect(heads(view.container)).toEqual(["", "설명", "날짜", "커밋"]);
     expect(view.container.querySelector(".tile-line")!.classList.contains("wrap")).toBe(true);
     report(view.container, { body: 700, line: 684, tools: 180 });
     expect(heads(view.container).slice(1)).toEqual(["설명", "날짜", "작성자", "커밋"]);
@@ -1909,7 +1915,7 @@ describe("RepoTile measured by the shared ResizeObserver", () => {
     const far = render(<RepoTile {...props} repo={{ ...props.repo, path: "/w/far" }} log={state(base)} />);
     // Only its own box is laid out.
     act(() => deliver([size(tileOf(far.container), 378)]));
-    expect(heads(far.container)).toEqual(["", "설명", "커밋"]);
+    expect(heads(far.container)).toEqual(["", "설명", "날짜", "커밋"]);
     expect(far.container.querySelector(".tile-line")!.classList.contains("wrap")).toBe(true);
     // Widened while still far: it follows its own width.
     act(() => deliver([size(tileOf(far.container), 716)]));

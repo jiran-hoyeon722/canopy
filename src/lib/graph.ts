@@ -40,6 +40,8 @@ export interface GraphLayout {
   rows: GraphRow[];
   edges: GraphEdge[];
   laneCount: number;
+  // The rightmost lane each row draws in: its dot, and every edge reaching into it from the row above or below.
+  rowLanes: number[];
   // Color of each line, keyed by the name of the commit that opened it; pass it back as `prior` to keep those colors.
   colors: Map<string, number>;
 }
@@ -155,8 +157,14 @@ export function layoutGraph(items: GraphInput[], opts: LayoutOptions = {}): Grap
     laneCount = Math.max(laneCount, e.fromLane + 1, e.toLane + 1);
   }
   for (const row of rows) laneCount = Math.max(laneCount, row.lane + 1);
+  const rowLanes = rows.map((r) => r.lane);
+  for (const e of edges) {
+    const m = Math.max(e.fromLane, e.toLane);
+    if (m > rowLanes[e.fromRow]) rowLanes[e.fromRow] = m;
+    if (e.toRow < rowLanes.length && m > rowLanes[e.toRow]) rowLanes[e.toRow] = m;
+  }
 
-  return { rows, edges, laneCount, colors };
+  return { rows, edges, laneCount, rowLanes, colors };
 }
 
 const TRUNK_NAMES = ["main", "master"];
@@ -307,4 +315,11 @@ export function straightRuns<T>(list: T[], edge: (t: T) => GraphEdge, style: (t:
     out.push(next);
   }
   return out;
+}
+
+// The rightmost lane any row in [from, to] draws in; 0 for an empty range.
+export function maxLaneIn(rowLanes: number[], from: number, to: number): number {
+  let m = 0;
+  for (let i = Math.max(0, from), end = Math.min(rowLanes.length - 1, to); i <= end; i++) if (rowLanes[i] > m) m = rowLanes[i];
+  return m;
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { anchorSlack, anchoredScrollTop, centerScrollTop, clampMenu, glideFrom, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack } from "./scroll";
+import { maxLaneIn } from "./graph";
+import { anchorSlack, anchoredScrollTop, centerScrollTop, clampMenu, glideFrom, graphRows, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack } from "./scroll";
 
 const layout = (shas: string[], openSha: string | null = null) => ({ shas, openSha, row: 26, detail: 220 });
 
@@ -127,5 +128,44 @@ describe("glideFrom", () => {
   it("starts a long scroll one viewport short, from either side", () => {
     expect(glideFrom(0, 5000, 300)).toBe(4700);
     expect(glideFrom(5000, 100, 300)).toBe(400);
+  });
+});
+
+describe("graphRows", () => {
+  // 40 rows of 26px; rows 2-4 reach lane 5, row 30 reaches lane 3, every other row stays in lane 0.
+  const lanes = Array.from({ length: 40 }, (_, i) => (i >= 2 && i <= 4 ? 5 : i === 30 ? 3 : 0));
+  const near = (top: number, after: number) => maxLaneIn(lanes, ...graphRows(40, 26, top, 130, after, 212).near);
+
+  it("counts the rows on screen with no detail open", () => {
+    expect(graphRows(40, 26, 26 * 10, 130, -1, 212).near).toEqual([10, 15]);
+    expect(near(0, -1)).toBe(5);
+    expect(near(26 * 10, -1)).toBe(0);
+  });
+
+  it("shifts the rows below a detail open above the view up by the detail's height", () => {
+    // Detail after row 1 (y 52-264): at scrollTop 520 the screen shows rows from (520 - 212) / 26 = 11, not 20.
+    expect(graphRows(40, 26, 520, 130, 1, 212).near).toEqual([11, 16]);
+    // Scrolled so that row 2-4's wide lanes are just under the detail: they count.
+    expect(near(264, 1)).toBe(5);
+  });
+
+  it("does not add the detail's height to the end when it is below the view", () => {
+    expect(graphRows(40, 26, 0, 130, 30, 212).near).toEqual([0, 5]);
+    // Row 30 sits under the detail far below: it is not on screen and does not widen the column.
+    expect(near(26 * 20, 35)).toBe(0);
+  });
+
+  it("covers the detail when it overlaps the view", () => {
+    // Detail after row 28 (y 754-966); the screen 700-830 shows rows 26-28 and the detail; rowWindow also takes the row
+    // right under the detail, one row of slack.
+    expect(graphRows(40, 26, 700, 130, 28, 212).near).toEqual([26, 29]);
+    // Scrolled into the detail (900-1030): its bottom, then rows 29-31.
+    expect(graphRows(40, 26, 900, 130, 28, 212).near).toEqual([29, 31]);
+    expect(near(900, 28)).toBe(3);
+  });
+
+  it("looks a screen above and below for the width a scroll will need", () => {
+    expect(graphRows(40, 26, 26 * 10, 130, -1, 212).ahead).toEqual([5, 20]);
+    expect(graphRows(40, 26, 0, 0, -1, 212)).toEqual({ near: [0, 39], ahead: [0, 39] });
   });
 });

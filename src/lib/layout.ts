@@ -274,13 +274,44 @@ export interface RowColumns {
   sha: boolean;
   // How many ref pills a row shows before folding the rest into +N.
   pills: number;
+  // The widest a ref name's text box (.pill-label, padding included) may be, about 40% of the description column less
+  // the icon cell, and never under about 11 letters; Infinity while the width is unknown.
+  pillPx: number;
 }
 
-export const ALL_COLUMNS: RowColumns = { date: true, author: true, sha: true, pills: 2 };
+export const ALL_COLUMNS: RowColumns = { date: true, author: true, sha: true, pills: 2, pillPx: Infinity };
 
 const COL_GAP = 8;
+// Lanes the graph column shows before it fades out the rest.
+export const GRAPH_MAX_LANES = 8;
+// Past the rightmost dot's edge, before the 8px column gap; the two make the ~12px between a dot and the text.
+const GRAPH_TAIL = 4;
+
+// The graph column's width this render, from the width it last settled on (0 before the first), the width the rows on
+// screen need and the width the rows a screen above and below need: it never narrows here (that waits for scrolling to
+// rest), and when it must widen it takes the wider look-ahead at once, so a scroll widens it once rather than lane by lane.
+export function graphColumn(held: number, near: number, ahead: number): number {
+  if (!(held > 0)) return near;
+  return near > held ? Math.max(near, ahead) : held;
+}
+
+// The graph column's width for the rightmost lane drawn near the viewport, given lane x = laneW * (lane + 1).
+// `capped` is true when lanes past GRAPH_MAX_LANES are cut off (and faded) at the cap.
+export function graphWidth(maxLane: number, laneW: number, dotR: number): { width: number; capped: boolean } {
+  const want = Math.ceil(laneW * (Math.max(0, maxLane) + 1) + dotR + GRAPH_TAIL);
+  const cap = laneW * GRAPH_MAX_LANES;
+  return want > cap ? { width: cap, capped: true } : { width: want, capped: false };
+}
 // The scrollbar gutter beside the rows keeps them off the tile's edge, so their own right padding stays small.
 const ROW_PAD_RIGHT = 6;
+// A pill's share of the description column, and its icon cell and borders at 1x.
+const PILL_SHARE = 0.4;
+const PILL_CHROME = 21;
+// Below PILL_CUT_PX a middle cut keeps too little on either side to recognize the name, so CSS cuts its end instead;
+// the cap itself never goes under PILL_FLOOR_PX, about 11 letters (origin/main).
+export const PILL_CUT_PX = 100;
+const PILL_FLOOR_PX = 88;
+const PILL_STEP = 8;
 
 // Which commit-row columns fit a tile of this width: the subject keeps a minimum, and author, then date, then sha drop out.
 // Text column widths at 글자 크기 1: the date fits '23시간 전', the author a 12-letter login, the hash 7 mono digits.
@@ -288,7 +319,9 @@ export const DATE_COL = 64;
 export const AUTHOR_COL = 96;
 export const SHA_COL = 62;
 
-export function rowColumns(width: number, graphW: number, scale = 1): RowColumns {
+// pillGraphW is the graph column the ref name cap is figured against: a width that holds while scrolling (the whole
+// log's), so the column following the lanes on screen never re-cuts every name in view.
+export function rowColumns(width: number, graphW: number, scale = 1, pillGraphW = graphW): RowColumns {
   if (!(width > 0)) return ALL_COLUMNS;
   const s = (n: number) => Math.round(n * scale);
   const room = width - ROW_PAD_RIGHT - graphW - COL_GAP;
@@ -299,11 +332,14 @@ export function rowColumns(width: number, graphW: number, scale = 1): RowColumns
     if (room - used() >= subjectMin) break;
     cols[k] = false;
   }
-  return { ...cols, pills: room - used() >= s(220) ? 2 : 1 };
+  const desc = room - used();
+  // In steps, so a tile being resized does not rebuild its rows for every px.
+  const pill = Math.floor(((desc + graphW - pillGraphW) * PILL_SHARE - s(PILL_CHROME)) / PILL_STEP) * PILL_STEP;
+  return { ...cols, pills: desc >= s(220) ? 2 : 1, pillPx: Math.max(pill, s(PILL_FLOOR_PX)) };
 }
 
 export const sameColumns = (a: RowColumns, b: RowColumns) =>
-  a.date === b.date && a.author === b.author && a.sha === b.sha && a.pills === b.pills;
+  a.date === b.date && a.author === b.author && a.sha === b.sha && a.pills === b.pills && a.pillPx === b.pillPx;
 
 // Room the title keeps beside the tools: a readable name, a '새 커밋 N' badge and the gaps between them.
 const TITLE_ROOM = 200;
