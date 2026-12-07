@@ -276,4 +276,94 @@ describe("usePackedGrid", () => {
       expect(animate).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe("with the sizes the observer reports", () => {
+    let deliver: (entries: unknown[]) => void = () => {};
+    let offsetReads = 0;
+    beforeEach(() => {
+      vi.stubGlobal("ResizeObserverEntry", class { get borderBoxSize() { return []; } });
+      vi.stubGlobal("ResizeObserver", class {
+        constructor(cb: (entries: unknown[]) => void) {
+          deliver = cb;
+        }
+        observe(el: Element) {
+          observed.add(el);
+        }
+        unobserve(el: Element) {
+          observed.delete(el);
+        }
+        disconnect() {
+          observed.clear();
+        }
+      });
+      offsetReads = 0;
+      vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+        offsetReads++;
+        return heights.get(this.dataset.path ?? "") ?? 0;
+      });
+    });
+    const tileEl = (c: HTMLElement, path: string) => c.querySelector<HTMLElement>(`[data-path="${path}"]`)!;
+    const report = (c: HTMLElement, sizes: Record<string, number>) =>
+      deliver(Object.entries(sizes).map(([path, h]) => ({ target: tileEl(c, path), borderBoxSize: [{ inlineSize: 300, blockSize: h }], contentRect: { width: 300, height: h } })));
+
+    it("packs from the reported heights and reads none from the tiles", () => {
+      const { container } = render(<Board tiles={tiles} />);
+      // Nothing is placed before the first report, which comes before the first paint.
+      expect(at(container, "/a")).toBe("  ");
+      report(container, { "/a": 183.6, "/b": 584, "/c": 184 });
+      expect(at(container, "/a")).toBe("1 1 50");
+      expect(at(container, "/b")).toBe("13 1 150");
+      expect(at(container, "/c")).toBe("1 51 50");
+      report(container, { "/a": 384 });
+      expect(at(container, "/c")).toBe("1 101 50");
+      expect(offsetReads).toBe(0);
+    });
+
+    it("reads the gap once, and again only after the grid's width changed", () => {
+      const style = vi.spyOn(window, "getComputedStyle");
+      const { container } = render(<Board tiles={tiles} />);
+      const grid = container.querySelector<HTMLElement>(".grid")!;
+      report(container, { "/a": 184, "/b": 584, "/c": 184 });
+      report(container, { "/a": 384 });
+      const reads = () => style.mock.calls.filter(([el]) => el === grid).length;
+      expect(reads()).toBe(1);
+      deliver([{ target: grid, contentRect: { width: 900, height: 600 } }, { target: tileEl(container, "/a"), borderBoxSize: [{ inlineSize: 300, blockSize: 184 }] }]);
+      expect(reads()).toBe(2);
+      // Its height growing from our own packing is no reason to read it again.
+      deliver([{ target: grid, contentRect: { width: 900, height: 800 } }, { target: tileEl(container, "/a"), borderBoxSize: [{ inlineSize: 300, blockSize: 384 }] }]);
+      expect(reads()).toBe(2);
+    });
+
+    it("waits for a new tile's height before packing it", async () => {
+      const view = render(<Board tiles={tiles} />);
+      report(view.container, { "/a": 184, "/b": 584, "/c": 184 });
+      view.rerender(<Board tiles={[...tiles, { path: "/d", w: 12 }]} />);
+      await flush();
+      expect(at(view.container, "/d")).toBe("  ");
+      report(view.container, { "/d": 184 });
+      expect(at(view.container, "/d")).toBe("1 101 50");
+      expect(offsetReads).toBe(0);
+    });
+
+    it("keeps a hidden tile's height for when the search shows it again", async () => {
+      const view = render(<Board tiles={tiles} />);
+      report(view.container, { "/a": 184, "/b": 584, "/c": 184 });
+      const full = ["/a", "/b", "/c"].map((p) => at(view.container, p));
+      view.rerender(<Board tiles={[{ ...tiles[0], hidden: true }, tiles[1], tiles[2]]} />);
+      await flush();
+      report(view.container, { "/a": 0 });
+      view.rerender(<Board tiles={tiles} />);
+      await flush();
+      expect(["/a", "/b", "/c"].map((p) => at(view.container, p))).toEqual(full);
+    });
+
+    it("reads the tiles on repackNow, whose caller changed them just now", () => {
+      const view = render(<Board tiles={tiles} />);
+      report(view.container, { "/a": 184, "/b": 584, "/c": 184 });
+      heights.set("/a", 384).set("/b", 584).set("/c", 184);
+      repackNow(view.container.querySelector<HTMLElement>(".grid")!);
+      expect(offsetReads).toBeGreaterThan(0);
+      expect(at(view.container, "/c")).toBe("1 101 50");
+    });
+  });
 });

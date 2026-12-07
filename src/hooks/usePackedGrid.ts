@@ -10,6 +10,13 @@ const num = (v: string | undefined) => (v ? Number(v) || undefined : undefined);
 export const packedSpan = (el: HTMLElement | null | undefined) => num(el?.style.getPropertyValue("--pack-span"));
 
 const previews = new WeakMap<HTMLElement, string[]>();
+// The observer hands over each tile's border box, so packing reads no layout. jsdom has neither; there the heights are
+// read from the elements as before.
+const boxSizes = () => typeof ResizeObserverEntry !== "undefined" && "borderBoxSize" in ResizeObserverEntry.prototype;
+const blockSize = (e: ResizeObserverEntry) => {
+  const b = e.borderBoxSize as ResizeObserverSize | readonly ResizeObserverSize[] | undefined;
+  return (Array.isArray(b) ? b[0] : (b as ResizeObserverSize | undefined))?.blockSize;
+};
 const repackers = new WeakMap<HTMLElement, (quiet?: boolean) => void>();
 
 // Packs the grid as if its tiles were in this order (a drag in progress) without React or the saved order hearing of
@@ -35,6 +42,8 @@ export function repackNow(grid: HTMLElement) {
 // Re-packs only when tiles shown, their order, their widths or the column count change. Anything that changes only a
 // height (a height drag or step, the detail panel, a banner, an offscreen tile rendering) restacks: tiles under the one
 // that changed move up or down, none moves sideways.
+// Every pass reads first (heights the observer reported, the gap cached until the grid's width changes) and writes
+// after, so packing 62 tiles forces no layout; only repackNow reads the tiles, for a caller that changed them just now.
 export function usePackedGrid() {
   const stop = useRef<(() => void) | null>(null);
   useEffect(() => () => stop.current?.(), []);
@@ -47,6 +56,15 @@ export function usePackedGrid() {
     let shape = "";
     let quiet = false;
     let frozen = false;
+    const live = boxSizes();
+    // Border-box heights as offsetHeight would give them. A tile the search hides reports 0 and keeps its last height.
+    const heights = new Map<HTMLElement, number>();
+    // A pass asked for before every tile shown had reported its height (just added or shown again) waits for the
+    // observer, which reports those tiles before this frame paints.
+    let waiting: "pack" | "restack" | null = null;
+    let fresh = false;
+    let gapPx: number | null = null;
+    let gridW = -1;
     // A tile the search hides takes no slot, so the results pack among themselves; a keystroke that leaves the same
     // tiles shown changes nothing here.
     const tiles = () => {
@@ -58,9 +76,19 @@ export function usePackedGrid() {
       return list.map((el, i) => ({ el, i })).sort((a, b) => rank(a.el) - rank(b.el) || a.i - b.i).map((x) => x.el);
     };
     const gap = () => {
-      const g = parseFloat(getComputedStyle(grid).columnGap);
-      return Number.isFinite(g) ? g : GRID_GAP;
+      if (gapPx === null) {
+        const g = parseFloat(getComputedStyle(grid).columnGap);
+        gapPx = Number.isFinite(g) ? g : GRID_GAP;
+      }
+      return gapPx;
     };
+    const heightOf = (el: HTMLElement) => {
+      if (live && !fresh) return heights.get(el) ?? 0;
+      const h = el.offsetHeight;
+      heights.set(el, h);
+      return h;
+    };
+    const known = (list: HTMLElement[]) => !live || fresh || list.every((el) => heights.has(el));
     const write = (el: HTMLElement, name: string, v: number) => {
       const next = String(v);
       if (el.style.getPropertyValue(name) !== next) el.style.setProperty(name, next);
@@ -68,8 +96,12 @@ export function usePackedGrid() {
 
     const restack = () => {
       const list = tiles().filter((el) => slots.has(el));
+      if (!known(list)) {
+        waiting ??= "restack";
+        return;
+      }
       const g = gap();
-      const spans = list.map((el) => packSpan(el.offsetHeight, g));
+      const spans = list.map((el) => packSpan(heightOf(el), g));
       const at = list.map((el) => slots.get(el)!);
       const first = !quiet && flipArmed() ? measure(list) : null;
       restackTiles(at, spans).forEach((top, i) => {
@@ -97,6 +129,11 @@ export function usePackedGrid() {
         slots.clear();
         return;
       }
+      if (!known(list)) {
+        waiting = "pack";
+        return;
+      }
+      waiting = null;
       const widening = list.some((el) => el.dataset.resizing === "x" || el.dataset.resizing === "xy");
       // Pressing a handle changes nothing yet; only the first width step freezes the others, and release lets them go.
       if (next === shape && (widening || !frozen)) return restack();
@@ -108,7 +145,7 @@ export function usePackedGrid() {
         return {
           w: held ?? (px(el, "--col-span") || tracks),
           // The detail panel is passing, so it is left out of the height a tile is packed by.
-          span: packSpan(el.offsetHeight - px(el, "--detail-h"), g),
+          span: packSpan(heightOf(el) - px(el, "--detail-h"), g),
           min: held ?? num(el.dataset.spanMin),
           max: held ?? num(el.dataset.spanMax),
         };
@@ -118,7 +155,26 @@ export function usePackedGrid() {
       restack();
     };
 
-    const ro = new ResizeObserver(() => (shape ? restack() : pack()));
+    const ro = new ResizeObserver((entries) => {
+      let tile = !live;
+      for (const e of entries ?? []) {
+        const el = e.target as HTMLElement;
+        if (el === grid) {
+          // Only a width change can come with a new gap (a zoom, a window resize); its height follows our own packing.
+          if (e.contentRect.width !== gridW) gapPx = null;
+          gridW = e.contentRect.width;
+          continue;
+        }
+        tile = true;
+        const h = blockSize(e);
+        if (h) heights.set(el, Math.round(h));
+      }
+      if (!tile) return;
+      const next = waiting;
+      waiting = null;
+      if (next === "pack" || !shape) pack();
+      else restack();
+    });
     const watch = (el: HTMLElement) => {
       ro.observe(el);
       mo.observe(el, { attributes: true, attributeFilter: ["style", "hidden", "data-span-min", "data-span-max", "data-resizing"] });
@@ -127,19 +183,28 @@ export function usePackedGrid() {
       for (const r of records) {
         r.addedNodes.forEach((n) => isTile(n) && watch(n));
         // ResizeObserver holds its targets, so a tile a filter or search took away would otherwise stay in memory.
-        r.removedNodes.forEach((n) => isTile(n) && n.parentNode !== grid && ro.unobserve(n));
+        r.removedNodes.forEach((n) => {
+          if (!isTile(n) || n.parentNode === grid) return;
+          ro.unobserve(n);
+          heights.delete(n);
+        });
       }
       pack();
     });
     mo.observe(grid, { childList: true, attributes: true, attributeFilter: ["class", "data-tracks"] });
+    if (live) ro.observe(grid);
     tiles().forEach(watch);
     pack();
     repackers.set(grid, (q = false) => {
       quiet = q;
+      // Called right after the caller changed the tiles (a column count, the search clearing): the observer has not
+      // seen their new heights yet, so this pass reads them.
+      fresh = true;
       try {
         pack();
       } finally {
         quiet = false;
+        fresh = false;
       }
     });
     stop.current = () => {

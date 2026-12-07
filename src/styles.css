@@ -301,7 +301,9 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 .tile-title { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .tile-title > .tile-name { flex: 0 1 auto; min-width: 0; }
 .tile-tools { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 2px 0; max-width: 100%; margin-left: auto; }
-.tile-line.wrap > .tile-tools { flex-basis: 100%; }
+/* The title takes the first line rather than the tools stretching over the second: the tools keep their own width, which
+   RepoTile measures. */
+.tile-line.wrap > .tile-title { flex-basis: 100%; }
 .tile-sub { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; font-size: calc(11px * var(--fs)); color: var(--dim); }
 .stat { flex: none; font-size: calc(12px * var(--fs)); color: var(--text-2); font-variant-numeric: tabular-nums; }
 .stat.dirty { color: #e5c07b; }

@@ -12,7 +12,7 @@ import { TooltipLayer } from "./components/Tooltip";
 import { APP_NAMES, BUILTIN_THEMES, diffFontHint, ensureEditors, normalizeChoice, refreshEditors, setFollowFont, setThemeChoice, useDiffAppearance } from "./lib/editorTheme";
 import { aboutSection, FontSizeControl, ModalDialog, SettingsPage, type SettingSection } from "./components/Settings";
 import { formatAgo } from "./lib/time";
-import { applyOrder, sortPaths, type SortMode } from "./lib/order";
+import { applyOrder, normalizeTimes, openingOrder, rememberTimes, sortPaths, type SortMode } from "./lib/order";
 import {
   GRID_GAP, mergeOrder, minSpan, MIN_SPAN, moveBy, moveTo, normalizeCustom, normalizePaths, resolveTile, sameOrder, normalizeSizes, PACK_UNIT, stepTile, SUB_COLS, TILE_SIZES, withCustom,
   type CustomPatch, type DropSide, type TileCustom, type TileSize,
@@ -45,6 +45,8 @@ const STATUS_BATCH_MS = 1_000;
 const STATUS_CLEAR_MS = 5_000;
 const TOAST_MS = 6_000;
 const MINUTE_MS = 60_000;
+// The longest the board holds its tiles back on a first launch, for the logs that decide their order.
+const OPEN_WAIT_MS = 1_500;
 
 const SHORTCUTS: [string, string][] = [
   ["⌘K", "명령 팔레트 (레포 이동, 필터, 열 수, 동기화…)"],
@@ -137,6 +139,10 @@ export default function App() {
   const [sizes, setSizes] = useStored<Record<string, TileSize>>("rgb.tileSizes", {}, normalizeSizes);
   const [custom, setCustom] = useStored<Record<string, TileCustom>>("rgb.tileCustom", {}, normalizeCustom);
   const [order, setOrder] = useState<string[]>([]);
+  const [savedTimes, setSavedTimes] = useStored<Record<string, number>>("rgb.lastTimes", {}, normalizeTimes);
+  // Whether the opening order is taken; until then a recency board shows no tiles rather than reshuffle them later.
+  const [opened, setOpened] = useState(false);
+  const [openWaitOver, setOpenWaitOver] = useState(false);
   const [changed, setChanged] = useState<string[]>([]);
   const [status, setStatus] = useState("");
   const [freshSnap, setFreshSnap] = useState<string[] | null>(null);
@@ -195,10 +201,39 @@ export default function App() {
   const matchCache = useRef(new Map<string, { data: RepoLog | undefined; text: string; q: ParsedQuery; identity: Identity | null; clock: number; m: RepoMatch; s: TileSearch | null }>());
 
   // The grid order is a snapshot: it only changes on a user sync, a sort change, or a finished folder scan, never on a live update.
+  const logTime = (p: string) => boardRef.current.logs[p]?.data?.commits[0]?.time;
+  // The first snapshot is taken as soon as every repo has a time (its log, or the last session's), in the render that
+  // first shows the tiles: sorting them once the first sync ends would move tiles already on screen.
+  if (!opened && board.repos.length) {
+    const first = openingOrder(board.repos, sortMode, (p) => board.logs[p]?.data?.commits[0]?.time, savedTimes, openWaitOver || board.sortEpoch > 0);
+    if (first) {
+      setOpened(true);
+      setOrder(first);
+    }
+  }
+  const holding = !opened && board.repos.length > 0 && sortMode !== "custom";
   useEffect(() => {
+    if (opened || !board.repos.length) return;
+    const t = setTimeout(() => setOpenWaitOver(true), OPEN_WAIT_MS);
+    return () => clearTimeout(t);
+  }, [opened, board.repos.length > 0]);
+  const openedRef = useRef(opened);
+  openedRef.current = opened;
+  useEffect(() => {
+    if (board.sortEpoch === 0 && !openedRef.current) return;
     const b = boardRef.current;
-    setOrder(sortPaths(b.repos, (p) => b.logs[p]?.data?.commits[0]?.time ?? 0, sortMode));
+    setOrder(sortPaths(b.repos, (p) => logTime(p) ?? savedTimes[p] ?? 0, sortMode));
+    // savedTimes only fills in for a log that failed to load; a new one is no reason to resort.
   }, [board.sortEpoch, sortMode]);
+  // Remembered for the next launch's opening order once the first sync is done. A log lands as a transition and can
+  // commit after the sync ends, so this follows the logs; the times change only with a new newest commit.
+  useEffect(() => {
+    if (board.sortEpoch === 0) return;
+    setSavedTimes((prev) => {
+      const next = rememberTimes(boardRef.current.repos, logTime, prev);
+      return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
+    });
+  }, [board.sortEpoch, board.logs]);
 
   // A "new commits" filter restored from the last session freezes its tiles once the first sync has counted them.
   // Later syncs keep that snapshot; only pressing the filter again retakes it.
@@ -350,7 +385,7 @@ export default function App() {
   };
 
   // Custom order follows the saved list; repos it doesn't know yet go to the end.
-  const ordered = applyOrder(sortMode === "custom" ? customOrder : order, board.repos);
+  const ordered = holding ? [] : applyOrder(sortMode === "custom" ? customOrder : order, board.repos);
   const freshRows = filter === "fresh" ? freshView(ordered.map((r) => r.path), freshSnap, board.freshCount) : [];
   const seenInFilter = new Set(freshRows.filter((r) => r.seen).map((r) => r.path));
   const inFresh = new Set(freshRows.map((r) => r.path));
@@ -977,6 +1012,7 @@ export default function App() {
       );
     }
     if (board.syncing && !board.repos.length) return <div className="empty"><p>레포를 찾는 중입니다…</p></div>;
+    if (holding) return <div className="empty"><p>레포를 읽는 중입니다…</p></div>;
     if (!board.repos.length) {
       return (
         <div className="empty">
