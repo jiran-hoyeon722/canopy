@@ -1416,7 +1416,7 @@ function RepoTileImpl({
                   <span className="dim">{f.path.slice(0, f.path.lastIndexOf("/") + 1)}</span>
                   {f.path.slice(f.path.lastIndexOf("/") + 1)}
                 </span>
-                {f.binary ? <span className="dim small">바이너리</span> : (
+                {f.missing ? <span className="dim small" data-tip="partial clone이라 이 파일 내용이 로컬에 없습니다">내용 없음</span> : f.binary ? <span className="dim small">바이너리</span> : (
                   <>
                     <span className="add small">+{f.additions}</span>
                     <span className="del small">−{f.deletions}</span>

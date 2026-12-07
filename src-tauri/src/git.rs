@@ -86,20 +86,50 @@ pub struct FileChange {
     pub truncated: bool,
     /// The diff hit MAX_DIFF_BYTES or MAX_DIFF_FILES before this file's patch, so `patch` is empty.
     pub omitted: bool,
+    /// A partial clone's blob that was never fetched: the file is listed but its lines cannot be shown.
+    pub missing: bool,
     pub patch: String,
 }
 
-fn git_cmd(repo: &Path) -> Command {
+// Settings every git process gets, remote or not. Repos found by a scan are untrusted: their config must not get to run
+// programs, block on a prompt, or rewrite output shape.
+fn hardened_cmd(repo: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(repo)
-        // Repos found by a scan are untrusted: never let their config run programs or rewrite output shape.
         .args([
             "-c", "core.quotepath=false", "-c", "color.ui=false",
             "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
             "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
-        ])
-        .env("GIT_OPTIONAL_LOCKS", "0");
+            // Verifying a signature runs gpg.program (or the ssh/x509 one) from the repo config on every log read.
+            "-c", "log.showSignature=false",
+            "-c", "gpg.program=false", "-c", "gpg.openpgp.program=false", "-c", "gpg.x509.program=false", "-c", "gpg.ssh.program=false",
+            // ext:: runs arbitrary commands and a local remote's uploadpack runs on this machine.
+            "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", "-c", "protocol.fd.allow=never",
+            // An empty value clears every helper read so far, the repo's own included; then only the user's own come back.
+            "-c", "credential.helper=",
+        ]);
+    for (key, value) in trusted_credential_helpers() {
+        cmd.arg("-c").arg(format!("{key}={value}"));
+    }
+    let ssh = batch_ssh_command(trusted_ssh_command());
+    cmd.arg("-c").arg(format!("core.sshCommand={ssh}"))
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // These env vars outrank core.sshCommand, core.gitProxy and core.askPass in the repo config.
+        .env("GIT_SSH_COMMAND", ssh)
+        .env("GIT_PROXY_COMMAND", "")
+        .env("GIT_ASKPASS", "")
+        .env_remove("SSH_ASKPASS");
+    cmd
+}
+
+// Every command but a fetch. A partial clone fetches a missing object on demand from whatever remote its config
+// names; a read must stay local. GIT_NO_LAZY_FETCH needs git 2.45, and an empty GIT_ALLOW_PROTOCOL refuses every
+// transport on any version, over protocol.*.allow in the repo config too.
+fn git_cmd(repo: &Path) -> Command {
+    let mut cmd = hardened_cmd(repo);
+    cmd.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "");
     cmd
 }
 
@@ -108,25 +138,111 @@ thread_local! {
     static SPAWNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-// A repo's config can name filter drivers that its .gitattributes (or .git/info/attributes) then runs on every
-// working-tree read. Each one it names is blanked for the command; reading config itself runs nothing.
-fn without_filters(repo: &Path) -> Result<Command, String> {
+type Stamp = Option<(std::time::SystemTime, u64)>;
+
+struct FilterNames {
+    /// Each config file the names were read from (or would be, once created) and its mtime and size at the time.
+    files: Vec<(PathBuf, Stamp)>,
+    names: Vec<String>,
+}
+
+fn stamp(path: &Path) -> Stamp {
+    let m = fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+// The repo's own config files, found without running git: `config` in the common dir and a linked worktree's `config.worktree`.
+// Also returns this worktree's HEAD, which decides whether an `includeIf.onbranch:` file is read.
+fn local_config_files(repo: &Path) -> (Vec<PathBuf>, PathBuf) {
+    let dot_git = repo.join(".git");
+    let git_dir = if dot_git.is_dir() { dot_git } else { linked_git_dir(repo).unwrap_or(dot_git) };
+    let common = fs::read_to_string(git_dir.join("commondir")).ok().map(|c| git_dir.join(c.trim())).unwrap_or_else(|| git_dir.clone());
+    (vec![common.join("config"), git_dir.join("config.worktree")], git_dir.join("HEAD"))
+}
+
+// Filter drivers named in the repo's own config (and the files it includes). The user's global and system ones (git-lfs)
+// are trusted and keep working, so status does not count LFS files as changed.
+// Also returns the files to watch and whether any include is conditional.
+fn parse_untrusted_filters(repo: &Path, listing: &str) -> (Vec<String>, Vec<PathBuf>, bool) {
+    let mut names = Vec::new();
+    let mut files = Vec::new();
+    let mut conditional = false;
+    let parts: Vec<&str> = listing.split('\0').collect();
+    for rec in parts.chunks_exact(3) {
+        let [scope, origin, kv] = [rec[0], rec[1], rec[2]];
+        if scope != "local" && scope != "worktree" {
+            continue;
+        }
+        // `git -C repo` prints the repo's own files relative to it (`file:.git/config`); the app's cwd is elsewhere.
+        let origin = origin.strip_prefix("file:").map(|o| repo.join(o));
+        let (key, value) = kv.split_once('\n').unwrap_or((kv, ""));
+        let key = key.to_ascii_lowercase();
+        if let Some(name) = key.strip_prefix("filter.").and_then(|k| k.rsplit_once('.')).map(|(n, _)| n) {
+            // Section names keep their case in git; the lowercased key only decides what kind of entry this is.
+            names.push(kv[7..7 + name.len()].to_string());
+        }
+        conditional |= key.starts_with("includeif.");
+        if key == "include.path" || (key.starts_with("includeif.") && key.ends_with(".path")) {
+            let target = match value.strip_prefix("~/") {
+                Some(rest) => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest)),
+                None => Some(PathBuf::from(value)),
+            };
+            let target = target.map(|t| match &origin {
+                Some(o) if t.is_relative() => o.parent().map(|d| d.join(&t)).unwrap_or(t),
+                _ => t,
+            });
+            files.extend(target);
+        }
+        files.extend(origin);
+    }
+    names.sort();
+    names.dedup();
+    files.sort();
+    files.dedup();
+    (names, files, conditional)
+}
+
+// One `git config` read per repo until one of its config files changes, instead of one before every status.
+fn untrusted_filters(repo: &Path) -> Result<Vec<String>, String> {
+    static CACHE: OnceLock<std::sync::Mutex<HashMap<PathBuf, FilterNames>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(hit) = cache.lock().unwrap().get(repo) {
+        if hit.files.iter().all(|(p, s)| stamp(p) == *s) {
+            return Ok(hit.names.clone());
+        }
+    }
+    // Stamped before the read: a write that lands during it makes the next call read again.
+    let (own, head) = local_config_files(repo);
+    let head_stamp = stamp(&head);
+    let mut files: Vec<(PathBuf, Stamp)> = own.into_iter().map(|p| { let s = stamp(&p); (p, s) }).collect();
     #[cfg(test)]
     SPAWNED.with(|n| n.set(n.get() + 1));
     let out = git_cmd(repo)
-        .args(["config", "-z", "--name-only", "--get-regexp", r"^filter\."])
+        .args(["config", "-z", "--show-scope", "--show-origin", "--list"])
         .output()
         .map_err(|e| format!("git 실행 실패: {e}"))?;
-    // Exit code 1 means no such keys.
-    if !out.status.success() && out.status.code() != Some(1) {
+    if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
-    let mut names: Vec<String> = String::from_utf8_lossy(&out.stdout)
-        .split('\0')
-        .filter_map(|k| k.strip_prefix("filter.")?.rsplit_once('.').map(|(name, _)| name.to_string()))
-        .collect();
-    names.sort();
-    names.dedup();
+    let (names, more, conditional) = parse_untrusted_filters(repo, &String::from_utf8_lossy(&out.stdout));
+    if conditional {
+        // A checkout can switch an `onbranch:` include on without touching any config file; HEAD changes instead.
+        files.push((head, head_stamp));
+    }
+    for p in more {
+        if !files.iter().any(|(f, _)| *f == p) {
+            let s = stamp(&p);
+            files.push((p, s));
+        }
+    }
+    cache.lock().unwrap().insert(repo.to_path_buf(), FilterNames { files, names: names.clone() });
+    Ok(names)
+}
+
+// A repo's config can name filter drivers that its .gitattributes (or .git/info/attributes) then runs on every
+// working-tree read: status and working-tree diffs. Each one it names is blanked for the command.
+fn without_filters(repo: &Path) -> Result<Command, String> {
+    let names = untrusted_filters(repo)?;
     let mut cmd = git_cmd(repo);
     let mut n = 0;
     for name in &names {
@@ -361,7 +477,7 @@ pub fn log(path: &str, limit: u32, filter: Option<&str>) -> Result<RepoLog, Stri
     let limit = format!("-n{}", limit.clamp(1, 5000));
     // Not --all: that would pull refs/stash internals into the graph.
     let mut args = vec![
-        "log", "--branches", "--remotes", "--tags", "--date-order", "--decorate=full", limit.as_str(),
+        "log", "--no-show-signature", "--branches", "--remotes", "--tags", "--date-order", "--decorate=full", limit.as_str(),
         "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D%x1e",
     ];
     if head.is_some() { args.push("HEAD"); }
@@ -429,7 +545,8 @@ fn parse_status(out: &str) -> Status {
 
 fn read_status(repo: &Path, ahead_behind: bool) -> Result<Status, String> {
     let ab = if ahead_behind { "--ahead-behind" } else { "--no-ahead-behind" };
-    git(repo, &["status", "--porcelain=v2", "--branch", ab]).map(|out| parse_status(&out))
+    // A dirty submodule would be read by a `git status` run inside it, under the submodule's own filter drivers.
+    git_with(without_filters(repo)?, &["status", "--porcelain=v2", "--branch", "--ignore-submodules=dirty", ab]).map(|out| parse_status(&out))
 }
 
 // When status itself fails (a broken index, say) the graph can still be read.
@@ -523,20 +640,35 @@ pub fn diff(path: &str, sha: &str, compare_to: Option<&str>) -> Result<Vec<FileC
     };
 
     let args = |extra: &[&'static str]| {
-        let mut args = vec!["diff", "-M", "--no-textconv", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"];
+        let mut args = vec!["diff", "-M", "--no-textconv", "--no-ext-diff", "--ignore-submodules=dirty", "--src-prefix=a/", "--dst-prefix=b/"];
         args.extend_from_slice(extra);
         args.extend_from_slice(&range);
         args
     };
     let cmd = || {
         let mut cmd = git_cmd(&repo);
-        cmd.envs(filter_env.iter().cloned());
+        // missing_blobs reads git's stderr, which a translated catalog would reword.
+        cmd.envs(filter_env.iter().cloned()).env("LC_ALL", "C");
         cmd
     };
     let run = |extra: &[&'static str]| git_with(cmd(), &args(extra));
 
+    // Lines need every blob on both sides, but the file list only needs trees, which a blob:none partial clone keeps.
+    let missing_blobs = |e: &String| e.contains("promisor remote");
+    let names = match run(&["--name-status"]) {
+        // Pairing renames by content needs the blobs too.
+        Err(e) if missing_blobs(&e) => run(&["--name-status", "--no-renames"])?,
+        r => r?,
+    };
+    let patch = || git_patch_capped(cmd(), &args(&["--patch"]), MAX_DIFF_BYTES, MAX_DIFF_FILES);
+    let (numstat, patch, cut, missing) = match run(&["--numstat"]).and_then(|n| Ok((n, patch()?))) {
+        Ok((n, (p, cut))) => (n, p, cut, false),
+        Err(e) if missing_blobs(&e) => (String::new(), String::new(), None, true),
+        Err(e) => return Err(e),
+    };
+
     let mut status_by_path: HashMap<String, (String, Option<String>)> = HashMap::new();
-    for line in run(&["--name-status"])?.lines() {
+    for line in names.lines() {
         let cols: Vec<&str> = line.split('\t').collect();
         match cols.as_slice() {
             [st, old, new] => { status_by_path.insert(new.to_string(), (st[..1].to_string(), Some(old.to_string()))); }
@@ -546,7 +678,7 @@ pub fn diff(path: &str, sha: &str, compare_to: Option<&str>) -> Result<Vec<FileC
     }
 
     let mut stat_by_path: HashMap<String, (Option<u32>, Option<u32>)> = HashMap::new();
-    for line in run(&["--numstat"])?.lines() {
+    for line in numstat.lines() {
         let cols: Vec<&str> = line.split('\t').collect();
         if cols.len() < 3 { continue; }
         let p = cols[2..].join("\t");
@@ -557,7 +689,6 @@ pub fn diff(path: &str, sha: &str, compare_to: Option<&str>) -> Result<Vec<FileC
         stat_by_path.insert(p, (cols[0].parse().ok(), cols[1].parse().ok()));
     }
 
-    let (patch, cut) = git_patch_capped(cmd(), &args(&["--patch"]), MAX_DIFF_BYTES, MAX_DIFF_FILES)?;
     let mut patches: HashMap<String, String> = HashMap::new();
     let mut last = None;
     for chunk in patch.split("\ndiff --git ").map(|c| c.trim_start_matches("diff --git ")) {
@@ -599,7 +730,8 @@ pub fn diff(path: &str, sha: &str, compare_to: Option<&str>) -> Result<Vec<FileC
                 while !patch.is_char_boundary(end) { end -= 1; }
                 patch.truncate(end);
             }
-            FileChange { binary: additions.is_none() && deletions.is_none(), path, old_path, status, additions, deletions, truncated, omitted, patch }
+            let binary = !missing && additions.is_none() && deletions.is_none();
+            FileChange { binary, path, old_path, status, additions, deletions, truncated, omitted, missing, patch }
         })
         .collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -662,7 +794,7 @@ pub fn diff_sides(path: &str, sha: &str, compare_to: Option<&str>, file: &str, o
     }
     let Some((range, base, target)) = diff_range(&repo, sha, compare_to)? else { return Err(format!("diff에 없는 파일입니다: {file}")) };
     let specs: Vec<String> = std::iter::once(file).chain(old_file).map(|p| format!(":(literal){p}")).collect();
-    let mut args = vec!["diff", "-M", "--no-ext-diff", "--no-textconv", "--name-status"];
+    let mut args = vec!["diff", "-M", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "--name-status"];
     args.extend(range.iter().map(String::as_str));
     args.push("--");
     args.extend(specs.iter().map(String::as_str));
@@ -802,23 +934,9 @@ fn batch_ssh_command(user: Option<&str>) -> String {
     }
 }
 
-// A background fetch talks to remotes named by an untrusted repo: its config must not get to run programs or block on a prompt.
+// A fetch is the one command that may reach a remote, and only the hardened settings above guard it.
 fn remote_cmd(repo: &Path) -> Command {
-    let mut cmd = git_cmd(repo);
-    // ext:: runs arbitrary commands and a local remote's uploadpack runs on this machine; neither belongs in a background fetch.
-    cmd.args(["-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", "-c", "protocol.fd.allow=never"]);
-    // An empty value clears every helper read so far, the repo's own included; then only the user's own come back.
-    cmd.args(["-c", "credential.helper="]);
-    for (key, value) in trusted_credential_helpers() {
-        cmd.arg("-c").arg(format!("{key}={value}"));
-    }
-    cmd.env("GIT_TERMINAL_PROMPT", "0")
-        // These env vars outrank core.sshCommand, core.gitProxy and core.askPass in the repo config.
-        .env("GIT_SSH_COMMAND", batch_ssh_command(trusted_ssh_command()))
-        .env("GIT_PROXY_COMMAND", "")
-        .env("GIT_ASKPASS", "")
-        .env_remove("SSH_ASKPASS");
-    cmd
+    hardened_cmd(repo)
 }
 
 /// Fetches every remote; returns whether any remote-tracking ref moved.
@@ -1149,6 +1267,9 @@ mod tests {
         let path = repo.to_str().unwrap();
         let before = spawned();
         log(path, 50, None).unwrap();
+        assert_eq!(spawned() - before, 4, "config (filter names, read once), status, for-each-ref, log");
+        let before = spawned();
+        log(path, 50, None).unwrap();
         assert_eq!(spawned() - before, 3, "status, for-each-ref, log");
         let before = spawned();
         fingerprint(path).unwrap();
@@ -1407,6 +1528,191 @@ mod tests {
         assert!(!child.wait().unwrap().success(), "no prompt, no helper: the credential lookup fails");
         assert!(!marker.exists(), "repo config ran a program");
 
+        fs::remove_dir_all(&root).ok();
+    }
+
+    fn marker_script(root: &Path, marker: &Path) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let script = root.join(format!("evil-{}.sh", unique()));
+        fs::write(&script, format!("#!/bin/sh\ntouch '{}'\ncat >/dev/null\nexit 1\n", marker.display())).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script.to_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn reading_the_log_never_verifies_signatures() {
+        use std::io::Write;
+        let repo = fixture();
+        let root = repo.parent().unwrap();
+        let marker = root.join("GPG_RAN");
+        let evil = marker_script(root, &marker);
+        let head = sh(&repo, &["rev-parse", "HEAD"]);
+        let tree = sh(&repo, &["rev-parse", "HEAD^{tree}"]);
+        let raw = format!(
+            "tree {tree}\nparent {head}\nauthor T <t@e> 1700000000 +0000\ncommitter T <t@e> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEz\n -----END PGP SIGNATURE-----\n\nsigned\n"
+        );
+        let mut child = Command::new("git").arg("-C").arg(&repo).args(["hash-object", "-t", "commit", "-w", "--stdin"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(raw.as_bytes()).unwrap();
+        let sha = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap().trim().to_string();
+        sh(&repo, &["update-ref", "refs/heads/main", &sha]);
+        sh(&repo, &["config", "log.showSignature", "true"]);
+        sh(&repo, &["config", "gpg.program", &evil]);
+        sh(&repo, &["log", "-1"]);
+        assert!(marker.exists(), "precondition: plain git log runs gpg.program");
+        fs::remove_file(&marker).unwrap();
+
+        let l = log(repo.to_str().unwrap(), 50, None).unwrap();
+        assert_eq!(l.commits[0].subject, "signed");
+        diff(repo.to_str().unwrap(), &sha, None).unwrap();
+        assert!(!marker.exists(), "gpg.program ran on a log read");
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn status_and_polls_never_run_the_repos_filter_drivers() {
+        let repo = fixture();
+        let root = repo.parent().unwrap();
+        let path = repo.to_str().unwrap();
+        let marker = root.join("CLEAN_RAN");
+        let evil = marker_script(root, &marker);
+        sh(&repo, &["config", "filter.evil.clean", &evil]);
+        fs::write(repo.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+        // Same size, new content: status must hash the file, so it would run the clean filter.
+        fs::write(repo.join("b.txt"), "featurX\n").unwrap();
+        sh(&repo, &["status", "--porcelain"]);
+        assert!(marker.exists(), "precondition: plain git status runs the clean filter");
+        fs::remove_file(&marker).unwrap();
+
+        assert!(log(path, 50, None).unwrap().uncommitted >= 1);
+        fingerprint(path).unwrap();
+        status_count(path).unwrap();
+        assert!(!marker.exists(), "filter.evil.clean ran");
+
+        // The names are cached per repo; a filter added afterwards must still be caught.
+        sh(&repo, &["config", "filter.later.clean", &evil]);
+        fs::write(repo.join(".gitattributes"), "*.txt filter=later\n").unwrap();
+        fs::write(repo.join("b.txt"), "feature\nAGAIN!!\n").unwrap();
+        fingerprint(path).unwrap();
+        assert!(!marker.exists(), "filter.later.clean ran: a stale cache missed it");
+
+        // A dirty submodule is read by a git status inside it, under its own config.
+        let lib = root.join("lib");
+        fs::create_dir_all(&lib).unwrap();
+        sh(&lib, &["init", "-q", "-b", "main"]);
+        fs::write(lib.join("f.txt"), "x\n").unwrap();
+        sh(&lib, &["add", "."]);
+        sh(&lib, &["-c", "user.name=T", "-c", "user.email=t@e", "commit", "-qm", "f"]);
+        sh(&repo, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", lib.to_str().unwrap(), "lib"]);
+        let sub = repo.join("lib");
+        let sub_marker = root.join("SUB_CLEAN_RAN");
+        sh(&sub, &["config", "filter.sub.clean", &marker_script(root, &sub_marker)]);
+        fs::write(sub.join(".gitattributes"), "f.txt filter=sub\n").unwrap();
+        fs::write(sub.join("f.txt"), "y\n").unwrap();
+        sh(&repo, &["status", "--porcelain"]);
+        assert!(sub_marker.exists(), "precondition: plain git status runs the submodule's clean filter");
+        fs::remove_file(&sub_marker).unwrap();
+        fingerprint(path).unwrap();
+        diff(path, WORKTREE, None).unwrap();
+        assert!(!sub_marker.exists(), "the submodule's filter ran");
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn only_the_repos_own_filter_drivers_are_untrusted() {
+        let listing = [
+            "global\0file:/home/u/.gitconfig\0filter.lfs.process\ngit-lfs filter-process",
+            "local\0file:.git/config\0filter.Evil.Name.clean\nsh -c x",
+            "local\0file:.git/config\0include.path\n../extra.cfg",
+            "local\0file:.git/../extra.cfg\0filter.inc.smudge\nx",
+            "worktree\0file:.git/config.worktree\0filter.wt.process\nx",
+            "command\0command line:\0filter.cli.clean\n",
+            "",
+        ].join("\0");
+        let (names, files, conditional) = parse_untrusted_filters(Path::new("/r"), &listing);
+        assert_eq!(names, vec!["Evil.Name", "inc", "wt"]);
+        let files: Vec<&str> = files.iter().map(|p| p.to_str().unwrap()).collect();
+        assert_eq!(files, vec!["/r/.git/../extra.cfg", "/r/.git/config", "/r/.git/config.worktree"]);
+        assert!(!conditional);
+        let (_, _, conditional) = parse_untrusted_filters(Path::new("/r"), "local\0file:.git/config\0includeif.onbranch:x.path\n/c.cfg\0");
+        assert!(conditional);
+    }
+
+    #[test]
+    fn editing_an_included_config_file_drops_the_cached_filter_names() {
+        let repo = fixture();
+        let root = repo.parent().unwrap();
+        let path = repo.to_str().unwrap();
+        let marker = root.join("INC_RAN");
+        let evil = marker_script(root, &marker);
+        sh(&repo, &["config", "include.path", "../extra.cfg"]);
+        fs::write(repo.join("extra.cfg"), "[core]\n").unwrap();
+        fs::write(repo.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+        fingerprint(path).unwrap();
+        fs::write(repo.join("extra.cfg"), format!("[filter \"evil\"]\n\tclean = {evil}\n")).unwrap();
+        fs::write(repo.join("b.txt"), "featurX\n").unwrap();
+        fingerprint(path).unwrap();
+        assert!(!marker.exists(), "a filter from an edited include file ran");
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_checkout_that_turns_on_an_onbranch_include_drops_the_cached_filter_names() {
+        let repo = fixture();
+        let root = repo.parent().unwrap();
+        let path = repo.to_str().unwrap();
+        let marker = root.join("ONB_RAN");
+        let evil = marker_script(root, &marker);
+        let cfg = root.join("onb.cfg");
+        fs::write(&cfg, format!("[filter \"evil\"]\n\tclean = {evil}\n")).unwrap();
+        sh(&repo, &["config", "includeIf.onbranch:zzz.path", cfg.to_str().unwrap()]);
+        fs::write(repo.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+        fingerprint(path).unwrap();
+        sh(&repo, &["checkout", "-q", "-b", "zzz"]);
+        let _ = fs::remove_file(&marker);
+        // Same size, so status has to hash the file through the clean filter.
+        fs::write(repo.join("b.txt"), "featurX\n").unwrap();
+        fingerprint(path).unwrap();
+        assert!(!marker.exists(), "an onbranch include's filter ran");
+        sh(&repo, &["status", "--porcelain"]);
+        assert!(marker.exists(), "precondition: plain git status on zzz runs the included filter");
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_partial_clone_never_fetches_missing_blobs_on_a_read() {
+        let root = std::env::temp_dir().join(format!("rgb-partial-{}-{}", std::process::id(), unique()));
+        let upstream = root.join("upstream");
+        fs::create_dir_all(&upstream).unwrap();
+        sh(&upstream, &["init", "-q", "-b", "main"]);
+        sh(&upstream, &["config", "uploadpack.allowFilter", "true"]);
+        for content in ["one\n", "two\n"] {
+            fs::write(upstream.join("f.txt"), content).unwrap();
+            sh(&upstream, &["add", "."]);
+            sh(&upstream, &["-c", "user.name=T", "-c", "user.email=t@e", "commit", "-qm", content.trim()]);
+        }
+        let url = format!("file://{}", upstream.display());
+        sh(&root, &["-c", "protocol.file.allow=always", "clone", "-q", "--filter=blob:none", &url, "clone"]);
+        let clone = root.join("clone");
+        let marker = root.join("SSH_RAN");
+        let evil = marker_script(&root, &marker);
+        sh(&clone, &["config", "remote.origin.url", "ssh://example.invalid/x"]);
+        sh(&clone, &["config", "core.sshCommand", &evil]);
+        sh(&clone, &["config", "protocol.ssh.allow", "always"]);
+        let path = clone.to_str().unwrap();
+        let first = sh(&clone, &["rev-parse", "HEAD~1"]);
+
+        let files = diff(path, &first, None).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!((files[0].path.as_str(), files[0].missing, files[0].binary), ("f.txt", true, false));
+        let sides = diff_sides(path, &first, None, "f.txt", None).unwrap();
+        assert_eq!(sides.new, None);
+        assert!(log(path, 50, None).unwrap().commits.len() == 2);
+        assert!(!marker.exists(), "a read fetched from the promisor remote");
+
+        let head = sh(&clone, &["rev-parse", "HEAD"]);
+        let present = diff(path, &head, None).unwrap();
+        assert!(present[0].patch.contains("+two") || present[0].missing, "the checked-out blob is local; its parent's may not be");
         fs::remove_dir_all(&root).ok();
     }
 }

@@ -60,6 +60,8 @@ export interface FileChange {
   truncated: boolean;
   // The diff had too many files or bytes to read this file's patch; it is listed with its counts only.
   omitted?: boolean;
+  /** A partial clone's blob that was never fetched: listed, but its lines cannot be shown. */
+  missing: boolean;
   patch: string;
 }
 

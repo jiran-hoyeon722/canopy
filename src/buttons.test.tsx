@@ -27,7 +27,7 @@ class ShowAll {
 }
 
 const file = (path: string): FileChange => ({
-  path, oldPath: null, status: "M", additions: 1, deletions: 1, binary: false, truncated: false, patch: "@@ -1 +1 @@\n-a\n+b\n",
+  path, oldPath: null, status: "M", additions: 1, deletions: 1, binary: false, truncated: false, missing: false, patch: "@@ -1 +1 @@\n-a\n+b\n",
 });
 const log = repoLog([
   commit("ccccccc1", ["bbbbbbb1"], 1_700_000_300, [{ name: "main", kind: "local", isHead: true }], "세 번째 커밋"),

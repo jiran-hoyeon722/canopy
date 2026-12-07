@@ -262,7 +262,7 @@ export function diffFor(repo: MockRepo, sha: string, compareTo?: string | null):
     const path = binary ? "assets/logo.png" : FILE_POOL[(start + i) % FILE_POOL.length];
     if (files.some((f) => f.path === path)) continue;
     if (binary) {
-      files.push({ path: "assets/logo.png", oldPath: null, status: "M", additions: null, deletions: null, binary: true, truncated: false, patch: "diff --git a/assets/logo.png b/assets/logo.png\nBinary files a/assets/logo.png and b/assets/logo.png differ\n" });
+      files.push({ path: "assets/logo.png", oldPath: null, status: "M", additions: null, deletions: null, binary: true, truncated: false, missing: false, patch: "diff --git a/assets/logo.png b/assets/logo.png\nBinary files a/assets/logo.png and b/assets/logo.png differ\n" });
       continue;
     }
     const renamed = r % 13 === 1;
@@ -270,7 +270,7 @@ export function diffFor(repo: MockRepo, sha: string, compareTo?: string | null):
     const added = !renamed && (r % 7 === 0 || sample.old === null);
     const oldPath = renamed ? `old/${path}` : null;
     const { patch, additions, deletions } = unifiedPatch(path, added ? { old: null, new: sample.new } : sample, oldPath);
-    files.push({ path, oldPath, status: renamed ? "R" : added ? "A" : "M", additions, deletions, binary: false, truncated: false, patch });
+    files.push({ path, oldPath, status: renamed ? "R" : added ? "A" : "M", additions, deletions, binary: false, truncated: false, missing: false, patch });
   }
   return files.sort((a, b) => a.path.localeCompare(b.path));
 }

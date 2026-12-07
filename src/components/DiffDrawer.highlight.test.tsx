@@ -31,7 +31,7 @@ const { DiffDrawer } = await import("./DiffDrawer");
 const req = {
   repoName: "sample", range: "aaa", path: "src/a.ts",
   source: { repo: "/r", sha: "abcd1234", compareTo: null },
-  files: [{ path: "src/a.ts", oldPath: null, status: "M", additions: 1, deletions: 1, binary: false, truncated: false, patch: "@@ -1 +1 @@\n-const a = 1;\n+const a = 2;\n" }],
+  files: [{ path: "src/a.ts", oldPath: null, status: "M", additions: 1, deletions: 1, binary: false, truncated: false, missing: false, patch: "@@ -1 +1 @@\n-const a = 1;\n+const a = 2;\n" }],
 };
 
 afterEach(cleanup);

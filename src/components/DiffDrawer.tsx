@@ -200,7 +200,7 @@ export function DiffDrawer({ req, onClose, closing = false, exitProps }: { req: 
             <div className="tile-sub">{req.repoName} · {req.range}</div>
             <div className="mono trunc drawer-path">{file?.oldPath ? `${file.oldPath} → ${file.path}` : file?.path}</div>
           </div>
-          {file && !file.binary && (
+          {file && !file.binary && !file.missing && (
             <span className="small"><span className="add">+{file.additions}</span> <span className="del">−{file.deletions}</span></span>
           )}
           <span className="dim small" aria-hidden="true">j/k 파일 이동</span>
@@ -231,6 +231,7 @@ export function DiffDrawer({ req, onClose, closing = false, exitProps }: { req: 
           >
             {file?.truncated && <p className="hint pad">파일이 커서 앞부분만 보여 줍니다.</p>}
             {file?.omitted ? <p className="hint pad">변경된 파일이 많아 이 파일의 내용은 읽지 않았습니다.</p>
+              : file?.missing ? <p className="hint pad">partial clone이라 이 파일 내용이 로컬에 없습니다.</p>
               : lines.length === 0 && <p className="hint pad">표시할 변경 줄이 없습니다.</p>}
             {blocks.map((b, i) => <Block key={i} lines={b} from={i * BLOCK} hl={hl && i * BLOCK < upto ? hl : null} />)}
           </div>
