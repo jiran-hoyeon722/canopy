@@ -22,7 +22,7 @@ import { ALL_COLUMNS, AUTHOR_COL, bodyPx, DATE_COL, fitBody, fitSpan, GRAPH_MAX_
 import type { ResizeAxis } from "../hooks/useTileResize";
 import { packedSpan } from "../hooks/usePackedGrid";
 import { highlightRanges, type TileHits } from "../lib/search";
-import { formatCommitAgo, formatFull } from "../lib/time";
+import { formatClock, formatCommitAgo, formatFull } from "../lib/time";
 import type { LogState } from "../hooks/useBoard";
 import { Icon, RefIcon } from "./Icon";
 import { EASE_STD, FLIP_MS, SETTLE_MS as FLIP_SETTLE_MS } from "../lib/flip";
@@ -100,6 +100,8 @@ interface Props {
   periodic?: boolean;
   fetching: boolean;
   fetchError?: string;
+  // When the auto fetch tries again after fetchError; absent when auto fetch is off.
+  fetchRetryAt?: number;
   search?: TileSearch | null;
   // The search match Enter stepped to; marked without taking focus from the search box.
   activeMatch?: string | null;
@@ -331,7 +333,7 @@ function RowWindow({ view, render }: { view: RowView; render: (viewTop: number, 
 }
 
 function RepoTileImpl({
-  repo, label, onLabel, log, maxed, showRemote, freshCount, periodic, fetching, fetchError, activeMatch, hidden: searchHidden = false, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
+  repo, label, onLabel, log, maxed, showRemote, freshCount, periodic, fetching, fetchError, fetchRetryAt, activeMatch, hidden: searchHidden = false, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
   size = "normal", colSpan = SUB_COLS, bodyH: givenBodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, minColSpan = MIN_SPAN, customW, customH, onDragStart, onMove, onResize,
   onResizeStart, onResizeFree, onTerminal, onEditor, editorName,
@@ -1747,7 +1749,7 @@ function RepoTileImpl({
             <button className="icon-btn" aria-label="현재 브랜치 위치로 이동" aria-keyshortcuts="h" data-tip="현재 브랜치 위치(HEAD)로 이동 · h" onClick={onJumpClick} disabled={!data?.head}>
               <Icon name="locate" />
             </button>
-            <button className={`icon-btn${fetchError ? " danger" : ""}`} aria-label="git fetch" data-tip={fetchError ? `fetch 실패: ${fetchError}` : "이 레포에서 git fetch로 원격 변경 확인"} onClick={() => onFetch(repo.path)} disabled={fetching}>
+            <button className={`icon-btn${fetchError ? " danger" : ""}`} aria-label="git fetch" data-tip={fetchError ? `fetch 실패: ${fetchError}${fetchRetryAt ? `\n다음 자동 재시도 ${formatClock(fetchRetryAt)}` : ""}` : "이 레포에서 git fetch로 원격 변경 확인"} onClick={() => onFetch(repo.path)} disabled={fetching}>
               <Icon name="fetch" className={fetching ? "pulse" : ""} />
             </button>
             {onPathFilter && (

@@ -4,7 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { fetchRepo, repoFingerprint, repoLog, repoStatus, scanRepos, watchRepos, type RepoInfo, type RepoLog } from "../lib/git";
 import { logKey } from "../lib/logdiff";
 import { freshCountOf, seenAnchor } from "../lib/seen";
-import { createKeyedThrottle, createSemaphore, dueForFetch, firstRoundStart, normalizeInterval, randomJitter, visibleFirst } from "../lib/schedule";
+import { backoffDelay, createKeyedThrottle, createSemaphore, dueForFetch, firstRoundStart, normalizeInterval, randomJitter, visibleFirst } from "../lib/schedule";
 
 export interface LogState {
   data?: RepoLog;
@@ -31,6 +31,10 @@ const FOCUS_FETCH_GAP_MS = 120_000;
 const MUTE_GRACE_MS = 1_000;
 const STATUS_THROTTLE_MS = 2_000;
 const SLOW_MS = 1_000;
+const VISIBLE_STATUS_MS = 30_000;
+
+const pageHidden = () => typeof document !== "undefined" && document.hidden;
+const isOnline = () => typeof navigator === "undefined" || navigator.onLine !== false;
 
 export function useStored<T>(key: string, initial: T, normalize?: (v: unknown) => T) {
   const [value, setValue] = useState<T>(() => {
@@ -80,6 +84,8 @@ export function useBoard() {
   const [fetching, setFetching] = useState<Record<string, boolean>>({});
   const [fetchErrors, setFetchErrors] = useState<Record<string, string>>({});
   const [fetchedAt, setFetchedAt] = useState<number | null>(null);
+  const [fetchRetryAt, setFetchRetryAt] = useState<Record<string, number>>({});
+  const [online, setOnline] = useState(isOnline);
   const [unwatched, setUnwatched] = useState<string[]>([]);
   const inFlight = useRef(new Set<string>());
   const reposRef = useRef<RepoInfo[]>([]);
@@ -89,6 +95,8 @@ export function useBoard() {
   const visibleRef = useRef(new Set<string>());
   const lastFetchRef = useRef<Record<string, number>>({});
   const jitterRef = useRef<Record<string, number>>({});
+  const failuresRef = useRef<Record<string, number>>({});
+  const fetchIntervalRef = useRef(0);
   const muteRef = useRef<Record<string, number>>({});
   const pendingRef = useRef(new Set<string>());
   const startedAt = useRef(Date.now());
@@ -235,7 +243,7 @@ export function useBoard() {
 
   // The 2-minute safety net only compares ref hashes of the repos already on the board; walking the folders is the slower rescan below.
   const check = useCallback(async () => {
-    if (syncingRef.current || Date.now() - lastSyncRef.current < MIN_SYNC_GAP_MS) return;
+    if (syncingRef.current || pageHidden() || Date.now() - lastSyncRef.current < MIN_SYNC_GAP_MS) return;
     lastSyncRef.current = Date.now();
     const gen = ++checkGen.current;
     await runPool(reposRef.current.map((r) => r.path), RELOAD_POOL, (p) => (checkGen.current !== gen ? Promise.resolve() : checkOne(p)));
@@ -261,6 +269,23 @@ export function useBoard() {
     const timer = window.setInterval(check, AUTO_SYNC_MS);
     return () => window.clearInterval(timer);
   }, [check]);
+
+  // Unstaged edits only reach the watcher on some setups; tiles on screen re-read their count more often than the 2-minute check.
+  useEffect(() => {
+    let busy = false;
+    const timer = window.setInterval(async () => {
+      if (busy || syncingRef.current || pageHidden()) return;
+      const paths = reposRef.current.map((r) => r.path).filter((p) => visibleRef.current.has(p) && logsRef.current[p]?.data);
+      if (!paths.length) return;
+      busy = true;
+      try {
+        await runPool(paths, RELOAD_POOL, (p) => repoStatus(p).then((n) => patchUncommitted(p, n), () => {}));
+      } finally {
+        busy = false;
+      }
+    }, VISIBLE_STATUS_MS);
+    return () => window.clearInterval(timer);
+  }, [patchUncommitted]);
 
   useEffect(() => {
     const timer = window.setInterval(rescan, RESCAN_MS);
@@ -323,6 +348,19 @@ export function useBoard() {
     };
   }, [loadLog, checkOne, statusThrottle]);
 
+  const fetchErrorsRef = useRef(fetchErrors);
+  fetchErrorsRef.current = fetchErrors;
+  // When the auto fetch will next try a repo that is failing; undefined when it is not failing or auto fetch is off.
+  const retryAt = useCallback((path: string) => {
+    const interval = fetchIntervalRef.current;
+    const n = failuresRef.current[path];
+    if (!n || !interval) return undefined;
+    return (lastFetchRef.current[path] ?? 0) + backoffDelay(interval, n) + (jitterRef.current[path] ?? 0);
+  }, []);
+
+  // Focus and 'online' catch-ups skip a repo in backoff, or they would retry it every time the window comes back.
+  const backingOff = useCallback((path: string, now: number) => (failuresRef.current[path] ?? 0) > 1 && (retryAt(path) ?? 0) > now, [retryAt]);
+
   // Every fetch path (timer, focus, button) shares the same FETCH_POOL slots; inFlight is claimed while queued so a repo is never queued twice.
   const fetchOne = useCallback(
     async (path: string) => {
@@ -333,8 +371,10 @@ export function useBoard() {
         muteRef.current[path] = Infinity;
         setFetching((prev) => ({ ...prev, [path]: true }));
         let moved = false;
+        let failed: string | null = null;
         try {
           moved = await fetchRepo(path);
+          delete failuresRef.current[path];
           setFetchErrors((prev) => {
             if (!(path in prev)) return prev;
             const { [path]: _gone, ...rest } = prev;
@@ -342,11 +382,23 @@ export function useBoard() {
           });
         } catch (e) {
           ok = false;
-          const error = String(e);
-          setFetchErrors((prev) => (prev[path] === error ? prev : { ...prev, [path]: error }));
+          // Lost the network mid-fetch: not this repo's fault, so it neither counts as a failure nor backs off.
+          if (isOnline()) failed = String(e);
         } finally {
           lastFetchRef.current[path] = Date.now();
           jitterRef.current[path] = randomJitter();
+          if (failed !== null) {
+            const error = failed;
+            const same = fetchErrorsRef.current[path] === error;
+            failuresRef.current[path] = same ? (failuresRef.current[path] ?? 1) + 1 : 1;
+            setFetchErrors((prev) => (prev[path] === error ? prev : { ...prev, [path]: error }));
+          }
+          setFetchRetryAt((prev) => {
+            const at = retryAt(path);
+            if (prev[path] === at) return prev;
+            const { [path]: _old, ...rest } = prev;
+            return at === undefined ? rest : { ...rest, [path]: at };
+          });
           muteRef.current[path] = Date.now() + MUTE_GRACE_MS;
           const pending = pendingRef.current.delete(path);
           inFlight.current.delete(path);
@@ -356,12 +408,13 @@ export function useBoard() {
       });
       return ok;
     },
-    [loadLog, fetchSlots],
+    [loadLog, fetchSlots, retryAt],
   );
 
   const fetchMany = useCallback(
     async (paths: string[]) => {
-      if (!paths.length) return 0;
+      // Offline every fetch would fail the same way; the toolbar says 오프라인 instead and 'online' catches up.
+      if (!paths.length || !isOnline()) return 0;
       let failed = 0;
       await runPool(visibleFirst(paths, visibleRef.current), FETCH_POOL, async (p) => {
         if (!(await fetchOne(p))) failed++;
@@ -377,15 +430,25 @@ export function useBoard() {
   useEffect(() => {
     if (prevInterval.current !== null) startedAt.current = firstRoundStart(prevInterval.current, fetchInterval, startedAt.current, Date.now());
     prevInterval.current = fetchInterval;
+    fetchIntervalRef.current = fetchInterval;
+    setFetchRetryAt((prev) => {
+      const next: Record<string, number> = {};
+      for (const p of Object.keys(failuresRef.current)) {
+        const at = retryAt(p);
+        if (at !== undefined) next[p] = at;
+      }
+      return Object.keys(next).length || Object.keys(prev).length ? next : prev;
+    });
     if (!fetchInterval) return;
     let busy = false;
     const tick = async () => {
-      if (busy) return;
+      if (busy || pageHidden() || !isOnline()) return;
       const paths = reposRef.current.map((r) => r.path);
       for (const p of paths) if (!(p in jitterRef.current)) jitterRef.current[p] = randomJitter();
       const due = dueForFetch({
         now: Date.now(), paths, interval: fetchInterval, startedAt: startedAt.current,
         lastFetch: lastFetchRef.current, jitter: jitterRef.current, visible: visibleRef.current, inFlight: inFlight.current,
+        failures: failuresRef.current,
       });
       if (!due.length) return;
       busy = true;
@@ -398,19 +461,43 @@ export function useBoard() {
     tick();
     const timer = window.setInterval(tick, FETCH_TICK_MS);
     return () => window.clearInterval(timer);
-  }, [fetchInterval, fetchMany]);
+  }, [fetchInterval, fetchMany, retryAt]);
 
   useEffect(() => {
     const onFocus = () => {
       check();
       if (!fetchInterval) return;
       const now = Date.now();
-      const stale = [...visibleRef.current].filter((p) => now - (lastFetchRef.current[p] ?? 0) > FOCUS_FETCH_GAP_MS);
+      const stale = [...visibleRef.current].filter((p) => now - (lastFetchRef.current[p] ?? 0) > FOCUS_FETCH_GAP_MS && !backingOff(p, now));
       fetchMany(stale);
     };
+    const onVisibility = () => {
+      if (!pageHidden()) onFocus();
+    };
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [check, fetchInterval, fetchMany]);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [check, fetchInterval, fetchMany, backingOff]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      setOnline(true);
+      if (!fetchInterval || pageHidden()) return;
+      // The tiles on screen first; the rest were left due while offline, so the next tick picks them up.
+      const now = Date.now();
+      fetchMany(reposRef.current.map((r) => r.path).filter((p) => visibleRef.current.has(p) && !backingOff(p, now)));
+    };
+    const onOffline = () => setOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [fetchInterval, fetchMany, backingOff]);
 
   const setPathFilter = useCallback(
     (path: string, filter: string | null) => {
@@ -469,7 +556,7 @@ export function useBoard() {
 
   return {
     roots, repos, logs, syncedAt, syncing, sortEpoch, scanProgress, scanErrors, sync, loadLog, addRoot, removeRoot, restoreRoot, markSeen, markAllSeen, freshCount,
-    fetchInterval, setFetchInterval, fetching, fetchErrors, fetchedAt, fetchOne, fetchAll, unwatched, markVisible,
+    fetchInterval, setFetchInterval, fetching, fetchErrors, fetchRetryAt, online, fetchedAt, fetchOne, fetchAll, unwatched, markVisible,
     pathFilters, setPathFilter,
   };
 }
