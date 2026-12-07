@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   bodyPx, clampBody, dropSide, MAX_BODY, mergeOrder, MIN_BODY, MIN_SPAN, moveBy, moveTo, nextSize, normalizeCustom, normalizePaths, normalizeSizes,
-  fitBody, fitSpan, packSpan, pillRoom, packTiles, resolveTile, restackTiles, rowColumns, sameColumns, graphColumn, graphWidth, GRAPH_MAX_LANES, SUBJECT_MIN, sameOrder, DATE_COL, AUTHOR_COL, SHA_COL, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, headWraps,
+  fitBody, fitSpan, packSpan, pillRoom, packTiles, resolveTile, restackTiles, rowColumns, sameColumns, graphColumn, graphWidth, GRAPH_MAX_LANES, SUBJECT_MIN, sameOrder, DATE_COL, AUTHOR_COL, SHA_COL, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, toolsShown,
 } from "./layout";
 
 describe("moveTo", () => {
@@ -405,12 +405,23 @@ describe("minSpan", () => {
   });
 });
 
-describe("headWraps", () => {
-  it("wraps the tools when the title would not keep its room", () => {
-    expect(headWraps(346, 190)).toBe(true);
-    expect(headWraps(600, 190)).toBe(false);
-    expect(headWraps(0, 190)).toBe(false);
-    expect(headWraps(400, 190, 1, false)).toBe(false);
-    expect(headWraps(400, 190, 18 / 14, false)).toBe(true);
+describe("toolsShown", () => {
+  it("keeps every tool beside the name while the title keeps its room", () => {
+    // 9 tools: 252px, the grip 22px and the title 200px.
+    expect(toolsShown(474, 9)).toBe(9);
+    expect(toolsShown(0, 9)).toBe(9);
+    expect(toolsShown(452, 9, 1, false)).toBe(9);
+  });
+
+  it("moves the rest behind a 더보기 button that takes one tool's room", () => {
+    // 346 - 22 - 200 = 124: four slots, one of them the 더보기 button.
+    expect(toolsShown(346, 9)).toBe(3);
+    expect(toolsShown(473, 9)).toBe(7);
+    // A larger font keeps more room for the title.
+    expect(toolsShown(400, 9, 18 / 14, false)).toBe(4);
+  });
+
+  it("always keeps the first tool, however narrow the tile", () => {
+    expect(toolsShown(120, 9, 18 / 14)).toBe(1);
   });
 });

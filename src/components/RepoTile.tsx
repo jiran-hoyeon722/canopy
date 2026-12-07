@@ -18,12 +18,13 @@ import { canObserveSize, observeSize } from "../lib/resize";
 import { anchorSlack, anchoredScrollTop, centerScrollTop, clampMenu, glideFrom, graphRows, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { josa, particle } from "../lib/josa";
-import { ALL_COLUMNS, AUTHOR_COL, bodyPx, DATE_COL, fitBody, fitSpan, GRAPH_MAX_LANES, graphColumn, graphWidth, GRID_GAP, headWraps, HEAD_WRAP_H, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, pillRoom, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SHA_COL, SUB_COLS, sizeLabel, TILE_CHROME, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
+import { ALL_COLUMNS, AUTHOR_COL, bodyPx, DATE_COL, fitBody, fitSpan, GRAPH_MAX_LANES, graphColumn, graphWidth, GRID_GAP, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, pillRoom, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SHA_COL, SUB_COLS, sizeLabel, TILE_CHROME, toolsShown, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
 import type { ResizeAxis } from "../hooks/useTileResize";
 import { packedSpan } from "../hooks/usePackedGrid";
 import { highlightRanges, type TileHits } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
 import type { LogState } from "../hooks/useBoard";
+import { Overflow } from "./Overflow";
 import { Icon, RefIcon } from "./Icon";
 import { EASE_STD, FLIP_MS, SETTLE_MS as FLIP_SETTLE_MS } from "../lib/flip";
 
@@ -71,10 +72,10 @@ const rowSlots = createStagger(3, 80, 1_000);
 const nearTurns = createFrameQueue();
 // .tile-body's padding-bottom in styles.css.
 const BODY_PAD = 8;
-// How much narrower than its tile a tile's body and header line are, and how wide each kind of tool row is, learned
-// from the tiles laid out on screen: every tile has the same frame. content-visibility skips laying out a far tile's
-// contents, so the observer reports only its outer box; this turns that width into its columns and header wrap.
-const learned = { body: NaN, line: NaN, tools: new Map<string, number>() };
+// How much narrower than its tile a tile's body and header line are, learned from the tiles laid out on screen: every
+// tile has the same frame. content-visibility skips laying out a far tile's contents, so the observer reports only its
+// outer box; this turns that width into its columns and the header tools it keeps.
+const learned = { body: NaN, line: NaN };
 
 const reducedMotion = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -435,13 +436,13 @@ function RepoTileImpl({
   // Side by side, the panel fits its content; stacked (a narrow tile) it keeps the full height for both parts.
   const detailH = detailFit !== null && (fitCols.date || fitCols.author) ? Math.min(detailCap, detailFit) : detailCap;
   const fitInput = useRef({ graphW: 0, pillGraphW: 0, fontScale });
-  const [headWrap, setHeadWrap] = useState(false);
+  const [shownTools, setShownTools] = useState(Infinity);
   const lineRef = useRef<HTMLDivElement>(null);
   const toolsRef = useRef<HTMLDivElement>(null);
   // Widths the column and header decisions are made from, and the body's height for the row window, as the shared
   // ResizeObserver last reported them (0 until then): a commit reads none of them from the DOM.
-  // bodyAt / lineAt: the tile width each was measured at; toolsKey: the set of tools toolsW was measured with.
-  const box = useRef({ tileW: 0, bodyW: 0, bodyAt: 0, viewH: 0, lineW: 0, lineAt: 0, toolsW: 0, toolsKey: "" });
+  // bodyAt / lineAt: the tile width each was measured at.
+  const box = useRef({ tileW: 0, bodyW: 0, bodyAt: 0, viewH: 0, lineW: 0, lineAt: 0 });
   const hasGrip = !maxed && !!onDragStart;
   const gripRef = useRef(hasGrip);
   gripRef.current = hasGrip;
@@ -756,23 +757,19 @@ function RepoTileImpl({
     const el = bodyRef.current;
     if (!el || searchHiddenRef.current) return;
     const line = lineRef.current;
-    const tools = toolsRef.current;
     const m = box.current;
     if (!canObserveSize()) {
       m.bodyW = el.clientWidth;
       m.lineW = line?.clientWidth ?? 0;
-      m.toolsW = tools ? [...tools.children].reduce((w, c) => w + (c as HTMLElement).offsetWidth, 0) : 0;
     }
     // A part not measured at the tile's current width (never laid out, or skipped since) is taken from the tile's.
     const fresh = (w: number, at: number, inset: number) => (at === m.tileW || !(m.tileW > 0) || Number.isNaN(inset) ? w : m.tileW - inset);
-    const key = toolsKey.current;
     const bodyW = fresh(m.bodyW, m.bodyAt, learned.body);
     const lineW = fresh(m.lineW, m.lineAt, learned.line);
-    const toolsW = m.toolsKey === key || !learned.tools.has(key) ? m.toolsW : learned.tools.get(key)!;
     const next = rowColumns(bodyW, fitInput.current.graphW, fitInput.current.fontScale, fitInput.current.pillGraphW);
     setFitCols((cur) => (sameColumns(cur, next) ? cur : next));
-    if (!line || !tools) return;
-    setHeadWrap(headWraps(lineW, toolsW, fitInput.current.fontScale, gripRef.current));
+    if (!line) return;
+    setShownTools(toolsShown(lineW, toolCount.current, fitInput.current.fontScale, gripRef.current));
   }, []);
   // Graph geometry scales with the row, in Git Graph's proportions (lane 16, line 2, dot radius 4 at a 24px row).
   // Whole-pixel lane spacing keeps the 2px verticals sharp.
@@ -821,14 +818,14 @@ function RepoTileImpl({
     shrinkTimer.current = window.setTimeout(settle, GRAPH_SHRINK_MS);
     return () => window.clearTimeout(shrinkTimer.current);
   }, [graphW, nearW]);
-  // The tools a tile shows, which decide their width.
-  const toolSet = [fontScale, maxed, !!onPathFilter, !!onLabel, !!onTerminal, !!onEditor, !maxed && onResize ? (customW || customH ? "custom" : size) : ""].join("|");
-  const toolsKey = useRef(toolSet);
-  toolsKey.current = toolSet;
+  // How many header tools the tile has (see the tools list below), which decides how many fit beside its name.
+  const toolTotal = 4 + [onPathFilter, onLabel, onEditor, onTerminal, !maxed && onResize].filter(Boolean).length;
+  const toolCount = useRef(toolTotal);
+  toolCount.current = toolTotal;
   useLayoutEffect(() => {
     fitInput.current = { graphW, pillGraphW: fullGraphW, fontScale };
     measureCols();
-  }, [graphW, fullGraphW, fontScale, hasGrip, maxed, customW, customH, toolSet, measureCols]);
+  }, [graphW, fullGraphW, fontScale, hasGrip, maxed, toolTotal, measureCols]);
   // The row window follows the scroll offset last seen (a scroll event, or a scroll set from code) and the height the
   // ResizeObserver reported; `read` takes the offset from the body instead, for a restored position the browser may clamp.
   const syncView = useCallback((read = false) => {
@@ -844,7 +841,6 @@ function RepoTileImpl({
   useEffect(() => {
     const body = bodyRef.current;
     const line = lineRef.current;
-    const tools = toolsRef.current;
     if (!body) return;
     const m = box.current;
     // A tile the search hides measures 0 x 0; it keeps its last sizes, and the observer reports them again on reveal.
@@ -878,14 +874,6 @@ function RepoTileImpl({
         m.lineW = Math.round(s.width);
         m.lineAt = m.tileW;
         if (m.tileW > 0 && teaches()) learned.line = m.tileW - m.lineW;
-        measureCols();
-      }, urgent),
-      // Its width is the tools' own: it never stretches, even on a line of its own (see .tile-line.wrap).
-      tools && observeSize(tools, (s) => {
-        if (!shown(s.borderWidth)) return;
-        m.toolsW = Math.round(s.borderWidth);
-        m.toolsKey = toolsKey.current;
-        learned.tools.set(m.toolsKey, m.toolsW);
         measureCols();
       }, urgent),
     ];
@@ -1686,11 +1674,78 @@ function RepoTileImpl({
   const closeLabel = (next?: RepoLabel | null) => {
     if (next !== undefined) onLabel?.(repo.path, next);
     setLabelDraft(null);
-    requestAnimationFrame(() => labelBtn.current?.focus());
+    // A folded edit button lives in the closed 더보기 panel; its 더보기 button takes the focus instead.
+    requestAnimationFrame(() => (labelBtn.current ?? toolsRef.current?.querySelector<HTMLElement>(".tile-more"))?.focus());
   };
 
-  // The height an offscreen tile is packed by until it renders; the wrap is decided from widths, so it is known already.
-  const chromeH = Math.round(TILE_CHROME * fontScale) + (headWrap ? HEAD_WRAP_H : 0);
+  // Header tools in the order they appear; `rank` is the order they give way in when the name's line is too short for
+  // all of them (크게 보기 last of all), the rest going behind a 더보기 button.
+  const toolList: { rank: number; on?: boolean; node: (inMenu: boolean) => ReactNode }[] = [
+    { rank: 2, node: (m) => (
+      <button key="locate" className="icon-btn" aria-label="현재 브랜치 위치로 이동" aria-keyshortcuts="h" data-tip="현재 브랜치 위치(HEAD)로 이동 · h" onClick={onJumpClick} disabled={!data?.head}>
+        <Icon name="locate" />{m && <span className="tool-label">현재 브랜치로 이동</span>}
+      </button>
+    ) },
+    { rank: 1, on: !!fetchError, node: (m) => (
+      <button key="fetch" className={`icon-btn${fetchError ? " danger" : ""}`} aria-label="git fetch" data-tip={fetchError ? `fetch 실패: ${fetchError}` : "이 레포에서 git fetch로 원격 변경 확인"} onClick={() => onFetch(repo.path)} disabled={fetching}>
+        <Icon name="fetch" className={fetching ? "pulse" : ""} />{m && <span className="tool-label">git fetch</span>}
+      </button>
+    ) },
+    ...(onPathFilter ? [{ rank: 6, on: !!pathFilter, node: (m: boolean) => (
+      <button key="filter" className={`icon-btn${pathFilter ? " on" : ""}`} aria-label="경로 필터" aria-pressed={!!pathFilter} data-tip="경로·패턴을 바꾼 커밋만 보기"
+        onClick={() => {
+          setFilterDraft((d) => (d === null ? pathFilter ?? "" : null));
+          requestAnimationFrame(() => filterInput.current?.focus());
+        }}>
+        <Icon name="filter" />{m && <span className="tool-label">경로 필터</span>}
+      </button>
+    ) }] : []),
+    ...(onLabel ? [{ rank: 7, on: !!labelDraft, node: (m: boolean) => (
+      <button key="label" ref={labelBtn} className={`icon-btn${labelDraft ? " on" : ""}`} aria-label="별칭·이모지 편집" aria-expanded={!!labelDraft} data-tip="별칭·이모지 편집 (이름 더블클릭)"
+        onClick={() => (labelDraft ? closeLabel() : openLabel())}>
+        <Icon name="edit" />{m && <span className="tool-label">별칭·이모지 편집</span>}
+      </button>
+    ) }] : []),
+    ...(onEditor ? [{ rank: 4, node: (m: boolean) => (
+      <button key="editor" className="icon-btn" aria-label="에디터에서 열기" aria-keyshortcuts="e" data-tip={`${editorName ?? "에디터"}에서 열기 · e`} onClick={() => onEditor(repo.path)}>
+        <Icon name="code" />{m && <span className="tool-label">{editorName ?? "에디터"}에서 열기</span>}
+      </button>
+    ) }] : []),
+    ...(onTerminal ? [{ rank: 5, node: (m: boolean) => (
+      <button key="terminal" className="icon-btn" aria-label="이 레포에서 터미널 열기" data-tip="이 레포에서 터미널 열기" onClick={() => onTerminal(repo.path)}>
+        <Icon name="terminal" />{m && <span className="tool-label">터미널 열기</span>}
+      </button>
+    ) }] : []),
+    { rank: 3, node: (m: boolean) => (
+      <button key="refresh" className="icon-btn" aria-label="새로고침" data-tip="이 레포의 그래프 다시 읽기" onClick={() => onRefresh(repo.path)} disabled={log?.loading}>
+        <Icon name="refresh" className={log?.loading ? "spin" : ""} />{m && <span className="tool-label">새로고침</span>}
+      </button>
+    ) },
+    ...(!maxed && onResize ? [{ rank: 8, node: (m: boolean) => customW || customH ? (
+      <button key="size" className="icon-btn custom-size" aria-label={`직접 조절한 크기 되돌리기 (현재 직접, 기본 ${sizeLabel(size)})`} data-tip={`직접 조절한 크기를 ${josa(sizeLabel(size), "로/으로")} 되돌리기`}
+        onClick={() => onResizeFree ? onResizeFree(repo.path, { w: null, h: null }) : onResize(repo.path, size)}>
+        <Icon name="tileSize" />{m && <span className="tool-label">크기 되돌리기</span>}
+      </button>
+    ) : (
+      <button key="size" className="icon-btn" aria-label={`타일 크기 바꾸기 (현재 ${sizeLabel(size)})`} data-tip={`타일 크기 바꾸기: 지금 ${sizeLabel(size)} (작게 → 보통 → 크게 → 넓게)`}
+        onClick={() => onResize(repo.path, nextSize(size))}>
+        <Icon name="tileSize" />{m && <span className="tool-label">타일 크기 바꾸기</span>}
+      </button>
+    ) }] : []),
+    { rank: 0, node: () => (
+      <button key="max" className="icon-btn" data-max-toggle aria-label={maxed ? "바둑판으로 복원" : "크게 보기"} data-tip={maxed ? "바둑판으로 돌아가기 (Esc)" : "이 레포만 크게 보기"} onClick={() => onToggleMax(repo.path)}>
+        <Icon name={maxed ? "shrink" : "expand"} />
+      </button>
+    ) },
+  ];
+  const keptRanks = toolList.map((t) => t.rank).sort((a, b) => a - b).slice(0, shownTools);
+  const inlineTools = toolList.filter((t) => keptRanks.includes(t.rank)).map((t) => t.node(false));
+  const folded = toolList.filter((t) => !keptRanks.includes(t.rank));
+  const foldedTools = folded.map((t) => t.node(true));
+  const foldedOn = folded.some((t) => t.on);
+
+  // The height an offscreen tile is packed by until it renders; the header is always one line.
+  const chromeH = Math.round(TILE_CHROME * fontScale);
 
   return (
     <article ref={articleRef} data-path={repo.path} hidden={searchHidden}
@@ -1710,7 +1765,7 @@ function RepoTileImpl({
       className={`tile size-${size}${customH ? " sized" : ""}${dense ? " dense" : ""}${graphCapped ? " graph-capped" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${seen ? " seen" : ""}`}
       onPointerDown={acknowledge} onKeyDownCapture={acknowledge} onKeyDown={onTileKey}>
       <header className="tile-head">
-        <div ref={lineRef} className={`tile-line${headWrap ? " wrap" : ""}`}>
+        <div ref={lineRef} className="tile-line">
           <div className="tile-title">
           {hasGrip && (
             <button className="icon-btn drag-handle" aria-label={`${repo.name} 옮기기`} data-tip="끌어서 순서 바꾸기 · ← → 키로 한 칸씩"
@@ -1744,56 +1799,14 @@ function RepoTileImpl({
           )}
           </div>
           <div ref={toolsRef} className="tile-tools">
-            <button className="icon-btn" aria-label="현재 브랜치 위치로 이동" aria-keyshortcuts="h" data-tip="현재 브랜치 위치(HEAD)로 이동 · h" onClick={onJumpClick} disabled={!data?.head}>
-              <Icon name="locate" />
-            </button>
-            <button className={`icon-btn${fetchError ? " danger" : ""}`} aria-label="git fetch" data-tip={fetchError ? `fetch 실패: ${fetchError}` : "이 레포에서 git fetch로 원격 변경 확인"} onClick={() => onFetch(repo.path)} disabled={fetching}>
-              <Icon name="fetch" className={fetching ? "pulse" : ""} />
-            </button>
-            {onPathFilter && (
-              <button className={`icon-btn${pathFilter ? " on" : ""}`} aria-label="경로 필터" aria-pressed={!!pathFilter} data-tip="경로·패턴을 바꾼 커밋만 보기"
-                onClick={() => {
-                  setFilterDraft((d) => (d === null ? pathFilter ?? "" : null));
-                  requestAnimationFrame(() => filterInput.current?.focus());
-                }}>
-                <Icon name="filter" />
-              </button>
+            {inlineTools.slice(0, -1)}
+            {foldedTools.length > 0 && (
+              <Overflow className={`icon-btn tile-more${foldedOn ? " on" : ""}`} label="도구 더보기" tip="이 레포의 다른 도구"
+                trigger={<Icon name="more" size={16} />}>
+                <div className="tile-tools-menu">{foldedTools}</div>
+              </Overflow>
             )}
-            {onLabel && (
-              <button ref={labelBtn} className={`icon-btn${labelDraft ? " on" : ""}`} aria-label="별칭·이모지 편집" aria-expanded={!!labelDraft} data-tip="별칭·이모지 편집 (이름 더블클릭)"
-                onClick={() => (labelDraft ? closeLabel() : openLabel())}>
-                <Icon name="edit" />
-              </button>
-            )}
-            {onEditor && (
-              <button className="icon-btn" aria-label="에디터에서 열기" aria-keyshortcuts="e" data-tip={`${editorName ?? "에디터"}에서 열기 · e`} onClick={() => onEditor(repo.path)}>
-                <Icon name="code" />
-              </button>
-            )}
-            {onTerminal && (
-              <button className="icon-btn" aria-label="이 레포에서 터미널 열기" data-tip="이 레포에서 터미널 열기" onClick={() => onTerminal(repo.path)}>
-                <Icon name="terminal" />
-              </button>
-            )}
-            <button className="icon-btn" aria-label="새로고침" data-tip="이 레포의 그래프 다시 읽기" onClick={() => onRefresh(repo.path)} disabled={log?.loading}>
-              <Icon name="refresh" className={log?.loading ? "spin" : ""} />
-            </button>
-            {!maxed && onResize && (
-              customW || customH ? (
-                <button className="icon-btn custom-size" aria-label={`직접 조절한 크기 되돌리기 (현재 직접, 기본 ${sizeLabel(size)})`} data-tip={`직접 조절한 크기를 ${josa(sizeLabel(size), "로/으로")} 되돌리기`}
-                  onClick={() => onResizeFree ? onResizeFree(repo.path, { w: null, h: null }) : onResize(repo.path, size)}>
-                  <Icon name="tileSize" />
-                </button>
-              ) : (
-                <button className="icon-btn" aria-label={`타일 크기 바꾸기 (현재 ${sizeLabel(size)})`} data-tip={`타일 크기 바꾸기: 지금 ${sizeLabel(size)} (작게 → 보통 → 크게 → 넓게)`}
-                  onClick={() => onResize(repo.path, nextSize(size))}>
-                  <Icon name="tileSize" />
-                </button>
-              )
-            )}
-            <button className="icon-btn" data-max-toggle aria-label={maxed ? "바둑판으로 복원" : "크게 보기"} data-tip={maxed ? "바둑판으로 돌아가기 (Esc)" : "이 레포만 크게 보기"} onClick={() => onToggleMax(repo.path)}>
-              <Icon name={maxed ? "shrink" : "expand"} />
-            </button>
+            {inlineTools[inlineTools.length - 1]}
           </div>
         </div>
         <div className="tile-sub" title={repo.path}>

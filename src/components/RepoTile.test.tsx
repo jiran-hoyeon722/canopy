@@ -1299,27 +1299,32 @@ describe("RepoTile narrow layout", () => {
     expect(pills.map((p) => p.classList.contains("short"))).toEqual([false, true]);
   });
 
-  it("decides the header wrap from the tile's width, so a new-commit badge does not move the tools", () => {
+  it("folds header tools behind 더보기 by the tile's width alone, so a new-commit badge does not move them", () => {
     const lineW = { v: 0 };
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
       if (this.classList.contains("tile-body")) return lineW.v + 24;
       return this.classList.contains("tile-line") ? lineW.v : 0;
     });
-    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-      return this.parentElement?.classList.contains("tile-tools") ? 60 : 0;
-    });
-    const line = (c: HTMLElement) => c.querySelector(".tile-line")!;
-    lineW.v = 346;
+    const tools = (c: HTMLElement) => [...c.querySelectorAll(".tile-tools > button")].map((b) => b.getAttribute("aria-label"));
+    lineW.v = 300;
     const narrow = render(<RepoTile {...props} log={state(base)} />);
-    expect(line(narrow.container).classList.contains("wrap")).toBe(true);
+    // 300 - 200 for the title leaves four 28px slots: two tools, 더보기, 크게 보기.
+    expect(tools(narrow.container)).toEqual(["git fetch", "도구 더보기", "크게 보기"]);
     narrow.rerender(<RepoTile {...props} freshCount={3} log={state(base)} />);
-    expect(line(narrow.container).classList.contains("wrap")).toBe(true);
+    expect(tools(narrow.container)).toEqual(["git fetch", "도구 더보기", "크게 보기"]);
+    // The folded tools open under it with their names, and using one closes the panel.
+    fireEvent.click(screen.getByRole("button", { name: "도구 더보기" }));
+    const panel = screen.getByRole("group", { name: "도구 더보기" });
+    expect([...panel.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["현재 브랜치로 이동", "새로고침"]);
+    fireEvent.click(screen.getByRole("button", { name: "새로고침" }));
+    expect(props.onRefresh).toHaveBeenCalledWith("/w/sample");
+    expect(screen.queryByRole("group", { name: "도구 더보기" })).toBeNull();
     cleanup();
     lineW.v = 600;
     const wide = render(<RepoTile {...props} log={state(base)} />);
-    expect(line(wide.container).classList.contains("wrap")).toBe(false);
+    expect(wide.container.querySelector(".tile-more")).toBeNull();
     wide.rerender(<RepoTile {...props} freshCount={3} log={state(base)} />);
-    expect(line(wide.container).classList.contains("wrap")).toBe(false);
+    expect(wide.container.querySelector(".tile-more")).toBeNull();
     expect(wide.container.querySelector(".tile-title .badge")).not.toBeNull();
   });
 
@@ -1906,8 +1911,8 @@ describe("RepoTile measured by the shared ResizeObserver", () => {
   const size = (target: Element | null, w: number, h = 32, bw = w) => ({
     target, contentRect: { width: w, height: h }, contentBoxSize: [{ inlineSize: w, blockSize: h }], borderBoxSize: [{ inlineSize: bw, blockSize: h }],
   });
-  const report = (c: HTMLElement, { body: w, line, tools }: { body: number; line: number; tools: number }) =>
-    act(() => deliver([size(c.querySelector(".tile-body"), w, 312, w), size(c.querySelector(".tile-line"), line), size(c.querySelector(".tile-tools"), 0, 28, tools)]));
+  const report = (c: HTMLElement, { body: w, line }: { body: number; line: number }) =>
+    act(() => deliver([size(c.querySelector(".tile-body"), w, 312, w), size(c.querySelector(".tile-line"), line)]));
 
   beforeEach(() => {
     vi.stubGlobal("ResizeObserver", class {
@@ -1928,14 +1933,14 @@ describe("RepoTile measured by the shared ResizeObserver", () => {
     vi.unstubAllGlobals();
   });
 
-  it("picks its columns and header wrap from the reported sizes without reading the DOM", () => {
+  it("picks its columns and header tools from the reported sizes without reading the DOM", () => {
     const view = render(<RepoTile {...props} log={state(base)} />);
-    report(view.container, { body: 362, line: 346, tools: 180 });
+    report(view.container, { body: 316, line: 300 });
     expect(heads(view.container)).toEqual(["", "설명"]);
-    expect(view.container.querySelector(".tile-line")!.classList.contains("wrap")).toBe(true);
-    report(view.container, { body: 700, line: 684, tools: 180 });
+    expect(view.container.querySelector(".tile-more")).not.toBeNull();
+    report(view.container, { body: 700, line: 684 });
     expect(heads(view.container).slice(1)).toEqual(["설명", "날짜", "작성자", "커밋"]);
-    expect(view.container.querySelector(".tile-line")!.classList.contains("wrap")).toBe(false);
+    expect(view.container.querySelector(".tile-more")).toBeNull();
     expect(reads).toEqual({ clientWidth: 0, offsetWidth: 0, scrollTop: 0, clientHeight: 0 });
   });
 
@@ -1944,7 +1949,7 @@ describe("RepoTile measured by the shared ResizeObserver", () => {
     const long = repoLog(Array.from({ length: 40 }, (_, k) => commit(sha(39 - k), k < 39 ? [sha(38 - k)] : [], 10_000 - k, [], `줄 ${k}번`)));
     const view = render(<RepoTile {...props} log={state(long)} />);
     const el = view.container.querySelector(".tile-body") as HTMLElement;
-    report(view.container, { body: 700, line: 684, tools: 180 });
+    report(view.container, { body: 700, line: 684 });
     expect(el.classList.contains("at-end")).toBe(false);
     const toggle = vi.spyOn(el.classList, "toggle");
     let top = 0;
@@ -1966,7 +1971,7 @@ describe("RepoTile measured by the shared ResizeObserver", () => {
 
   it("drops the fade when every row fits", () => {
     const view = render(<RepoTile {...props} log={state(base)} />);
-    report(view.container, { body: 700, line: 684, tools: 180 });
+    report(view.container, { body: 700, line: 684 });
     expect(view.container.querySelector(".tile-body")!.classList.contains("at-end")).toBe(true);
   });
 
@@ -1976,7 +1981,7 @@ describe("RepoTile measured by the shared ResizeObserver", () => {
     const view = render(<RepoTile {...props} log={state(long)} />);
     const built = () => view.container.querySelectorAll(".commit-row").length;
     expect(built()).toBeLessThan(60);
-    report(view.container, { body: 700, line: 684, tools: 180 });
+    report(view.container, { body: 700, line: 684 });
     expect(built()).toBeLessThan(60);
     expect(built()).toBeGreaterThan(10);
   });
@@ -1984,16 +1989,16 @@ describe("RepoTile measured by the shared ResizeObserver", () => {
   it("gives a far tile, whose contents the browser skips laying out, the columns and header of a laid-out one as wide", () => {
     const near = render(<RepoTile {...props} log={state(base)} />);
     const tileOf = (c: HTMLElement) => c.querySelector("article")!;
-    act(() => deliver([size(tileOf(near.container), 378), size(near.container.querySelector(".tile-body"), 362, 312), size(near.container.querySelector(".tile-line"), 346), size(near.container.querySelector(".tile-tools"), 0, 28, 180)]));
+    act(() => deliver([size(tileOf(near.container), 332), size(near.container.querySelector(".tile-body"), 316, 312), size(near.container.querySelector(".tile-line"), 300)]));
     const far = render(<RepoTile {...props} repo={{ ...props.repo, path: "/w/far" }} log={state(base)} />);
     // Only its own box is laid out.
-    act(() => deliver([size(tileOf(far.container), 378)]));
+    act(() => deliver([size(tileOf(far.container), 332)]));
     expect(heads(far.container)).toEqual(["", "설명"]);
-    expect(far.container.querySelector(".tile-line")!.classList.contains("wrap")).toBe(true);
+    expect(far.container.querySelector(".tile-more")).not.toBeNull();
     // Widened while still far: it follows its own width.
     act(() => deliver([size(tileOf(far.container), 716)]));
     expect(heads(far.container).slice(1)).toEqual(["설명", "날짜", "작성자", "커밋"]);
-    expect(far.container.querySelector(".tile-line")!.classList.contains("wrap")).toBe(false);
+    expect(far.container.querySelector(".tile-more")).toBeNull();
     expect(reads.clientWidth + reads.offsetWidth).toBe(0);
   });
 
@@ -2022,7 +2027,7 @@ describe("RepoTile measured by the shared ResizeObserver", () => {
 
   it("reads no scroll offset for a new log while it sits at the top", () => {
     const view = render(<RepoTile {...props} log={state(base)} />);
-    report(view.container, { body: 700, line: 684, tools: 180 });
+    report(view.container, { body: 700, line: 684 });
     const next = repoLog([commit("ddddddd1", ["ccccccc1"], 400, [main], "네 번째 커밋"), ...base.commits.map((c) => ({ ...c, refs: [] }))]);
     view.rerender(<RepoTile {...props} log={state(next)} />);
     expect(screen.getByRole("option", { name: /네 번째 커밋/ })).toBeTruthy();

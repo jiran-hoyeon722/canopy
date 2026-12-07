@@ -48,8 +48,6 @@ export function tileSpan(size: TileSize, cols: number): { col: number; bodyRows:
 export const PACK_UNIT = 4;
 // A tile's height besides its body (header, column header row, border) at font scale 1; only a first guess before measuring.
 export const TILE_CHROME = 101;
-// What a header adds when its tools move to a second line: a 28px icon row and the 4px gap above it.
-export const HEAD_WRAP_H = 32;
 export const packSpan = (tileH: number, gap: number, unit = PACK_UNIT) => Math.max(1, Math.ceil((tileH + gap) / unit));
 
 export interface PackItem {
@@ -382,11 +380,17 @@ export function pillRoom(fit: RowColumns, n: number, more: boolean, subjectW: nu
 const TITLE_ROOM = 200;
 const GRIP_W = 22;
 
-// Whether the tile header moves its tools to a second line. It is decided from widths alone, never from what the title
-// holds right now, so a badge or warning icon appearing never changes the header's height.
-export function headWraps(lineW: number, toolsW: number, scale = 1, grip = true): boolean {
-  if (!(lineW > 0)) return false;
-  return lineW < toolsW + (grip ? GRIP_W : 0) + Math.round(TITLE_ROOM * scale);
+// A header tool button (.icon-btn): a fixed width at every font size, with no gap between them.
+export const TOOL_W = 28;
+
+// How many of a tile's header tools stay beside its name; the rest go behind a 더보기 button that takes one tool's
+// room, so the header is always one line. It is decided from widths alone, never from what the title holds right now,
+// so a badge or warning icon appearing never moves a tool. The first tool (크게 보기) always stays.
+export function toolsShown(lineW: number, total: number, scale = 1, grip = true): number {
+  if (!(lineW > 0)) return total;
+  const room = lineW - (grip ? GRIP_W : 0) - Math.round(TITLE_ROOM * scale);
+  if (room >= total * TOOL_W) return total;
+  return Math.max(1, Math.min(total - 1, Math.floor(room / TOOL_W) - 1));
 }
 
 // A ref name this short is shown whole; longer sibling pills give way instead.
