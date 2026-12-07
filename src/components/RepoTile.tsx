@@ -17,7 +17,7 @@ import { canObserveSize, observeSize } from "../lib/resize";
 import { anchorSlack, anchoredScrollTop, centerScrollTop, clampMenu, glideFrom, graphRows, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { josa, particle } from "../lib/josa";
-import { ALL_COLUMNS, AUTHOR_COL, bodyPx, DATE_COL, fitSpan, GRAPH_MAX_LANES, graphColumn, graphWidth, GRID_GAP, headWraps, HEAD_WRAP_H, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SHA_COL, SUB_COLS, sizeLabel, TILE_CHROME, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
+import { ALL_COLUMNS, AUTHOR_COL, bodyPx, DATE_COL, fitBody, fitSpan, GRAPH_MAX_LANES, graphColumn, graphWidth, GRID_GAP, headWraps, HEAD_WRAP_H, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, pillRoom, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SHA_COL, SUB_COLS, sizeLabel, TILE_CHROME, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
 import type { ResizeAxis } from "../hooks/useTileResize";
 import { packedSpan } from "../hooks/usePackedGrid";
 import { highlightRanges, type TileHits } from "../lib/search";
@@ -187,6 +187,7 @@ interface RowContentProps {
   detached: boolean;
   fit: RowColumns;
   cutRef: CutRef;
+  rowRoom: RowRoom;
   color: string;
   flashRefs: Set<string>;
   terms: string[];
@@ -196,9 +197,11 @@ interface RowContentProps {
   onLess: (sha: string) => void;
 }
 
-// The name as it fits the pill's cap, and whether the remote's name still fits whole beside it.
-type CutRef = (p: Pill, pair: boolean) => { text: string; twin: boolean };
+// The name as it fits a cap of `room` px, and whether the remote's name still fits whole beside it.
+type CutRef = (p: Pill, room: number) => { text: string; twin: boolean };
 const keepRef: CutRef = (p) => ({ text: p.label, twin: true });
+// The cap for each of a row's n ref names, given what else the row holds.
+type RowRoom = (n: number, more: boolean, subject: string) => number;
 let sansFamily = "";
 // The family ref names are set in, read once: canvas measuring takes no CSS variables.
 const pillFamily = () => (sansFamily ||= getComputedStyle(document.body).fontFamily || "sans-serif");
@@ -209,12 +212,12 @@ const sameCommit = (a: Commit, b: Commit) =>
   a === b || (a.sha === b.sha && a.subject === b.subject && a.author === b.author && a.time === b.time && sameRefs(a.refs, b.refs));
 
 // The lane-coloured icon cell, the name, and the remote's name when local and remote sit on one commit.
-function PillBody({ p, showRemote, cutRef = keepRef, pair = false }: { p: Pill; showRemote: boolean; cutRef?: CutRef; pair?: boolean }) {
-  const cut = cutRef(p, pair);
+function PillBody({ p, showRemote, cutRef = keepRef, room = Infinity }: { p: Pill; showRemote: boolean; cutRef?: CutRef; room?: number }) {
+  const cut = cutRef(p, room);
   return (
     <>
       <span className="pill-icon" aria-hidden="true"><RefIcon name={p.kind === "tag" ? "tag" : "branch"} /></span>
-      <span className="pill-text">
+      <span className="pill-text" style={Number.isFinite(room) ? { maxWidth: room } : undefined}>
         <span className="pill-label">{cut.text}</span>
         {p.remote && showRemote && cut.twin && (
           <span className="pill-twin" aria-label={`${josa(p.remote, "와/과")} 같은 커밋`}>{p.remote.slice(0, p.remote.indexOf("/"))}</span>
@@ -226,8 +229,9 @@ function PillBody({ p, showRemote, cutRef = keepRef, pair = false }: { p: Pill; 
 
 // What a row shows, apart from where it sits in the list: a new log brings new commit objects and shifts every index,
 // and only the rows whose own content changed should be built again.
-const RowContent = memo(function RowContent({ c, isWt, showRemote, detached, fit, cutRef, color, flashRefs, terms, shaHit, nowMs, onMore, onLess }: RowContentProps) {
+const RowContent = memo(function RowContent({ c, isWt, showRemote, detached, fit, cutRef, rowRoom, color, flashRefs, terms, shaHit, nowMs, onMore, onLess }: RowContentProps) {
   const { shown, hidden } = splitPills(toPills(c.refs, showRemote, detached), fit.pills);
+  const room = shown.length ? rowRoom(shown.length, hidden.length > 0, c.subject) : Infinity;
   return (
     <>
       <span />
@@ -235,7 +239,7 @@ const RowContent = memo(function RowContent({ c, isWt, showRemote, detached, fit
         {shown.map((p) => (
           <span key={p.key} title={p.key === HEAD_PILL ? "분리된 HEAD: 지금 체크아웃된 커밋" : p.remote && showRemote ? `${p.label} · ${josa(p.remote, "와/과")} 같은 커밋` : p.label}
             className={`pill pill-${p.kind}${p.isHead ? " head" : ""}${p.label.length <= SHORT_PILL ? " short" : ""}${shown.length > 1 ? " pair" : ""}${pillMoved(p, flashRefs) ? " pill-flash" : ""}`} style={{ ["--c" as string]: color }}>
-            <PillBody p={p} showRemote={showRemote} cutRef={cutRef} pair={shown.length > 1} />
+            <PillBody p={p} showRemote={showRemote} cutRef={cutRef} room={room} />
           </span>
         ))}
         {hidden.length > 0 && (
@@ -355,8 +359,14 @@ function RepoTileImpl({
   const detailCap = Math.round(DETAIL_H * fontScale);
   const px = (n: number) => `${Math.round(n * fontScale)}px`;
   // A preset height is in rows, so it grows with 글자 크기; a dragged height stays the px the user chose.
-  const bodyH = customH ? givenBodyH : Math.round(((givenBodyH - 8) / BASE_ROW) * baseRow) + 8;
+  const presetH = customH ? givenBodyH : Math.round(((givenBodyH - 8) / BASE_ROW) * baseRow) + 8;
   const pathFilter = log?.filter;
+  // Fitted to the commits plus one row always kept for the working-tree row: a commit clears that row and adds the
+  // commit in two separate updates, and fitting to the rows shown would shrink the tile and grow it straight back.
+  // Still loading, it keeps the preset the skeleton fills.
+  const bodyH = customH ? givenBodyH
+    : log?.data ? fitBody(presetH, log.data.commits.length + 1, ROW)
+    : log?.error ? fitBody(presetH, 0, ROW) : presetH;
   const noteId = useId();
   const rowId = (sha: string) => `${noteId}-row-${sha}`;
 
@@ -1255,16 +1265,20 @@ function RepoTileImpl({
     if (!Number.isFinite(fit.pillPx)) return keepRef;
     const size = (dense ? 12 : 13) * fontScale;
     const pad = 9 * fontScale + 1;
-    return (p, pair) => {
+    return (p, cap) => {
       const font = `${p.isHead ? 600 : 400} ${size}px ${pillFamily()}`;
-      const room = (pair ? fit.pairPx : fit.pillPx) - pad;
+      const room = cap - pad;
       const text = shortenRef(p.label, (t) => (textWidth(t, font) ?? 0) <= room, p.kind === "remote");
       if (!p.remote) return { text, twin: false };
       // The remote's name shows whole or not at all: only when the name was not cut and it still fits beside it.
       const twinW = textWidth(p.remote.slice(0, p.remote.indexOf("/")), `400 ${size}px ${pillFamily()}`);
       return { text, twin: twinW === null || (text === p.label && (textWidth(text, font) ?? 0) + twinW + pad + 1 <= room) };
     };
-  }, [fit.pillPx, fit.pairPx, fontScale, dense]);
+  }, [fit.pillPx, fontScale, dense]);
+  const rowRoom = useMemo((): RowRoom => {
+    const size = (dense ? 12 : 13) * fontScale;
+    return (n, more, subject) => pillRoom(fit, n, more, textWidth(subject, `400 ${size}px ${pillFamily()}`), fontScale);
+  }, [fit, fontScale, dense]);
   const stacked = !fit.date && !fit.author;
   // Read once per change to what the open detail shows, not per frame: each side is laid out at its own height
   // (.detail-meta / .detail-files), so their scroll heights are what they need. While the file list loads the panel keeps
@@ -1435,7 +1449,7 @@ function RepoTileImpl({
         }}
         onBlur={() => hideMore(c.sha)}
       >
-        <RowContent c={c} isWt={isWt} showRemote={showRemote} detached={detached} fit={fit} cutRef={cutRef} color={color} flashRefs={c.refs.length ? flashRefs : NO_FLASH}
+        <RowContent c={c} isWt={isWt} showRemote={showRemote} detached={detached} fit={fit} cutRef={cutRef} rowRoom={rowRoom} color={color} flashRefs={c.refs.length ? flashRefs : NO_FLASH}
           terms={terms} shaHit={shaHit} nowMs={fit.date ? nowMs : 0} onMore={showMore} onLess={hideMore} />
       </div>
     );

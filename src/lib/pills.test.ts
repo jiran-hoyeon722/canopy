@@ -146,33 +146,30 @@ describe("shortenRef", () => {
     expect(shortenRef(dep, upTo(40), true)).toBe("origin/…/npm-security-678b280d76");
   });
 
-  it("keeps the words at the start of a last segment too long to keep whole, not its hash", () => {
-    expect(shortenRef(dep, upTo(20), true)).toBe("origin/…/npm-securi…");
-    // A narrow tile cuts by the same rule: the remote and the last segment's start, never the folders' start.
-    const s = shortenRef(dep, upTo(16), true);
-    expect(s).toBe("origin/…/npm-se…");
-    expect(s).not.toMatch(/dependab|678b|80d76/);
+  it("cuts every name once, in the middle, never at its start or end", () => {
+    const names = [dep, "origin/feat/provider-sso", "feature/task-12", "feature/offline-mode", "feat/responsive-2c-files-notify", "fix/webgl-renderer"];
+    for (const name of names) {
+      for (let n = 6; n < name.length; n++) {
+        const s = shortenRef(name, upTo(n), name.startsWith("origin/"));
+        expect(s.length).toBeLessThanOrEqual(n);
+        expect(s.split("…")).toHaveLength(2);
+        expect(s.startsWith("…") || s.endsWith("…")).toBe(false);
+      }
+    }
   });
 
-  it("cuts both ends of the whole name only when not even the remote and a letter fit", () => {
+  it("keeps the remote and both ends once the folders are gone", () => {
+    expect(shortenRef(dep, upTo(20), true)).toBe("origin/depend…280d76");
+    expect(shortenRef("origin/feat/provider-sso", upTo(18), true)).toBe("origin/feat/…r-sso");
+    expect(shortenRef("origin/task-12", upTo(10), true)).toBe("origin/t…2");
     expect(shortenRef(dep, upTo(9), true)).toBe("orig…0d76");
   });
 
-  it("keeps the slash before a cut last segment", () => {
-    expect(shortenRef("origin/feat/provider-sso", upTo(18), true)).toBe("origin/…/provider…");
-    expect(shortenRef("origin/feat/provider", upTo(16), true)).toBe("origin/…/provid…");
-    expect(shortenRef("origin/feat/provider", upTo(17), true)).toBe("origin/…/provider");
-  });
-
-  it("drops a local name's first folder before cutting its last segment, but never a remote", () => {
-    expect(shortenRef("feature/task-12", upTo(10))).toBe("…/task-12");
-    expect(shortenRef("origin/task-12", upTo(10), true)).toBe("origin/ta…");
-    // Fewer than four letters after the first folder: the folder goes instead.
-    expect(shortenRef("feature/task-12", upTo(8))).toBe("…/task-…");
-  });
-
-  it("marks no dropped folder in a name with only one", () => {
-    expect(shortenRef("feat/responsive-2c-files-notify", upTo(25))).toBe("feat/responsive-2c-files…");
+  it("shortens a local name's first folder before cutting into its last segment", () => {
+    expect(shortenRef("feature/task-12", upTo(12))).toBe("fea…/task-12");
+    expect(shortenRef("feature/task-12", upTo(10))).toBe("f…/task-12");
+    expect(shortenRef("feature/task-12", upTo(8))).toBe("feat…-12");
+    expect(shortenRef("feat/responsive-2c-files-notify", upTo(25))).toBe("feat/respons…files-notify");
   });
 
   it("cuts a name without folders in the middle", () => {

@@ -42,15 +42,13 @@ export function splitPills(pills: Pill[], max = MAX_PILLS) {
 
 export const pillMoved = (p: Pill, moved: Set<string>) => moved.has(p.label) || (!!p.remote && moved.has(p.remote));
 
-// A long ref name that does not fit, cut in the middle so it keeps where it lives (the remote and the first folder) and
-// what it is about: origin/dependabot/npm_and_yarn/npm-security-678b280d76 → origin/dependabot/…/npm-security-678b280d76.
-// Folders go from the inside out; when even origin/…/<last> does not fit, the last segment keeps its start (the words)
-// rather than its end (often a hash): origin/…/npm-security-6…. The same rule holds at every width, so a narrow tile
-// never shows the folders in place of the last segment. A local name may drop its first folder too (feature/task-12 →
-// …/task-12); a remote one always keeps its remote. A name without folders keeps both ends.
+// A long ref name that does not fit is cut once, always in the middle, so every cut name reads the same way: the start
+// says where it lives, the end what it is about. Inner folders go first, from the inside out:
+// origin/dependabot/npm_and_yarn/npm-security-678b280d76 → origin/dependabot/…/npm-security-678b280d76 → origin/…/npm-….
+// Then a local name's first folder shortens down to a letter (feature/task-12 → feat…/task-12 → f…/task-12); a remote
+// always keeps its remote. Past that the name keeps as much of both ends as fits (a remote still keeping its remote when
+// it can): feature/offline-mode → featur…e-mode.
 // `fits` says whether a candidate fits the room, so the cut follows the width the text really takes.
-const MIN_LAST = 4;
-
 export function shortenRef(name: string, fits: (s: string) => boolean, remote = false): string {
   if (fits(name)) return name;
   const segs = name.split("/");
@@ -59,9 +57,8 @@ export function shortenRef(name: string, fits: (s: string) => boolean, remote = 
     const cut = `${segs.slice(0, k).join("/")}/…/${last}`;
     if (fits(cut)) return cut;
   }
-  if (!remote && segs.length > 1 && fits(`…/${last}`)) return `…/${last}`;
-  const longest = (make: (n: number) => string, max: number) => {
-    let lo = 1;
+  const longest = (make: (n: number) => string, min: number, max: number) => {
+    let lo = min;
     let hi = max;
     while (lo < hi) {
       const mid = Math.ceil((lo + hi) / 2);
@@ -70,17 +67,15 @@ export function shortenRef(name: string, fits: (s: string) => boolean, remote = 
     }
     return make(lo);
   };
-  const lead = segs.length > 2 ? `${segs[0]}/…/` : `${segs[0]}/`;
-  const cutLast = (at: string) => longest((n) => `${at}${last.slice(0, n)}…`, last.length - 1);
-  if (segs.length > 1 && last.length > 1) {
-    // A local name's first folder is worth less than a few letters of its last segment.
-    if (fits(`${lead}${last[0]}…`)) {
-      const cut = cutLast(lead);
-      if (remote || cut.length - lead.length - 1 >= MIN_LAST) return cut;
-    }
-    if (!remote && fits(`…/${last[0]}…`)) return cutLast("…/");
+  if (!remote && segs.length > 1 && fits(`${segs[0][0]}…/${last}`)) {
+    return longest((n) => `${segs[0].slice(0, n)}…/${last}`, 1, segs[0].length - 1);
   }
-  return longest((n) => `${name.slice(0, Math.ceil(n / 2))}…${name.slice(name.length - Math.floor(n / 2))}`, name.length - 1);
+  const both = (head: string, rest: string) => (n: number) => `${head}${rest.slice(0, Math.ceil(n / 2))}…${rest.slice(rest.length - Math.floor(n / 2))}`;
+  const lead = `${segs[0]}/`;
+  if (remote && segs.length > 1 && fits(both(lead, name.slice(lead.length))(2))) {
+    return longest(both(lead, name.slice(lead.length)), 2, name.length - lead.length - 1);
+  }
+  return longest(both("", name), 1, name.length - 1);
 }
 
 let measureCtx: OffscreenCanvasRenderingContext2D | null | undefined;
