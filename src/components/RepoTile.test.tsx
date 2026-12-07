@@ -32,7 +32,7 @@ vi.mock("./Icon", async (load) => {
 const invokeMock = vi.mocked(invoke);
 
 const file = (path: string): FileChange => ({
-  path, oldPath: null, status: "M", additions: 2, deletions: 1, binary: false, truncated: false, patch: "@@ -1 +1 @@\n-a\n+b\n",
+  path, oldPath: null, status: "M", additions: 2, deletions: 1, binary: false, truncated: false, missing: false, patch: "@@ -1 +1 @@\n-a\n+b\n",
 });
 
 const main = { name: "main", kind: "local" as const, isHead: true };

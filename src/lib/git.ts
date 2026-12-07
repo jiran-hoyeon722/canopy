@@ -58,6 +58,8 @@ export interface FileChange {
   deletions: number | null;
   binary: boolean;
   truncated: boolean;
+  /** A partial clone's blob that was never fetched: listed, but its lines cannot be shown. */
+  missing: boolean;
   patch: string;
 }
 

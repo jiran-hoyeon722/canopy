@@ -7,7 +7,7 @@ import type { FileChange } from "../lib/git";
 import { EXIT_FALLBACK_MS, usePresence } from "../hooks/usePresence";
 
 const file = (path: string): FileChange => ({
-  path, oldPath: null, status: "M", additions: 1, deletions: 1, binary: false, truncated: false, patch: `@@ -1 +1 @@\n-old ${path}\n+new ${path}\n`,
+  path, oldPath: null, status: "M", additions: 1, deletions: 1, binary: false, truncated: false, missing: false, patch: `@@ -1 +1 @@\n-old ${path}\n+new ${path}\n`,
 });
 const req = { repoName: "sample", range: "aaa ↔ bbb", path: "src/a.ts", files: [file("src/a.ts"), file("b.md")] };
 
@@ -27,6 +27,14 @@ describe("DiffDrawer", () => {
     unmount();
     expect(document.activeElement).toBe(opener);
     opener.remove();
+  });
+
+  it("says a partial clone's unfetched file has no local content instead of showing no lines", () => {
+    const gone: FileChange = { ...file("big.bin"), additions: null, deletions: null, missing: true, patch: "" };
+    render(<DiffDrawer req={{ ...req, path: "big.bin", files: [gone] }} onClose={() => {}} />);
+    expect(screen.getByText("partial clone이라 이 파일 내용이 로컬에 없습니다.")).toBeTruthy();
+    expect(screen.queryByText("표시할 변경 줄이 없습니다.")).toBeNull();
+    expect(screen.queryByText("+")).toBeNull();
   });
 
   it("moves between files with j and k and shows the directory next to the name", () => {
