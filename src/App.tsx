@@ -852,7 +852,7 @@ export default function App() {
   const openRef = useRef(open);
   openRef.current = open;
   const openEditor = useCallback((path: string) => openRef.current(path, "editor"), []);
-  const terminalName = terminalApp ? appLabel(terminalApp) : "터미널";
+  const terminalName = terminalApp && terminalApp !== "Terminal" ? appLabel(terminalApp) : "터미널";
 
   const buildCommands = (ctx: string | null, hover: string | null = null): PaletteCommand[] => {
     const repoName = (p: string) => {

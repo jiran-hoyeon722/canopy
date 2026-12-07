@@ -1110,6 +1110,8 @@ function RepoTileImpl({
     if (isTypingTarget(e.target) || (e.target as HTMLElement).closest?.("[role=menu]")) return;
     if (e.key === "e" && !onEditor) return;
     e.preventDefault();
+    // Each repeat would spawn another `open -a` for the editor.
+    if (e.key === "e" && e.repeat) return;
     if (e.key === "e") onEditor?.(repo.path);
     else jumpToHead();
   };
