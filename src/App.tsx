@@ -196,6 +196,13 @@ export default function App() {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const changedStep = useRef<ChangedStep | null>(null);
   const failedStep = useRef<ChangedStep | null>(null);
+  const [crashed, setCrashed] = useState<ReadonlySet<string>>(() => new Set());
+  const markCrashed = useCallback((path: string, on: boolean) => setCrashed((prev) => {
+    if (prev.has(path) === on) return prev;
+    const next = new Set(prev);
+    if (on) next.add(path); else next.delete(path);
+    return next;
+  }), []);
   const mainRef = useRef<HTMLElement>(null);
   const toolbarRef = useRef<HTMLElement>(null);
   const filterRef = useRef<HTMLDivElement>(null);
@@ -755,8 +762,9 @@ export default function App() {
   const shownChanged = shownPaths.filter((p) => changed.includes(p));
   const freshTotal = board.repos.reduce((n, r) => n + board.freshCount(r.path), 0);
 
-  // A repo whose fetch or graph read failed, in board order, for the toolbar's step-through button.
-  const failedPaths = shownPaths.filter((p) => board.fetchErrors[p] || board.logs[p]?.error);
+  // Every failed repo counts, even one the filter or search hides, so the toolbar never understates failures.
+  const failedPaths = (orderedPaths.length ? orderedPaths : board.repos.map((r) => r.path))
+    .filter((p) => board.fetchErrors[p] || board.logs[p]?.error || crashed.has(p));
   // Only the fetch the user asked for is announced; background rounds keep the count on the toolbar line.
   const fetchAll = async () => {
     const failed = await board.fetchAll();
@@ -787,11 +795,12 @@ export default function App() {
     const step = nextChanged(failedPaths, failedStep.current);
     if (!step) return;
     failedStep.current = step;
+    if (!shownPaths.includes(step.path)) return goToRepo(step.path);
     tileEl(step.path)?.scrollIntoView?.({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
   };
   const failedTip = failedPaths.map((p) => {
     const name = board.repos.find((r) => r.path === p)?.name ?? p;
-    return `${name}: ${board.logs[p]?.error ? "그래프 읽기 실패" : "fetch 실패"}`;
+    return `${name}: ${crashed.has(p) ? "타일 그리기 오류" : board.logs[p]?.error ? "그래프 읽기 실패" : "fetch 실패"}`;
   }).join("\n");
   const fetchLabel = intervalLabel(board.fetchInterval);
   const liveTitle = [
@@ -1184,7 +1193,7 @@ export default function App() {
               const size = sizes[r.path] ?? "normal";
               const span = resolveTile(size, cols, custom[r.path], minW);
               return (
-                <ErrorBoundary key={r.path} fallback={(error, retry) => <TileCrash path={r.path} name={r.name} colSpan={span.col} error={error} retry={retry} />}>
+                <ErrorBoundary key={r.path} onError={() => markCrashed(r.path, true)} onReset={() => markCrashed(r.path, false)} fallback={(error, retry) => <TileCrash path={r.path} name={r.name} colSpan={span.col} error={error} retry={retry} />}>
                 <RepoTile
                   repo={r}
                   label={labels[r.path]}

@@ -226,6 +226,25 @@ describe("toolbar fetch status", () => {
       proto.scrollIntoView = had;
     }
   });
+  it("counts a failed repo the search hides, and clears the search to reach it", async () => {
+    const scrolled: string[] = [];
+    const proto = HTMLElement.prototype as { scrollIntoView?: () => void };
+    const had = proto.scrollIntoView;
+    proto.scrollIntoView = function (this: HTMLElement) { if (this.dataset.path) scrolled.push(this.dataset.path); };
+    try {
+      fetchFails = new Set(["/w/beta"]);
+      await boot();
+      fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
+      await screen.findByRole("button", { name: "1개 실패" });
+      fireEvent.change(screen.getByRole("searchbox"), { target: { value: "alpha" } });
+      await waitFor(() => expect(tile("beta").hidden || tile("beta").closest("[hidden]")).toBeTruthy());
+      fireEvent.click(screen.getByRole("button", { name: "1개 실패" }));
+      await waitFor(() => expect(scrolled).toContain("/w/beta"));
+      expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("");
+    } finally {
+      proto.scrollIntoView = had;
+    }
+  });
   it("jumps the focused tile to its HEAD from the command palette", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       if (cmd === "scan_repos") return [{ path: "/w/alpha", name: "alpha" }, { path: "/w/beta", name: "beta" }];

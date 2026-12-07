@@ -3,6 +3,8 @@ import { Component, type ReactNode } from "react";
 interface Props {
   fallback: (error: Error, retry: () => void) => ReactNode;
   children: ReactNode;
+  onError?: (error: Error) => void;
+  onReset?: () => void;
 }
 
 export class ErrorBoundary extends Component<Props, { error: Error | null }> {
@@ -14,9 +16,18 @@ export class ErrorBoundary extends Component<Props, { error: Error | null }> {
 
   componentDidCatch(error: Error) {
     console.error("[canopy] 화면을 그리다 오류가 났습니다", error);
+    this.props.onError?.(error);
   }
 
-  retry = () => this.setState({ error: null });
+  // A boundary that leaves (its tile filtered out) draws afresh when it comes back, so its crash no longer counts.
+  componentWillUnmount() {
+    if (this.state.error) this.props.onReset?.();
+  }
+
+  retry = () => {
+    this.setState({ error: null });
+    this.props.onReset?.();
+  };
 
   render() {
     return this.state.error ? this.props.fallback(this.state.error, this.retry) : this.props.children;
