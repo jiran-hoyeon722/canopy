@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { HEAD_EVENT, RepoTile, REVEAL_EVENT } from "./RepoTile";
+import { HEAD_EVENT, moveView, RepoTile, REVEAL_EVENT } from "./RepoTile";
 import type { FileChange, RepoLog } from "../lib/git";
 import type { LogState } from "../hooks/useBoard";
 import { commit, repoLog } from "../lib/fixtures";
@@ -1554,6 +1554,24 @@ describe("RepoTile jump to HEAD", () => {
     expect(note(view.container)).toBe("HEAD 커밋이 경로 필터에 걸러졌거나 불러온 최근 커밋 200개 범위 밖에 있습니다 · w000015");
   });
 
+  it("shows a failed log as a short summary with retry and terminal, keeping git's own words folded away", () => {
+    const onTerminal = vi.fn();
+    const props = {
+      repo: { path: "/w/sample", name: "sample", kind: "repo" as const, linkedTo: null },
+      maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(), onTerminal,
+    };
+    const view = render(<RepoTile {...props} log={{ loading: false, error: "fatal: bad object HEAD" }} />);
+    const card = screen.getByRole("alert");
+    expect(card.querySelector(".tile-fail-title")!.textContent).toMatch(/손상/);
+    expect(card.querySelector("details:not([open]) pre")!.textContent).toBe("fatal: bad object HEAD");
+    fireEvent.click(screen.getByRole("button", { name: "다시 읽기" }));
+    expect(props.onRefresh).toHaveBeenCalledWith("/w/sample");
+    fireEvent.click(screen.getByRole("button", { name: "터미널 열기" }));
+    expect(onTerminal).toHaveBeenCalledWith("/w/sample");
+    view.unmount();
+  });
+
   it("says the graph failed to load instead of still loading when the log errored", () => {
     const { view } = setup({ loading: false, error: "fatal: bad object HEAD" });
     act(() => {
@@ -2010,5 +2028,27 @@ describe("RepoTile measured by the shared ResizeObserver", () => {
     expect(screen.getByRole("option", { name: /네 번째 커밋/ })).toBeTruthy();
     expect(reads.scrollTop).toBe(0);
     expect(reads.clientHeight).toBe(0);
+  });
+});
+
+describe("moveView", () => {
+  // Every live update re-syncs the row window from a layout effect; a set there with the same top still cost a
+  // sync re-render, and a burst of updates stacked those into React's nested update limit.
+  it("only calls the row window's setter when the top actually moves", () => {
+    const set = vi.fn();
+    const view = { top: 0, set };
+    moveView(view, 0);
+    expect(set).not.toHaveBeenCalled();
+    moveView(view, 48);
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(view.top).toBe(48);
+    moveView(view, 48);
+    expect(set).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the top for a row window mounted later when none is listening", () => {
+    const view = { top: 0, set: null };
+    moveView(view, 72);
+    expect(view.top).toBe(72);
   });
 });

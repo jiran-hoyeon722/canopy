@@ -4,6 +4,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useBoard, useStored } from "./hooks/useBoard";
 import { HEAD_EVENT, RepoTile, REVEAL_EVENT, type DiffRequest, type TileSearch } from "./components/RepoTile";
 import { DiffDrawer } from "./components/DiffDrawer";
+import { ErrorBoundary, TileCrash } from "./components/ErrorBoundary";
 import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
 import { SearchField } from "./components/SearchField";
@@ -211,6 +212,14 @@ export default function App() {
   const zoomClear = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const changedStep = useRef<ChangedStep | null>(null);
+  const failedStep = useRef<ChangedStep | null>(null);
+  const [crashed, setCrashed] = useState<ReadonlySet<string>>(() => new Set());
+  const markCrashed = useCallback((path: string, on: boolean) => setCrashed((prev) => {
+    if (prev.has(path) === on) return prev;
+    const next = new Set(prev);
+    if (on) next.add(path); else next.delete(path);
+    return next;
+  }), []);
   const mainRef = useRef<HTMLElement>(null);
   const toolbarRef = useRef<HTMLElement>(null);
   const filterRef = useRef<HTMLDivElement>(null);
@@ -248,12 +257,12 @@ export default function App() {
   }, [board.sortEpoch, sortMode]);
   // Remembered for the next launch's opening order once the first sync is done. A log lands as a transition and can
   // commit after the sync ends, so this follows the logs; the times change only with a new newest commit.
+  // Compared here, not in an updater: a live update queued behind a pending log transition is re-run on every App
+  // render and hands back new but equal logs, and an unconditional set re-rendered App for it again, endlessly.
   useEffect(() => {
     if (board.sortEpoch === 0) return;
-    setSavedTimes((prev) => {
-      const next = rememberTimes(boardRef.current.repos, logTime, prev);
-      return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
-    });
+    const next = rememberTimes(boardRef.current.repos, logTime, savedTimes);
+    if (JSON.stringify(next) !== JSON.stringify(savedTimes)) setSavedTimes(next);
   }, [board.sortEpoch, board.logs]);
 
   // A "new commits" filter restored from the last session freezes its tiles once the first sync has counted them.
@@ -768,10 +777,13 @@ export default function App() {
   };
 
   const fetchingAny = Object.keys(board.fetching).length > 0;
+  const noRepos = board.repos.length === 0;
   const shownChanged = shownPaths.filter((p) => changed.includes(p));
   const freshTotal = board.repos.reduce((n, r) => n + board.freshCount(r.path), 0);
 
-  const fetchFailed = Object.keys(board.fetchErrors).length;
+  // Every failed repo counts, even one the filter or search hides, so the toolbar never understates failures.
+  const failedPaths = (orderedPaths.length ? orderedPaths : board.repos.map((r) => r.path))
+    .filter((p) => board.fetchErrors[p] || board.logs[p]?.error || crashed.has(p));
   // Only the fetch the user asked for is announced; background rounds keep the count on the toolbar line.
   const fetchAll = async () => {
     const failed = await board.fetchAll();
@@ -780,7 +792,7 @@ export default function App() {
 
   const statusText = board.scanProgress
     ? `레포 읽는 중 ${board.scanProgress.done}/${board.scanProgress.total}`
-    : zoomNote || status || (fetchingAny ? "원격 확인 중…" : board.fetchedAt ? `${formatAgo(board.fetchedAt, now)} 원격 확인${fetchFailed ? ` · ${fetchFailed}개 실패` : ""}` : "");
+    : zoomNote || status || (fetchingAny ? "원격 확인 중…" : board.fetchedAt ? `${formatAgo(board.fetchedAt, now)} 원격 확인` : "");
 
   // The toolbar sticks to the top of the board, so scrolling a tile into view must stop below it.
   useEffect(() => {
@@ -798,6 +810,17 @@ export default function App() {
     changedStep.current = step;
     tileEl(step.path)?.scrollIntoView({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
   };
+  const jumpToFailed = () => {
+    const step = nextChanged(failedPaths, failedStep.current);
+    if (!step) return;
+    failedStep.current = step;
+    if (!shownPaths.includes(step.path)) return goToRepo(step.path);
+    tileEl(step.path)?.scrollIntoView?.({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
+  };
+  const failedTip = failedPaths.map((p) => {
+    const name = board.repos.find((r) => r.path === p)?.name ?? p;
+    return `${name}: ${crashed.has(p) ? "타일 그리기 오류" : board.logs[p]?.error ? "그래프 읽기 실패" : "fetch 실패"}`;
+  }).join("\n");
   const fetchLabel = intervalLabel(board.fetchInterval);
   const liveTitle = [
     `로컬 커밋·브랜치 변경: 즉시 반영 · 원격 push: ${board.fetchInterval ? `${fetchLabel}마다 확인` : "자동 확인 꺼짐"}`,
@@ -1059,8 +1082,10 @@ export default function App() {
   const renderEmpty = () => {
     if (board.roots.length === 0) {
       return (
-        <div className="empty">
-          <p>레포가 들어 있는 폴더를 추가하면 그 안의 git 레포를 모두 찾아 바둑판으로 보여 줍니다.</p>
+        <div className="empty first-run">
+          <Icon name="folder" size={28} />
+          <p>레포가 들어 있는 폴더를 추가하면 그 안의 git 레포를 찾아 바둑판으로 보여 줍니다.<br />
+            고른 폴더부터 두 단계 아래(예: 작업폴더/팀/레포)까지 찾습니다.</p>
           <button className="btn primary" onClick={() => board.addRoot()} data-tip="레포가 들어 있는 폴더를 골라 스캔 목록에 추가"><Icon name="plus" size={14} />폴더 추가</button>
         </div>
       );
@@ -1070,7 +1095,7 @@ export default function App() {
     if (!board.repos.length) {
       return (
         <div className="empty">
-          <p>추가한 폴더에서 git 레포를 찾지 못했습니다. 레포가 두 단계 안쪽에 있는 폴더를 골라 주세요.</p>
+          <p>추가한 폴더에서 git 레포를 찾지 못했습니다.<br />고른 폴더부터 두 단계 아래(예: 작업폴더/팀/레포)까지만 찾으니, 레포에 더 가까운 폴더를 골라 주세요.</p>
           <button className="btn primary" onClick={() => board.addRoot(true)} data-tip="스캔할 폴더를 다른 폴더로 바꾸기"><Icon name="folder" size={14} />폴더 바꾸기</button>
         </div>
       );
@@ -1129,46 +1154,57 @@ export default function App() {
               </span>
             )}
           </div>
-          <div ref={filterRef} role="group" aria-label="필터" className="row gap6" style={{ "--count-w": `${String(board.repos.length).length}ch` } as CSSProperties}>
-            {chips.map(([id, label]) => (
-              <button key={id} className={`chip${filter === id ? " on" : ""}`} aria-pressed={filter === id} data-tip={CHIP_TIPS[id]} onClick={() => pickFilter(id)}>
-                {label}
-                <span className="count">{board.repos.filter((r) => passes(r.path, id) && (!searching || hit(r.path))).length}</span>
-              </button>
-            ))}
-          </div>
+          {!noRepos && (
+            <div ref={filterRef} role="group" aria-label="필터" className="row gap6" style={{ "--count-w": `${String(board.repos.length).length}ch` } as CSSProperties}>
+              {chips.map(([id, label]) => (
+                <button key={id} className={`chip${filter === id ? " on" : ""}`} aria-pressed={filter === id} data-tip={CHIP_TIPS[id]} onClick={() => pickFilter(id)}>
+                  {label}
+                  <span className="count">{board.repos.filter((r) => passes(r.path, id) && (!searching || hit(r.path))).length}</span>
+                </button>
+              ))}
+            </div>
+          )}
           <div className="toolbar-live">
             {freshTotal > 0 && <button className="chip" onClick={markAllSeen} data-tip="모든 레포의 새 커밋을 확인한 것으로 표시">모두 확인</button>}
             {shownChanged.length > 0 && (
               <button className="chip on" onClick={jumpToChanged} data-tip="화면 밖에서 바뀐 레포로 차례로 이동">변경 {shownChanged.length}</button>
             )}
+            {failedPaths.length > 0 && (
+              <button className="chip fail" onClick={jumpToFailed} data-tip={`실패한 레포로 차례로 이동\n${failedTip}`}>
+                <Icon name="warn" size={12} />{failedPaths.length}개 실패
+              </button>
+            )}
             {statusText && <span className="toolbar-status dim small" title={statusText}>{statusText}</span>}
             <span className="sr" role="status">{status}</span>
           </div>
           <div className="row push toolbar-end">
-            <div className="stack">
-              <div role="group" aria-label="열 수" className={`seg-group${maxed ? " off" : ""}`}>
-                {[1, 2, 3].map((n) => (
-                  <button key={n} className={`seg${cols === n && !maxed ? " on" : ""}`} aria-pressed={cols === n} disabled={!!maxed} data-tip={`한 줄에 레포 ${n}개씩 보기`} onClick={() => pickCols(n)}>{n}열</button>
-                ))}
+            {!noRepos && <>
+              <div className="stack">
+                <div role="group" aria-label="열 수" className={`seg-group${maxed ? " off" : ""}`}>
+                  {[1, 2, 3].map((n) => (
+                    <button key={n} className={`seg${cols === n && !maxed ? " on" : ""}`} aria-pressed={cols === n} disabled={!!maxed} data-tip={`한 줄에 레포 ${n}개씩 보기`} onClick={() => pickCols(n)}>{n}열</button>
+                  ))}
+                </div>
+                <button className={`btn${maxed ? "" : " off"}`} onClick={unmax} data-tip="크게 보기를 닫고 모든 레포 보기 (Esc)">바둑판으로 돌아가기</button>
               </div>
-              <button className={`btn${maxed ? "" : " off"}`} onClick={unmax} data-tip="크게 보기를 닫고 모든 레포 보기 (Esc)">바둑판으로 돌아가기</button>
-            </div>
-            <label className="check">
-              <span className="sr">정렬</span>
-              <select className="select" value={sortMode} onChange={(e) => pickSort(e.target.value as SortMode)} data-tip="타일 정렬 기준. 타일 손잡이를 끌면 사용자 지정 순서로 바뀝니다">
-                <option value="recent">최근 활동순</option>
-                <option value="name">이름순</option>
-                <option value="custom">사용자 지정</option>
-              </select>
-            </label>
+              <label className="check">
+                <span className="sr">정렬</span>
+                <select className="select" value={sortMode} onChange={(e) => pickSort(e.target.value as SortMode)} data-tip="타일 정렬 기준. 타일 손잡이를 끌면 사용자 지정 순서로 바뀝니다">
+                  <option value="recent">최근 활동순</option>
+                  <option value="name">이름순</option>
+                  <option value="custom">사용자 지정</option>
+                </select>
+              </label>
+            </>}
             <span className="live" tabIndex={0} role="note" data-tip={liveTitle}
               aria-label={board.unwatched.length ? `실시간 · 감시하지 못한 레포 ${board.unwatched.length}개` : "실시간"}>
               <span className={`live-dot${board.unwatched.length ? " warn" : ""}`} />실시간
             </span>
-            <button className="btn" onClick={() => void fetchAll()} disabled={fetchingAny} data-tip="모든 레포에서 git fetch로 원격 변경 확인">
-              <Icon name="fetch" size={14} className={fetchingAny ? "pulse" : ""} />Fetch
-            </button>
+            {!noRepos && (
+              <button className="btn" onClick={() => void fetchAll()} disabled={fetchingAny} data-tip="모든 레포에서 git fetch로 원격 변경 확인">
+                <Icon name="fetch" size={14} className={fetchingAny ? "pulse" : ""} />Fetch
+              </button>
+            )}
             <button className="btn" onClick={openPalette} data-tip="명령 팔레트: 레포 이동·필터·보기 전환 등 모든 명령 (⌘K)" aria-label="명령 팔레트 (⌘K)">
               <span className="kbd">⌘K</span>
             </button>
@@ -1178,7 +1214,7 @@ export default function App() {
           </div>
         </header>
 
-        {!coachSeen && (
+        {!coachSeen && !noRepos && (
           <div className="coach" role="note">
             <span><b>클릭</b> 커밋 상세 · <b>⌘ 클릭</b> 두 커밋 비교 · <b>⇧ 클릭</b> 범위 비교 · <b>우클릭</b> 메뉴 · 모든 명령은 <span className="kbd">⌘K</span> · 단축키는 <span className="kbd">?</span></span>
             <button className="link-btn" onClick={() => setCoachSeen(true)}>알겠습니다</button>
@@ -1208,8 +1244,8 @@ export default function App() {
               const size = sizes[r.path] ?? "normal";
               const span = resolveTile(size, cols, custom[r.path], minW);
               return (
+                <ErrorBoundary key={r.path} onError={() => markCrashed(r.path, true)} onReset={() => markCrashed(r.path, false)} fallback={(error, retry) => <TileCrash path={r.path} name={r.name} colSpan={span.col} error={error} retry={retry} />}>
                 <RepoTile
-                  key={r.path}
                   repo={r}
                   label={labels[r.path]}
                   onLabel={onLabel}
@@ -1253,6 +1289,7 @@ export default function App() {
                   onEditor={editorApp ? openEditor : undefined}
                   editorName={editorApp ? appLabel(editorApp) : undefined}
                 />
+                </ErrorBoundary>
               );
             })}
           </section>

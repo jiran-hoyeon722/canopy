@@ -83,6 +83,22 @@ describe("toolbar layout", () => {
     await act(() => new Promise((r) => setTimeout(r, 0)));
   });
 
+  it("leaves only the way in on an empty board: no filters, columns, fetch or coach banner", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "watch_repos") return [];
+      if (cmd === "git_identity") return { name: null, email: null };
+      return null;
+    });
+    render(<App />);
+    const add = await screen.findAllByRole("button", { name: "폴더 추가" });
+    expect(add.some((b) => b.classList.contains("primary"))).toBe(true);
+    expect(screen.getByText(/두 단계 아래/)).toBeTruthy();
+    expect(document.querySelector("[aria-label='필터']")).toBeNull();
+    expect(document.querySelector("[aria-label='열 수']")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Fetch" })).toBeNull();
+    expect(document.querySelector(".coach")).toBeNull();
+  });
+
   it("sizes every toolbar item independently of its content and sticks to the top", () => {
     expect(decls(".toolbar")).toMatchObject({ position: "sticky", top: "0" });
     // The search takes what the line has left, between its basis and 300px; lines break on the basis alone.

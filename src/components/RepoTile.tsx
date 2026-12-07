@@ -3,6 +3,7 @@ import {
   type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
+import { gitErrorSummary } from "../lib/gitError";
 import { commitDiff, LOG_LIMIT, shortSha, WORKTREE, type Commit, type FileChange, type RepoInfo, type RepoLog } from "../lib/git";
 import { ancestorEdges, faintRows, laneColor, layoutRepo, maxLaneIn, straightRuns, type GraphEdge } from "../lib/graph";
 import { DETACHED, diffLogs, hasChange } from "../lib/logdiff";
@@ -298,9 +299,17 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
   return <>{out}</>;
 }
 
-interface RowView {
+export interface RowView {
   top: number;
   set: ((top: number) => void) | null;
+}
+
+// Every live update re-syncs the window from a layout effect, where a set state is a sync re-render even for the same
+// value; under a burst of updates those stack up into React's nested update limit.
+export function moveView(view: RowView, top: number) {
+  if (view.top === top) return;
+  view.top = top;
+  view.set?.(top);
 }
 
 // The tile's search hits reach its rows through context, so a keystroke re-renders the rows of the tiles on screen
@@ -827,8 +836,7 @@ function RepoTileImpl({
     if (!el || searchHiddenRef.current) return;
     const live = canObserveSize();
     if (read || !live) scrolledTo.current = el.scrollTop;
-    view.top = Math.floor(scrolledTo.current / rowPx.current) * rowPx.current;
-    view.set?.(view.top);
+    moveView(view, Math.floor(scrolledTo.current / rowPx.current) * rowPx.current);
     const n = graphAt.current(view.top);
     if (n.near !== nearGraphW.current || graphColumn(heldGraphW.current, n.near, n.ahead) !== heldGraphW.current) settleGraph();
     if (!live) setViewH(el.clientHeight);
@@ -1894,7 +1902,19 @@ function RepoTileImpl({
         </div>
       )}
       <div ref={bodyRef} className="tile-body" onScroll={onScroll} aria-busy={items.length > 0 && !near ? true : undefined} style={maxed ? undefined : { height: "calc(var(--body-h) + var(--detail-h))" }}>
-        {!data && log?.error && <p className="error pad">{log.error}</p>}
+        {!data && log?.error && (
+          <div className="tile-fail" role="alert">
+            <p className="tile-fail-title">{gitErrorSummary(log.error)}</p>
+            <div className="row gap6">
+              <button className="btn" onClick={() => onRefresh(repo.path)} disabled={log.loading} data-tip="이 레포의 그래프를 다시 읽기">다시 읽기</button>
+              {onTerminal && <button className="btn" onClick={() => onTerminal(repo.path)} data-tip="이 레포 폴더에서 터미널을 열어 직접 확인">터미널 열기</button>}
+            </div>
+            <details className="tile-fail-raw">
+              <summary>git 오류 원문</summary>
+              <pre className="error">{log.error}</pre>
+            </details>
+          </div>
+        )}
         {((firstLoad && skeleton) || (items.length > 0 && !near)) && <Skeleton cols={cols} shimmer={firstLoad} />}
         {data && items.length === 0 && <p className="hint pad">{pathFilter ? "이 경로를 바꾼 커밋이 없습니다." : "아직 커밋이 없습니다."}</p>}
         {items.length > 0 && near && <RowWindow view={view} render={renderRows} />}

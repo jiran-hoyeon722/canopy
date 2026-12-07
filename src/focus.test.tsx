@@ -157,7 +157,8 @@ describe("focus and keyboard", () => {
     localStorage.setItem("rgb.fetchInterval", "300000");
     await boot();
     await act(async () => { window.dispatchEvent(new Event("focus")); });
-    await waitFor(() => expect(document.querySelector(".toolbar-status")!.textContent).toMatch(/원격 확인 · 1개 실패$/));
+    await waitFor(() => expect(screen.getByRole("button", { name: "1개 실패" })).toBeTruthy());
+    expect(document.querySelector(".toolbar-status")!.textContent).toMatch(/원격 확인$/);
     expect(document.querySelector(".toolbar [role=status]")!.textContent).toBe("");
   });
 
@@ -194,7 +195,7 @@ describe("focus and keyboard", () => {
 });
 
 describe("toolbar fetch status", () => {
-  it("adds the failure count to the 원격 확인 line once the announcement clears", async () => {
+  it("keeps the failure count as a button beside the 원격 확인 line once the announcement clears", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       fetchFails = new Set(["/w/beta"]);
@@ -202,9 +203,46 @@ describe("toolbar fetch status", () => {
       fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
       await waitFor(() => expect(document.querySelector(".toolbar-status")!.textContent).toBe("레포 1개 fetch 실패"));
       await act(async () => { vi.advanceTimersByTime(6_000); });
-      expect(document.querySelector(".toolbar-status")!.textContent).toMatch(/원격 확인 · 1개 실패$/);
+      expect(document.querySelector(".toolbar-status")!.textContent).toMatch(/원격 확인$/);
+      expect(screen.getByRole("button", { name: "1개 실패" }).dataset.tip).toMatch(/beta: fetch 실패/);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("steps to the failed repo from the 실패 button", async () => {
+    const scrolled: string[] = [];
+    const proto = HTMLElement.prototype as { scrollIntoView?: () => void };
+    const had = proto.scrollIntoView;
+    proto.scrollIntoView = function (this: HTMLElement) { if (this.dataset.path) scrolled.push(this.dataset.path); };
+    try {
+      fetchFails = new Set(["/w/beta"]);
+      await boot();
+      fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
+      const button = await screen.findByRole("button", { name: "1개 실패" });
+      fireEvent.click(button);
+      expect(scrolled).toEqual(["/w/beta"]);
+    } finally {
+      proto.scrollIntoView = had;
+    }
+  });
+  it("counts a failed repo the search hides, and clears the search to reach it", async () => {
+    const scrolled: string[] = [];
+    const proto = HTMLElement.prototype as { scrollIntoView?: () => void };
+    const had = proto.scrollIntoView;
+    proto.scrollIntoView = function (this: HTMLElement) { if (this.dataset.path) scrolled.push(this.dataset.path); };
+    try {
+      fetchFails = new Set(["/w/beta"]);
+      await boot();
+      fireEvent.click(screen.getByRole("button", { name: "Fetch" }));
+      await screen.findByRole("button", { name: "1개 실패" });
+      fireEvent.change(screen.getByRole("searchbox"), { target: { value: "alpha" } });
+      await waitFor(() => expect(tile("beta").hidden || tile("beta").closest("[hidden]")).toBeTruthy());
+      fireEvent.click(screen.getByRole("button", { name: "1개 실패" }));
+      await waitFor(() => expect(scrolled).toContain("/w/beta"));
+      expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("");
+    } finally {
+      proto.scrollIntoView = had;
     }
   });
   it("jumps the focused tile to its HEAD from the command palette", async () => {
