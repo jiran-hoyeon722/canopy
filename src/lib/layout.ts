@@ -181,6 +181,8 @@ export const MIN_TILE_PX = 240;
 export const ROW_PX = 26;
 export const bodyPx = (rows: number) => rows * ROW_PX + 8;
 export const MIN_BODY = bodyPx(4);
+// A preset height shrinks to the rows a tile has, so a repo with few commits leaves no blank band; never under 4 rows.
+export const fitBody = (preset: number, rows: number, rowPx: number) => Math.min(preset, Math.max(4, rows) * rowPx + 8);
 export const MAX_BODY = bodyPx(80);
 export const HEIGHT_STEP = ROW_PX * 2;
 export const WIDTH_STEP = 3;
@@ -261,11 +263,12 @@ export function snapSpan(px: number, gridWidth: number, gap: number, cols: numbe
 }
 
 // `shown` is the width the tile is packed at, when the packer narrowed or widened it to fill a strip.
-export function stepTile(size: TileSize, cols: number, custom: TileCustom | undefined, axis: "w" | "h", dir: 1 | -1, step?: number, min = MIN_SPAN, shown?: number): CustomPatch {
+// `shownH` is the body height on screen, when a preset height was fitted to the tile's rows.
+export function stepTile(size: TileSize, cols: number, custom: TileCustom | undefined, axis: "w" | "h", dir: 1 | -1, step?: number, min = MIN_SPAN, shown?: number, shownH?: number): CustomPatch {
   const cur = resolveTile(size, cols, custom, min);
   return axis === "w"
     ? { w: fitSpan(clampSpan((shown ?? cur.col) + dir * (step ?? WIDTH_STEP), cols, min), cols * SUB_COLS, min, dir) }
-    : { h: clampBody(cur.bodyH + dir * (step ?? HEIGHT_STEP)) };
+    : { h: clampBody((shownH ?? cur.bodyH) + dir * (step ?? HEIGHT_STEP)) };
 }
 
 export interface RowColumns {
@@ -279,9 +282,11 @@ export interface RowColumns {
   // letters; Infinity while the width is unknown. pairPx is the same for each of two pills on one row.
   pillPx: number;
   pairPx: number;
+  // The description column, against the same steady graph width as the caps; Infinity while the width is unknown.
+  descPx: number;
 }
 
-export const ALL_COLUMNS: RowColumns = { date: true, author: true, sha: true, pills: 2, pillPx: Infinity, pairPx: Infinity };
+export const ALL_COLUMNS: RowColumns = { date: true, author: true, sha: true, pills: 2, pillPx: Infinity, pairPx: Infinity, descPx: Infinity };
 
 const COL_GAP = 8;
 // Lanes the graph column shows before it fades out the rest.
@@ -352,11 +357,26 @@ export function rowColumns(width: number, graphW: number, scale = 1, pillGraphW 
   const pairs = desc - subject - s(MORE_PILL) - s(DESC_GAP);
   const pills = pairs >= 2 * (floor + chrome) ? 2 : 1;
   const pairPx = Math.max(least, Math.min(pillPx, step(pairs / 2 - chrome)));
-  return { ...cols, pills, pillPx, pairPx };
+  return { ...cols, pills, pillPx, pairPx, descPx: step(desc + graphW - pillGraphW) };
 }
 
 export const sameColumns = (a: RowColumns, b: RowColumns) =>
-  a.date === b.date && a.author === b.author && a.sha === b.sha && a.pills === b.pills && a.pillPx === b.pillPx && a.pairPx === b.pairPx;
+  a.date === b.date && a.author === b.author && a.sha === b.sha && a.pills === b.pills && a.pillPx === b.pillPx && a.pairPx === b.pairPx && a.descPx === b.descPx;
+
+// Measuring drift (a bolder subject, rounding) left to the subject, so the pill never ends up shrunk by CSS.
+const PILL_SLACK = 4;
+
+// The cap for each of a row's n ref names: the tile's cap, or more when the row's subject leaves room unused, so a
+// name is not cut beside a short subject. subjectW is the subject's text width (null when it cannot be measured);
+// floorW is the subject's CSS floor (8ch) as measured, since a shorter subject is still laid out that wide.
+export function pillRoom(fit: RowColumns, n: number, more: boolean, subjectW: number | null, scale = 1, floorW = 0): number {
+  const base = n > 1 ? fit.pairPx : fit.pillPx;
+  if (!Number.isFinite(fit.descPx) || subjectW === null) return base;
+  const s = (v: number) => Math.round(v * scale);
+  const subject = Math.ceil(Math.max(subjectW, floorW, s(SUBJECT_FLOOR))) + s(PILL_SLACK);
+  const spare = fit.descPx - subject - (more ? s(MORE_PILL) + s(DESC_GAP) : 0) - n * (s(PILL_CHROME) + s(DESC_GAP));
+  return Math.max(base, Math.floor(spare / n));
+}
 
 // Room the title keeps beside the tools: a readable name, a '새 커밋 N' badge and the gaps between them.
 const TITLE_ROOM = 200;

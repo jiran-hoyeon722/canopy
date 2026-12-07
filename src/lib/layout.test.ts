@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   bodyPx, clampBody, dropSide, MAX_BODY, mergeOrder, MIN_BODY, MIN_SPAN, moveBy, moveTo, nextSize, normalizeCustom, normalizePaths, normalizeSizes,
-  fitSpan, packSpan, packTiles, resolveTile, restackTiles, rowColumns, sameColumns, graphColumn, graphWidth, GRAPH_MAX_LANES, SUBJECT_MIN, sameOrder, DATE_COL, AUTHOR_COL, SHA_COL, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, headWraps,
+  fitBody, fitSpan, packSpan, pillRoom, packTiles, resolveTile, restackTiles, rowColumns, sameColumns, graphColumn, graphWidth, GRAPH_MAX_LANES, SUBJECT_MIN, sameOrder, DATE_COL, AUTHOR_COL, SHA_COL, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, headWraps,
 } from "./layout";
 
 describe("moveTo", () => {
@@ -254,6 +254,30 @@ describe("free resize", () => {
     expect(stepTile("normal", 2, { w: 24 }, "w", 1)).toEqual({ w: 24 });
     expect(stepTile("normal", 2, undefined, "h", -1, 1)).toEqual({ h: bodyPx(12) - 1 });
     expect(stepTile("small", 2, undefined, "h", -1)).toEqual({ h: MIN_BODY });
+    // A height fitted to few rows steps from what is on screen, not from the preset.
+    expect(stepTile("normal", 2, undefined, "h", -1, undefined, MIN_SPAN, undefined, bodyPx(7))).toEqual({ h: bodyPx(5) });
+  });
+
+  it("gives a ref name the room a short subject leaves", () => {
+    const fit = rowColumns(800, 42);
+    expect(fit.descPx).toBeGreaterThan(fit.pillPx);
+    // A long subject keeps the tile's cap; a short one hands its spare width to the name.
+    expect(pillRoom(fit, 1, false, 2000)).toBe(fit.pillPx);
+    expect(pillRoom(fit, 1, false, 100)).toBe(fit.descPx - 104 - 28);
+    expect(pillRoom(fit, 2, true, 100)).toBe(Math.floor((fit.descPx - 104 - 37 - 56) / 2));
+    expect(pillRoom(fit, 1, false, null)).toBe(fit.pillPx);
+    expect(pillRoom(ALL_COLUMNS, 1, false, 100)).toBe(Infinity);
+    // A subject shorter than its CSS floor (8ch) is still laid out that wide, so 'wip' leaves only what 8ch leaves.
+    expect(pillRoom(fit, 1, false, 20, 1, 66)).toBe(fit.descPx - 70 - 28);
+    expect(pillRoom(fit, 1, false, 20)).toBe(fit.descPx - 68 - 28);
+  });
+
+  it("fits a preset height to the rows a tile has", () => {
+    expect(fitBody(bodyPx(12), 7, 26)).toBe(bodyPx(7));
+    expect(fitBody(bodyPx(12), 40, 26)).toBe(bodyPx(12));
+    expect(fitBody(bodyPx(12), 0, 26)).toBe(bodyPx(4));
+    expect(fitBody(bodyPx(4), 2, 26)).toBe(bodyPx(4));
+    expect(fitBody(bodyPx(12), 6, 22)).toBe(6 * 22 + 8);
   });
 
   it("keeps only valid stored sizes", () => {

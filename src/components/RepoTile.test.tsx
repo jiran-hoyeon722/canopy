@@ -754,16 +754,40 @@ describe("RepoTile P2 interactions", () => {
       repo: { path: "/w/sample", name: "sample", kind: "repo" as const, linkedTo: null }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
       onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(),
     };
-    const view = render(<RepoTile {...props} rowH={33} fontScale={18 / 14} bodyH={12 * 26 + 8} log={state(base)} />);
+    const tall = repoLog(Array.from({ length: 16 }, (_, k) => commit(`t${String(15 - k).padStart(7, "0")}`, k < 15 ? [`t${String(14 - k).padStart(7, "0")}`] : [], 1000 - k, [], `커밋 ${k}번`)));
+    const view = render(<RepoTile {...props} rowH={33} fontScale={18 / 14} bodyH={12 * 26 + 8} log={state(tall)} />);
     const tile = view.container.querySelector("article")!;
     expect(tile.style.getPropertyValue("--row-h")).toBe("33px");
     expect(tile.className).not.toContain("dense");
     expect(tile.style.getPropertyValue("--body-h")).toBe(`${12 * 33 + 8}px`);
-    view.rerender(<RepoTile {...props} rowH={26} fontScale={18 / 14} bodyH={12 * 26 + 8} log={state(base)} />);
+    view.rerender(<RepoTile {...props} rowH={26} fontScale={18 / 14} bodyH={12 * 26 + 8} log={state(tall)} />);
     expect(tile.className).toContain("dense");
-    view.rerender(<RepoTile {...props} rowH={20} fontScale={11 / 14} bodyH={12 * 26 + 8} log={state(base)} />);
+    view.rerender(<RepoTile {...props} rowH={20} fontScale={11 / 14} bodyH={12 * 26 + 8} log={state(tall)} />);
     expect(tile.className).not.toContain("dense");
     expect(tile.style.getPropertyValue("--body-h")).toBe(`${12 * 20 + 8}px`);
+  });
+
+  it("fits a preset height to few commits, keeping a row for the working tree, but never a dragged height", () => {
+    const props = {
+      repo: { path: "/w/sample", name: "sample", kind: "repo" as const, linkedTo: null }, maxed: false, showRemote: true, freshCount: 0, fetching: false,
+      onToggleMax: vi.fn(), onMarkSeen: vi.fn(), onRefresh: vi.fn(), onFetch: vi.fn(), onOpenDiff: vi.fn(), rowH: 26, bodyH: 12 * 26 + 8,
+    };
+    const seven = repoLog(Array.from({ length: 7 }, (_, k) => commit(`u${String(6 - k).padStart(7, "0")}`, k < 6 ? [`u${String(5 - k).padStart(7, "0")}`] : [], 1000 - k, [], `커밋 ${k}번`)));
+    const view = render(<RepoTile {...props} log={state(seven)} />);
+    const bodyH = () => view.container.querySelector("article")!.style.getPropertyValue("--body-h");
+    expect(bodyH()).toBe(`${8 * 26 + 8}px`);
+    // Uncommitted changes take the row kept for them: the height holds.
+    view.rerender(<RepoTile {...props} log={state({ ...seven, uncommitted: 2 })} />);
+    expect(bodyH()).toBe(`${8 * 26 + 8}px`);
+    view.rerender(<RepoTile {...props} log={state(base)} />);
+    expect(bodyH()).toBe(`${4 * 26 + 8}px`);
+    view.rerender(<RepoTile {...props} log={{ error: "git 레포가 아닙니다", loading: false }} />);
+    expect(bodyH()).toBe(`${4 * 26 + 8}px`);
+    // Still loading: the preset the skeleton fills.
+    view.rerender(<RepoTile {...props} log={{ loading: true }} />);
+    expect(bodyH()).toBe(`${12 * 26 + 8}px`);
+    view.rerender(<RepoTile {...props} log={state(base)} customH />);
+    expect(bodyH()).toBe(`${12 * 26 + 8}px`);
   });
 
   it("widens the text columns with the font and scales the graph column with the row", () => {

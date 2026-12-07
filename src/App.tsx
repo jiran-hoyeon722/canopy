@@ -884,7 +884,11 @@ export default function App() {
           )),
           ...([["w", 1, "넓히기"], ["w", -1, "좁히기"], ["h", 1, "높이기"], ["h", -1, "낮추기"]] as const).map(([axis, dir, label]): PaletteCommand => ({
             id: `ctx:grow:${axis}${dir}`, group: n, label: `타일 ${label}`, keywords: [n, "크기", "너비", "높이", "size", "resize"],
-            run: () => resizeFree(ctx, stepTile(sizes[ctx] ?? "normal", cols, custom[ctx], axis, dir, undefined, minW, packedSpan([...document.querySelectorAll<HTMLElement>(".grid > [data-path]")].find((el) => el.dataset.path === ctx)))),
+            run: () => {
+              const el = [...document.querySelectorAll<HTMLElement>(".grid > [data-path]")].find((t) => t.dataset.path === ctx);
+              const shownH = parseFloat(el?.style.getPropertyValue("--body-h") ?? "") || undefined;
+              resizeFree(ctx, stepTile(sizes[ctx] ?? "normal", cols, custom[ctx], axis, dir, undefined, minW, packedSpan(el), shownH));
+            },
           })),
           ...(custom[ctx] ? [{ id: "ctx:size:free-reset", group: n, label: "직접 조절한 크기 되돌리기", keywords: [n, "크기", "초기화"], run: () => resizeFree(ctx, { w: null, h: null }) }] : []),
         );
