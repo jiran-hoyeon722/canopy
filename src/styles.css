@@ -167,7 +167,9 @@ button.seg:hover:not(:disabled):not(.on) { background: #1f232b; color: var(--tex
 @starting-style { .help { opacity: 0; transform: translate(-50%, calc(-50% + 8px)); } }
 .help.closing { opacity: 0; transform: translate(-50%, calc(-50% + 8px)); transition-timing-function: var(--ease-in); }
 .help-title { margin: 0; font-size: calc(15px * var(--fs)); }
-/* 환경설정 replaces the board in the same window; the board stays mounted underneath (hidden, inert) so its scroll and tiles survive. */
+/* 환경설정 replaces the board in the same window; the board stays mounted underneath (hidden, inert) so its scroll and tiles survive.
+   So 글자 크기 / 그래프 색상 still restyle the whole board (30 to 100 ms a click in WebKit). content-visibility: hidden here cut
+   only the layout part, and WebKit reset every tile's inner scroll under it. */
 .app.settings-open > .sidebar, .app.settings-open > .main { visibility: hidden; }
 .settings-page { position: fixed; inset: 0; z-index: 14; display: flex; min-height: 0; overflow: hidden; background: var(--bg); transition: opacity var(--dur-slow) var(--ease-out), transform var(--dur-slow) var(--ease-out); }
 @starting-style { .settings-page { opacity: 0; transform: translateY(4px); } }
