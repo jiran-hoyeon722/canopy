@@ -157,6 +157,7 @@ pnpm qa:snapshot ~/Workspaces [--limit 200] [--depth 2]
 | `rewriteHistory(repo, count?)` | 최근 커밋을 새 해시로 다시 씀 (amend/rebase) |
 | `fetchUpdate(repo, count?)` | 원격 브랜치에 커밋이 들어온 것처럼 만듦 |
 | `fetchError(repo, message?)` | 이후 fetch가 실패함. `null`을 넘기면 해제 |
+| `logError(repo, message?)` | 이후 로그·diff 읽기가 실패함 (기본: 20초 타임아웃 문구). `null`을 넘기면 해제 |
 | `unwatched(repos \| "all")` | 감시 실패 레포를 지정하고 새로고침. `[]`로 해제 |
 
 목(mock)이 없는 명령을 앱이 부르면 콘솔에 `[qa]` 오류가 찍힙니다.

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 pub const WORKTREE: &str = "WORKTREE";
@@ -16,6 +16,11 @@ const MAX_SIDE_BYTES: usize = 1024 * 1024;
 const MAX_SIDE_LINES: usize = 20_000;
 const SKIP_DIRS: [&str; 6] = ["node_modules", "target", "dist", "build", "Library", "vendor"];
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+// A read on an iCloud or network folder can hang for good; past this it is killed so it does not hold a load slot.
+const READ_TIMEOUT: Duration = Duration::from_secs(20);
+const NO_GIT: &str = "git을 찾을 수 없습니다 (Xcode Command Line Tools 설치 필요)";
+const DUBIOUS: &str = "다른 사용자 소유 폴더라 git이 읽기를 거부했습니다. 믿을 수 있는 폴더라면 터미널에서 git config --global --add safe.directory <경로> 로 허용할 수 있습니다";
+const NO_ACCESS: &str = "폴더를 읽을 권한이 없습니다. 시스템 설정 > 개인정보 보호 및 보안 > 파일 및 폴더(또는 전체 디스크 접근 권한)에서 Canopy의 접근을 허용해 주세요";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,7 +99,7 @@ pub struct FileChange {
 // Settings every git process gets, remote or not. Repos found by a scan are untrusted: their config must not get to run
 // programs, block on a prompt, or rewrite output shape.
 fn hardened_cmd(repo: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = git_command(git_bin());
     cmd.arg("-C")
         .arg(repo)
         .args([
@@ -217,12 +222,9 @@ fn untrusted_filters(repo: &Path) -> Result<Vec<String>, String> {
     let mut files: Vec<(PathBuf, Stamp)> = own.into_iter().map(|p| { let s = stamp(&p); (p, s) }).collect();
     #[cfg(test)]
     SPAWNED.with(|n| n.set(n.get() + 1));
-    let out = git_cmd(repo)
-        .args(["config", "-z", "--show-scope", "--show-origin", "--list"])
-        .output()
-        .map_err(|e| format!("git 실행 실패: {e}"))?;
+    let out = run_captured(git_cmd(repo).args(["config", "-z", "--show-scope", "--show-origin", "--list"]), read_timeout())?;
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        return Err(explain(&out.stderr));
     }
     let (names, more, conditional) = parse_untrusted_filters(repo, &String::from_utf8_lossy(&out.stdout));
     if conditional {
@@ -262,14 +264,198 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
 fn git_with(mut cmd: Command, args: &[&str]) -> Result<String, String> {
     #[cfg(test)]
     SPAWNED.with(|n| n.set(n.get() + 1));
-    let out = cmd
-        .args(args)
-        .output()
-        .map_err(|e| format!("git 실행 실패: {e}"))?;
+    let out = run_captured(cmd.args(args), read_timeout())?;
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        return Err(explain(&out.stderr));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+// The git binary and PATH every git process gets. An app opened from Finder inherits launchd's PATH
+// (/usr/bin:/bin:/usr/sbin:/sbin), which skips Homebrew's git and the git-lfs or credential helpers git itself runs.
+struct GitEnv {
+    bin: PathBuf,
+    path: std::ffi::OsString,
+}
+
+fn git_env() -> &'static GitEnv {
+    static ENV: OnceLock<GitEnv> = OnceLock::new();
+    ENV.get_or_init(|| {
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs: Vec<PathBuf> = ["/opt/homebrew/bin", "/usr/local/bin"].into_iter().map(PathBuf::from).filter(|d| d.is_dir()).collect();
+        let found = |dirs: &[PathBuf]| dirs.iter().map(|d| d.join("git")).find(|g| is_executable(g));
+        let bin = found(&dirs)
+            .or_else(|| std::env::var_os("SHELL").filter(|s| !s.is_empty()).and_then(|s| login_shell_git(&s, Duration::from_secs(2))))
+            .or_else(|| found(&std::env::split_paths(&inherited).collect::<Vec<_>>()));
+        if let Some(dir) = bin.as_ref().and_then(|b| b.parent()).filter(|d| !dirs.iter().any(|x| x == d)) {
+            dirs.insert(0, dir.to_path_buf());
+        }
+        let mut all = dirs.clone();
+        all.extend(std::env::split_paths(&inherited).filter(|p| !dirs.contains(p)));
+        GitEnv { bin: bin.unwrap_or_else(|| PathBuf::from("git")), path: std::env::join_paths(all).unwrap_or(inherited) }
+    })
+}
+
+/// Resolves the git binary ahead of the first read, so a login-shell lookup does not land on the first tile.
+pub fn resolve_git() {
+    git_env();
+}
+
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+// A git installed somewhere only the user's shell profile knows (MacPorts, nix, a custom prefix).
+fn login_shell_git(shell: &std::ffi::OsStr, limit: Duration) -> Option<PathBuf> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(shell);
+    // Its own group, so the timeout also kills what a slow profile started (an agent holding stdout open).
+    cmd.args(["-lc", "command -v git"]).process_group(0);
+    let out = run_captured(&mut cmd, limit).ok().filter(|o| o.status.success())?;
+    // A profile may print its own lines first; the path is the last one.
+    let last = String::from_utf8_lossy(&out.stdout).lines().last()?.trim().to_string();
+    let bin = PathBuf::from(last);
+    (bin.is_absolute() && is_executable(&bin)).then_some(bin)
+}
+
+fn git_bin() -> PathBuf {
+    #[cfg(test)]
+    if let Some(bin) = GIT_OVERRIDE.with(|o| o.borrow().clone()) {
+        return bin;
+    }
+    git_env().bin.clone()
+}
+
+fn read_timeout() -> Duration {
+    #[cfg(test)]
+    if let Some(limit) = TIMEOUT_OVERRIDE.with(|o| o.get()) {
+        return limit;
+    }
+    READ_TIMEOUT
+}
+
+#[cfg(test)]
+thread_local! {
+    static GIT_OVERRIDE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static TIMEOUT_OVERRIDE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+// The user's own config reads (identity, helpers) always use the real binary, never a test's stand-in.
+fn git_command(bin: PathBuf) -> Command {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(bin);
+    // Its own process group, so a timeout kills what it started too (ssh, git-remote-https, a filter).
+    cmd.env("PATH", &git_env().path).process_group(0);
+    cmd
+}
+
+// Git's stderr with a plain Korean line in front when the cause is one the user can fix.
+fn explain(stderr: &str) -> String {
+    let err = stderr.trim();
+    let first = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    if err.contains("dubious ownership") {
+        format!("{DUBIOUS}\n{first}")
+    } else if err.contains("xcrun: error") || err.contains("invalid active developer path") {
+        format!("{NO_GIT}\n{first}")
+    } else {
+        err.to_string()
+    }
+}
+
+fn spawn_error(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound { NO_GIT.to_string() } else { format!("git 실행 실패: {e}") }
+}
+
+fn timeout_error(limit: Duration) -> String {
+    format!("git이 {}초 안에 응답하지 않았습니다", limit.as_secs())
+}
+
+fn is_timeout(e: &str) -> bool {
+    e.contains("초 안에 응답하지 않았습니다")
+}
+
+// Kills a command's whole process group once `limit` passes, unless `finish` is called first.
+struct Watchdog {
+    state: std::sync::Arc<(std::sync::Mutex<(bool, bool)>, std::sync::Condvar)>,
+}
+
+impl Watchdog {
+    fn start(pid: u32, limit: Duration) -> Watchdog {
+        let state = std::sync::Arc::new((std::sync::Mutex::new((false, false)), std::sync::Condvar::new()));
+        let shared = state.clone();
+        std::thread::spawn(move || {
+            let (lock, cv) = &*shared;
+            let (mut s, _) = cv.wait_timeout_while(lock.lock().unwrap(), limit, |s| !s.0).unwrap();
+            if !s.0 {
+                // Under the lock: `finish` cannot mark the child done (and let its pid be reused) in between.
+                unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
+                s.1 = true;
+            }
+        });
+        Watchdog { state }
+    }
+
+    /// Waits for the child to exit without reaping it, stops the watchdog, then reaps. Until the reap the pid, and
+    /// so the group id `killpg` targets, cannot be reused. Also returns whether the limit passed and the group was killed.
+    fn finish_and_reap(self, child: &mut std::process::Child) -> (std::io::Result<std::process::ExitStatus>, bool) {
+        let pid = child.id() as libc::id_t;
+        loop {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let r = unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) };
+            if r == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                break;
+            }
+        }
+        let killed = self.finish();
+        (child.wait(), killed)
+    }
+
+    fn finish(self) -> bool {
+        let (lock, cv) = &*self.state;
+        let mut s = lock.lock().unwrap();
+        s.0 = true;
+        cv.notify_one();
+        s.1
+    }
+}
+
+struct Captured {
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stderr: String,
+}
+
+fn run_captured(cmd: &mut Command, limit: Duration) -> Result<Captured, String> {
+    use std::io::Read;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(spawn_error)?;
+    let dog = Watchdog::start(child.id(), limit);
+    // Drained on its own thread: a full stderr pipe would stall git while stdout is still being read.
+    let stderr = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut err = Vec::new();
+            let _ = e.read_to_end(&mut err);
+            err
+        })
+    });
+    let mut stdout = Vec::new();
+    let read = child.stdout.take().map(|mut o| o.read_to_end(&mut stdout));
+    let err = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
+    let (status, killed) = dog.finish_and_reap(&mut child);
+    // A command that exited on its own just before the limit is not a timeout.
+    if killed && !status.as_ref().is_ok_and(|s| s.success()) {
+        return Err(timeout_error(limit));
+    }
+    if let Some(Err(e)) = read {
+        return Err(format!("git 출력 읽기 실패: {e}"));
+    }
+    let status = status.map_err(|e| format!("git 실행 실패: {e}"))?;
+    Ok(Captured { status, stdout, stderr: String::from_utf8_lossy(&err).into_owned() })
 }
 
 // Where a capped read stopped; `partial` when it stopped inside a patch rather than before one.
@@ -289,7 +475,8 @@ fn git_patch_capped(mut cmd: Command, args: &[&str], max_bytes: usize, max_files
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("git 실행 실패: {e}"))?;
+        .map_err(spawn_error)?;
+    let dog = Watchdog::start(child.id(), read_timeout());
     // Drained alongside stdout: per-file warnings (core.autocrlf) can fill the stderr pipe and stall git otherwise.
     let stderr = child.stderr.take().map(|mut e| {
         std::thread::spawn(move || {
@@ -330,11 +517,15 @@ fn git_patch_capped(mut cmd: Command, args: &[&str], max_bytes: usize, max_files
     if cut.is_some() || read.is_err() {
         let _ = child.kill();
     }
-    let status = child.wait().map_err(|e| format!("git 실행 실패: {e}"));
+    let (status, killed) = dog.finish_and_reap(&mut child);
     let err = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
+    if killed && !status.as_ref().is_ok_and(|s| s.success()) {
+        return Err(timeout_error(read_timeout()));
+    }
+    let status = status.map_err(|e| format!("git 실행 실패: {e}"));
     read?;
     if cut.is_none() && !status?.success() {
-        return Err(err.trim().to_string());
+        return Err(explain(&err));
     }
     Ok((String::from_utf8_lossy(&out).into_owned(), cut))
 }
@@ -355,8 +546,15 @@ fn check_rev(rev: &str) -> Result<(), String> {
 
 pub fn scan(root: &str, depth: u8) -> Result<Vec<RepoInfo>, String> {
     let root = PathBuf::from(root);
-    if !root.is_dir() {
-        return Err(format!("폴더가 없습니다: {}", root.display()));
+    let denied = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
+    match fs::metadata(&root) {
+        Err(e) if denied(&e) => return Err(NO_ACCESS.to_string()),
+        Ok(m) if m.is_dir() => {}
+        _ => return Err(format!("폴더가 없습니다: {}", root.display())),
+    }
+    // A folder macOS has not granted (Documents, Desktop, an external drive) lists as an error, not as no repos.
+    if let Err(e) = fs::read_dir(&root) {
+        return Err(if denied(&e) { NO_ACCESS.to_string() } else { format!("폴더를 읽지 못했습니다: {e}") });
     }
     let mut found = Vec::new();
     walk(&root, depth, &mut found);
@@ -470,7 +668,12 @@ pub fn log(path: &str, limit: u32, filter: Option<&str>) -> Result<RepoLog, Stri
     let repo = repo_path(path)?;
     if let Some(f) = filter { check_path_filter(f)?; }
     // One status call answers HEAD, branch, ahead/behind and the uncommitted count: 3 git processes per log instead of 8.
-    let st = read_status(&repo, true).unwrap_or_else(|_| fallback_status(&repo));
+    let st = match read_status(&repo, true) {
+        Ok(st) => st,
+        // A hung repo would hang every fallback read too.
+        Err(e) if is_timeout(&e) => return Err(e),
+        Err(_) => fallback_status(&repo),
+    };
     let (head, branch, uncommitted) = (st.head.clone(), st.branch.clone(), st.uncommitted);
     let fingerprint = refs_fingerprint(&repo, &st);
 
@@ -487,7 +690,9 @@ pub fn log(path: &str, limit: u32, filter: Option<&str>) -> Result<RepoLog, Stri
     }
     let commits = match git(&repo, &args) {
         Err(e) if filter.is_some() => return Err(e),
-        Err(_) => Vec::new(),
+        // HEAD names a branch that has no commit yet; any other failure is a broken repo, not an empty one.
+        Err(_) if head.is_none() && branch.is_some() && is_unborn(&repo) => Vec::new(),
+        Err(e) => return Err(first_line(&e)),
         Ok(raw) => raw.split('\x1e')
             .map(|r| r.trim_start_matches('\n'))
             .filter(|r| !r.is_empty())
@@ -513,6 +718,16 @@ pub fn log(path: &str, limit: u32, filter: Option<&str>) -> Result<RepoLog, Stri
     Ok(RepoLog { head, branch, uncommitted, fingerprint, ahead, behind, commits })
 }
 
+// The line that says what went wrong, with the plain-language line `explain` put in front of it.
+fn first_line(e: &str) -> String {
+    let mut lines = e.lines().filter(|l| !l.trim().is_empty());
+    let first = lines.next().unwrap_or("").to_string();
+    match lines.next() {
+        Some(next) if first == DUBIOUS || first == NO_GIT => format!("{first}\n{next}"),
+        _ => first,
+    }
+}
+
 #[derive(Debug, Default, PartialEq)]
 struct Status {
     head: Option<String>,
@@ -532,7 +747,8 @@ fn parse_status(out: &str) -> Status {
         if let Some(oid) = header.strip_prefix("branch.oid ") {
             st.head = (oid != "(initial)").then(|| oid.to_string());
         } else if let Some(name) = header.strip_prefix("branch.head ") {
-            st.branch = (name != "(detached)").then(|| name.to_string());
+            // "(unknown)": HEAD names a branch whose ref file is unreadable, a broken repo rather than an unborn one.
+            st.branch = (name != "(detached)" && name != "(unknown)").then(|| name.to_string());
         } else if let Some(ab) = header.strip_prefix("branch.ab ") {
             let mut it = ab.split_whitespace();
             let ahead = it.next().and_then(|a| a.strip_prefix('+')?.parse().ok());
@@ -547,6 +763,12 @@ fn read_status(repo: &Path, ahead_behind: bool) -> Result<Status, String> {
     let ab = if ahead_behind { "--ahead-behind" } else { "--no-ahead-behind" };
     // A dirty submodule would be read by a `git status` run inside it, under the submodule's own filter drivers.
     git_with(without_filters(repo)?, &["status", "--porcelain=v2", "--branch", "--ignore-submodules=dirty", ab]).map(|out| parse_status(&out))
+}
+
+// HEAD is a symref to a branch that does not exist yet. A garbage ref file fails symbolic-ref itself.
+fn is_unborn(repo: &Path) -> bool {
+    git(repo, &["symbolic-ref", "-q", "HEAD"])
+        .is_ok_and(|r| git(repo, &["show-ref", "--verify", "-q", r.trim()]).is_err())
 }
 
 // When status itself fails (a broken index, say) the graph can still be read.
@@ -564,11 +786,7 @@ fn fallback_status(repo: &Path) -> Status {
 pub fn identity() -> Identity {
     let dir = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
     let read = |key: &str| {
-        Command::new("git")
-            .args(["config", "--get", key])
-            .current_dir(&dir)
-            .stdin(Stdio::null())
-            .output()
+        run_captured(git_command(git_env().bin.clone()).args(["config", "--get", key]).current_dir(&dir), read_timeout())
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -763,7 +981,7 @@ fn read_side(repo: &Path, side: &Side, file: &str) -> Option<String> {
             if size > MAX_SIDE_BYTES {
                 return None;
             }
-            let out = git_cmd(repo).args(["cat-file", "blob", &spec]).output().ok()?;
+            let out = run_captured(git_cmd(repo).args(["cat-file", "blob", &spec]), read_timeout()).ok()?;
             if !out.status.success() { None } else { side_text(out.stdout) }
         }
         Side::Worktree => {
@@ -888,13 +1106,12 @@ pub fn git_dirs(path: &str) -> Result<GitDirs, String> {
 fn trusted_credential_helpers() -> &'static [(String, String)] {
     static HELPERS: OnceLock<Vec<(String, String)>> = OnceLock::new();
     HELPERS.get_or_init(|| {
-        let out = Command::new("git")
-            .current_dir("/")
+        let mut cmd = git_command(git_env().bin.clone());
+        cmd.current_dir("/")
             .env_remove("GIT_DIR")
             .env_remove("GIT_CONFIG_PARAMETERS")
-            .args(["config", "--includes", "--get-regexp", r"^credential\..*helper$"])
-            .output();
-        let Ok(out) = out else { return Vec::new() };
+            .args(["config", "--includes", "--get-regexp", r"^credential\..*helper$"]);
+        let Ok(out) = run_captured(&mut cmd, read_timeout()) else { return Vec::new() };
         String::from_utf8_lossy(&out.stdout)
             .lines()
             .map(|l| l.split_once(' ').map(|(k, v)| (k.to_string(), v.to_string())).unwrap_or((l.to_string(), String::new())))
@@ -912,13 +1129,12 @@ fn trusted_ssh_command() -> Option<&'static str> {
                 return Some(v);
             }
         }
-        let out = Command::new("git")
-            .current_dir("/")
+        let mut cmd = git_command(git_env().bin.clone());
+        cmd.current_dir("/")
             .env_remove("GIT_DIR")
             .env_remove("GIT_CONFIG_PARAMETERS")
-            .args(["config", "--includes", "--get", "core.sshCommand"])
-            .output()
-            .ok()?;
+            .args(["config", "--includes", "--get", "core.sshCommand"]);
+        let out = run_captured(&mut cmd, read_timeout()).ok()?;
         let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (out.status.success() && !v.is_empty()).then_some(v)
     })
@@ -946,36 +1162,11 @@ pub fn fetch(path: &str) -> Result<bool, String> {
     let before = snapshot();
     let mut cmd = remote_cmd(&repo);
     cmd.args(["fetch", "--all", "--prune", "--quiet", "--no-write-fetch-head", "--no-recurse-submodules"]);
-    run_with_timeout(cmd, FETCH_TIMEOUT)?;
-    Ok(snapshot() != before)
-}
-
-fn run_with_timeout(mut cmd: Command, limit: Duration) -> Result<(), String> {
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("git 실행 실패: {e}"))?;
-    let start = Instant::now();
-    loop {
-        match child.try_wait().map_err(|e| e.to_string())? {
-            Some(status) => {
-                let mut err = String::new();
-                if let Some(mut s) = child.stderr.take() {
-                    use std::io::Read;
-                    s.read_to_string(&mut err).ok();
-                }
-                return if status.success() { Ok(()) } else { Err(err.trim().to_string()) };
-            }
-            None if start.elapsed() > limit => {
-                child.kill().ok();
-                child.wait().ok();
-                return Err(format!("{}초 안에 끝나지 않아 중단했습니다", limit.as_secs()));
-            }
-            None => std::thread::sleep(Duration::from_millis(100)),
-        }
+    let out = run_captured(&mut cmd, FETCH_TIMEOUT)?;
+    if !out.status.success() {
+        return Err(explain(&out.stderr));
     }
+    Ok(snapshot() != before)
 }
 
 fn expand_rename(p: &str) -> String {
@@ -992,6 +1183,7 @@ fn expand_rename(p: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     // Parallel tests can read the same clock value on macOS, so a counter keeps their temp dirs apart.
     fn unique() -> String {
@@ -1358,9 +1550,107 @@ mod tests {
     }
 
     #[test]
+    fn an_unborn_repo_reads_as_empty_but_a_broken_one_fails() {
+        let root = std::env::temp_dir().join(format!("rgb-unborn-{}", unique()));
+        let (unborn, broken) = (root.join("unborn"), root.join("broken"));
+        for dir in [&unborn, &broken] {
+            fs::create_dir_all(dir).unwrap();
+            sh(dir, &["init", "-q", "-b", "main"]);
+        }
+        let log_of = |dir: &Path| log(dir.to_str().unwrap(), 50, None);
+        let empty = log_of(&unborn).unwrap();
+        assert!(empty.commits.is_empty() && empty.head.is_none());
+        assert_eq!(empty.branch.as_deref(), Some("main"));
+
+        sh(&broken, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "one"]);
+        fs::write(broken.join(".git/refs/heads/main"), "0123456789012345678901234567890123456789\n").unwrap();
+        let err = log_of(&broken).err().expect("a branch pointing at a missing commit is an error, not an empty repo");
+        assert!(err.contains("bad object") && !err.contains('\n'), "{err}");
+
+        // Not a commit id at all: status reports the branch as "(unknown)" and log fails.
+        fs::write(broken.join(".git/refs/heads/main"), "garbage\n").unwrap();
+        assert!(log_of(&broken).is_err(), "a garbage branch ref is an error, not an empty repo");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_missing_git_or_command_line_tools_reads_as_such() {
+        let repo = fixture();
+        GIT_OVERRIDE.with(|o| *o.borrow_mut() = Some(repo.join("no-such-git")));
+        let err = log(repo.to_str().unwrap(), 50, None).err().unwrap();
+        GIT_OVERRIDE.with(|o| *o.borrow_mut() = None);
+        assert_eq!(err, NO_GIT);
+        let xcrun = "xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools), missing xcrun at: /Library/Developer/CommandLineTools/usr/bin/xcrun";
+        assert_eq!(first_line(&explain(xcrun)), format!("{NO_GIT}\n{xcrun}"));
+        let dubious = "fatal: detected dubious ownership in repository at '/x'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory /x";
+        let shown = first_line(&explain(dubious));
+        assert!(shown.starts_with(DUBIOUS) && shown.ends_with("repository at '/x'"), "{shown}");
+        fs::remove_dir_all(repo.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_hung_git_is_killed_with_everything_it_started() {
+        let repo = fixture();
+        let root = repo.parent().unwrap();
+        let (pid_file, marker) = (root.join("child.pid"), root.join("survived"));
+        let script = root.join("fake-git");
+        fs::write(&script, format!("#!/bin/sh\n(sleep 6; touch '{}') &\necho $! > '{}'\nsleep 30\n", marker.display(), pid_file.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        GIT_OVERRIDE.with(|o| *o.borrow_mut() = Some(script));
+        // Long enough for the script to record its child's pid on a busy machine.
+        TIMEOUT_OVERRIDE.with(|o| o.set(Some(Duration::from_secs(2))));
+        let start = Instant::now();
+        let err = status_count(repo.to_str().unwrap()).err().unwrap();
+        let took = start.elapsed();
+        GIT_OVERRIDE.with(|o| *o.borrow_mut() = None);
+        TIMEOUT_OVERRIDE.with(|o| o.set(None));
+        assert_eq!(err, "git이 2초 안에 응답하지 않았습니다");
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        let pid: libc::pid_t = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let gone = (0..30).any(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            unsafe { libc::kill(pid, 0) != 0 }
+        });
+        assert!(gone, "the background child {pid} outlived the timeout");
+        std::thread::sleep(Duration::from_secs(6).saturating_sub(start.elapsed()) + Duration::from_millis(500));
+        assert!(!marker.exists());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_hanging_login_shell_gives_up_on_time() {
+        let root = std::env::temp_dir().join(format!("rgb-shell-{}", unique()));
+        fs::create_dir_all(&root).unwrap();
+        let shell = root.join("slow-shell");
+        // A background child that keeps stdout open, like an agent a profile starts.
+        fs::write(&shell, "#!/bin/sh\nsleep 10 &\nsleep 10\necho /bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+        let start = Instant::now();
+        assert_eq!(login_shell_git(shell.as_os_str(), Duration::from_millis(500)), None);
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_root_the_app_may_not_read_is_an_error_not_an_empty_board() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("rgb-noaccess-{}", unique()));
+        fs::create_dir_all(root.join("repo/.git")).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o000)).unwrap();
+        let res = scan(root.to_str().unwrap(), 2);
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(res.err().as_deref(), Some(NO_ACCESS));
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn parses_porcelain_v2_status() {
         let st = parse_status("# branch.oid abc123\n# branch.head feat/x\n# branch.upstream origin/feat/x\n# branch.ab +2 -3\n1 .M N... 100644 100644 100644 a b src/a.ts\n? new.txt\n");
         assert_eq!(st, Status { head: Some("abc123".into()), branch: Some("feat/x".into()), ahead_behind: Some((2, 3)), uncommitted: 2 });
+        let garbage = parse_status("# branch.oid (initial)\n# branch.head (unknown)\n");
+        assert_eq!(garbage.branch, None);
         let unborn = parse_status("# branch.oid (initial)\n# branch.head main\n");
         assert_eq!(unborn, Status { head: None, branch: Some("main".into()), ahead_behind: None, uncommitted: 0 });
         let detached = parse_status("# branch.oid abc123\n# branch.head (detached)\n");
