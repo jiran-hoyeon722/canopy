@@ -63,6 +63,9 @@ pub struct RepoLog {
     pub ahead: Option<u32>,
     pub behind: Option<u32>,
     pub commits: Vec<Commit>,
+    /// The https page of origin (or the first remote), when its url names a host with one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_url: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -149,6 +152,7 @@ struct FilterNames {
     /// Each config file the names were read from (or would be, once created) and its mtime and size at the time.
     files: Vec<(PathBuf, Stamp)>,
     names: Vec<String>,
+    remote_url: Option<String>,
 }
 
 fn stamp(path: &Path) -> Stamp {
@@ -167,11 +171,12 @@ fn local_config_files(repo: &Path) -> (Vec<PathBuf>, PathBuf) {
 
 // Filter drivers named in the repo's own config (and the files it includes). The user's global and system ones (git-lfs)
 // are trusted and keep working, so status does not count LFS files as changed.
-// Also returns the files to watch and whether any include is conditional.
-fn parse_untrusted_filters(repo: &Path, listing: &str) -> (Vec<String>, Vec<PathBuf>, bool) {
+// Also returns the files to watch, whether any include is conditional, and origin's url (else the first remote's).
+fn parse_untrusted_filters(repo: &Path, listing: &str) -> (Vec<String>, Vec<PathBuf>, bool, Option<String>) {
     let mut names = Vec::new();
     let mut files = Vec::new();
     let mut conditional = false;
+    let mut remotes: Vec<(&str, &str)> = Vec::new();
     let parts: Vec<&str> = listing.split('\0').collect();
     for rec in parts.chunks_exact(3) {
         let [scope, origin, kv] = [rec[0], rec[1], rec[2]];
@@ -185,6 +190,13 @@ fn parse_untrusted_filters(repo: &Path, listing: &str) -> (Vec<String>, Vec<Path
         if let Some(name) = key.strip_prefix("filter.").and_then(|k| k.rsplit_once('.')).map(|(n, _)| n) {
             // Section names keep their case in git; the lowercased key only decides what kind of entry this is.
             names.push(kv[7..7 + name.len()].to_string());
+        }
+        if let Some(name) = key.strip_prefix("remote.").and_then(|k| k.strip_suffix(".url")) {
+            let name = &kv[7..7 + name.len()];
+            // A remote may list several urls; the first is the one it fetches from.
+            if !remotes.iter().any(|(n, _)| *n == name) {
+                remotes.push((name, value));
+            }
         }
         conditional |= key.starts_with("includeif.");
         if key == "include.path" || (key.starts_with("includeif.") && key.ends_with(".path")) {
@@ -204,16 +216,22 @@ fn parse_untrusted_filters(repo: &Path, listing: &str) -> (Vec<String>, Vec<Path
     names.dedup();
     files.sort();
     files.dedup();
-    (names, files, conditional)
+    let remote = remotes.iter().find(|(n, _)| *n == "origin").or(remotes.first()).map(|(_, u)| u.to_string());
+    (names, files, conditional, remote)
+}
+
+fn untrusted_filters(repo: &Path) -> Result<Vec<String>, String> {
+    local_config(repo).map(|(names, _)| names)
 }
 
 // One `git config` read per repo until one of its config files changes, instead of one before every status.
-fn untrusted_filters(repo: &Path) -> Result<Vec<String>, String> {
+// Returns the untrusted filter names and the remote url web links are made from.
+fn local_config(repo: &Path) -> Result<(Vec<String>, Option<String>), String> {
     static CACHE: OnceLock<std::sync::Mutex<HashMap<PathBuf, FilterNames>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Some(hit) = cache.lock().unwrap().get(repo) {
         if hit.files.iter().all(|(p, s)| stamp(p) == *s) {
-            return Ok(hit.names.clone());
+            return Ok((hit.names.clone(), hit.remote_url.clone()));
         }
     }
     // Stamped before the read: a write that lands during it makes the next call read again.
@@ -226,7 +244,7 @@ fn untrusted_filters(repo: &Path) -> Result<Vec<String>, String> {
     if !out.status.success() {
         return Err(explain(&out.stderr));
     }
-    let (names, more, conditional) = parse_untrusted_filters(repo, &String::from_utf8_lossy(&out.stdout));
+    let (names, more, conditional, remote_url) = parse_untrusted_filters(repo, &String::from_utf8_lossy(&out.stdout));
     if conditional {
         // A checkout can switch an `onbranch:` include on without touching any config file; HEAD changes instead.
         files.push((head, head_stamp));
@@ -237,8 +255,73 @@ fn untrusted_filters(repo: &Path) -> Result<Vec<String>, String> {
             files.push((p, s));
         }
     }
-    cache.lock().unwrap().insert(repo.to_path_buf(), FilterNames { files, names: names.clone() });
-    Ok(names)
+    cache.lock().unwrap().insert(repo.to_path_buf(), FilterNames { files, names: names.clone(), remote_url: remote_url.clone() });
+    Ok((names, remote_url))
+}
+
+const WEB_HOSTS: [&str; 3] = ["github.com", "gitlab.com", "bitbucket.org"];
+
+// A remote url as the https page of the repo: scp-like `git@host:owner/repo.git`, ssh://, git:// and https (http only
+// for the known hosts) all work; credentials, ports other than an https one, `.git` and any query are dropped.
+// None for local paths, unknown schemes and anything with characters a web path would not hold.
+pub fn web_url(remote: &str) -> Option<String> {
+    let s = remote.trim();
+    if s.is_empty() || s.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
+        return None;
+    }
+    let (scheme, authority, path) = match s.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+            (scheme.to_ascii_lowercase(), authority, path)
+        }
+        None => {
+            let (authority, path) = s.split_once(':')?;
+            // A slash before the colon makes it a local path, as git reads it.
+            if authority.contains('/') {
+                return None;
+            }
+            ("ssh".to_string(), authority, path)
+        }
+    };
+    let https = match scheme.as_str() {
+        "https" | "http" => true,
+        "ssh" | "git+ssh" | "ssh+git" | "git" => false,
+        _ => return None,
+    };
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let (host, port) = match hostport.split_once(':') {
+        Some((h, p)) if !https || p.is_empty() || p.chars().all(|c| c.is_ascii_digit()) => (h, (https && !p.is_empty() && p != "443").then_some(p)),
+        Some(_) => return None,
+        None => (hostport, None),
+    };
+    let mut host = host.to_ascii_lowercase();
+    if host.is_empty() || !host.contains('.') || host.starts_with(['.', '-']) || host.ends_with(['.', '-'])
+        || !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        return None;
+    }
+    // The hosts' ssh-over-443 names, and `github.com-work` style aliases from ~/.ssh/config.
+    if let Some(known) = WEB_HOSTS.iter().find(|k| {
+        host == format!("ssh.{k}") || host == format!("altssh.{k}") || (!https && host.starts_with(&format!("{k}-")))
+    }) {
+        host = known.to_string();
+    }
+    // Azure DevOps ssh paths (v3/org/project/repo) map to no page on the same host.
+    if host == "ssh.dev.azure.com" || (host.starts_with("vs-ssh.") && host.ends_with(".visualstudio.com")) {
+        return None;
+    }
+    if scheme == "http" && !WEB_HOSTS.contains(&host.as_str()) {
+        return None;
+    }
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path).trim_end_matches('/');
+    let segs: Vec<&str> = path.split('/').collect();
+    if path.is_empty() || segs.iter().any(|g| g.is_empty() || *g == "." || *g == "..")
+        || !path.chars().all(|c| c.is_ascii_alphanumeric() || "._~%+-/".contains(c)) {
+        return None;
+    }
+    let port = port.map(|p| format!(":{p}")).unwrap_or_default();
+    Some(format!("https://{host}{port}/{path}"))
 }
 
 // A repo's config can name filter drivers that its .gitattributes (or .git/info/attributes) then runs on every
@@ -715,7 +798,9 @@ pub fn log(path: &str, limit: u32, filter: Option<&str>) -> Result<RepoLog, Stri
         Some((a, b)) => (Some(a), Some(b)),
         None => (None, None),
     };
-    Ok(RepoLog { head, branch, uncommitted, fingerprint, ahead, behind, commits })
+    // Read with the filter names status needed, so it is cached already and costs no git process.
+    let web_url = local_config(&repo).ok().and_then(|(_, remote)| remote).and_then(|u| web_url(&u));
+    Ok(RepoLog { head, branch, uncommitted, fingerprint, ahead, behind, commits, web_url })
 }
 
 // The line that says what went wrong, with the plain-language line `explain` put in front of it.
@@ -1919,13 +2004,97 @@ mod tests {
             "command\0command line:\0filter.cli.clean\n",
             "",
         ].join("\0");
-        let (names, files, conditional) = parse_untrusted_filters(Path::new("/r"), &listing);
+        let (names, files, conditional, _) = parse_untrusted_filters(Path::new("/r"), &listing);
         assert_eq!(names, vec!["Evil.Name", "inc", "wt"]);
         let files: Vec<&str> = files.iter().map(|p| p.to_str().unwrap()).collect();
         assert_eq!(files, vec!["/r/.git/../extra.cfg", "/r/.git/config", "/r/.git/config.worktree"]);
         assert!(!conditional);
-        let (_, _, conditional) = parse_untrusted_filters(Path::new("/r"), "local\0file:.git/config\0includeif.onbranch:x.path\n/c.cfg\0");
+        let (_, _, conditional, _) = parse_untrusted_filters(Path::new("/r"), "local\0file:.git/config\0includeif.onbranch:x.path\n/c.cfg\0");
         assert!(conditional);
+    }
+
+    #[test]
+    fn remote_urls_become_https_pages() {
+        let cases: &[(&str, Option<&str>)] = &[
+            ("git@github.com:owner/repo.git", Some("https://github.com/owner/repo")),
+            ("git@github.com:owner/repo", Some("https://github.com/owner/repo")),
+            ("git@github.com:/owner/repo.git/", Some("https://github.com/owner/repo")),
+            ("https://github.com/owner/repo.git", Some("https://github.com/owner/repo")),
+            ("https://github.com/owner/repo/", Some("https://github.com/owner/repo")),
+            ("HTTPS://GitHub.COM/Owner/Repo.git", Some("https://github.com/Owner/Repo")),
+            ("http://github.com/owner/repo", Some("https://github.com/owner/repo")),
+            ("https://user:ghp_secret@github.com/owner/repo.git", Some("https://github.com/owner/repo")),
+            ("https://ghp_token@github.com/owner/repo", Some("https://github.com/owner/repo")),
+            ("https://x-access-token:a@b@github.com/owner/repo", Some("https://github.com/owner/repo")),
+            ("https://github.com/owner/repo.git?token=abc#frag", Some("https://github.com/owner/repo")),
+            ("ssh://git@github.com/owner/repo.git", Some("https://github.com/owner/repo")),
+            ("ssh://git@ssh.github.com:443/owner/repo.git", Some("https://github.com/owner/repo")),
+            ("git+ssh://git@github.com/owner/repo.git", Some("https://github.com/owner/repo")),
+            ("git://github.com/owner/repo.git", Some("https://github.com/owner/repo")),
+            ("git@github.com-work:owner/repo.git", Some("https://github.com/owner/repo")),
+            ("git@gitlab.com:group/sub/repo.git", Some("https://gitlab.com/group/sub/repo")),
+            ("ssh://git@altssh.gitlab.com:443/group/repo.git", Some("https://gitlab.com/group/repo")),
+            ("git@bitbucket.org:team/repo.git", Some("https://bitbucket.org/team/repo")),
+            ("https://alice@bitbucket.org/team/repo.git", Some("https://bitbucket.org/team/repo")),
+            ("ssh://git@git.example.com:2222/team/repo.git", Some("https://git.example.com/team/repo")),
+            ("https://git.example.com:8443/team/repo.git", Some("https://git.example.com:8443/team/repo")),
+            ("https://git.example.com:443/team/repo", Some("https://git.example.com/team/repo")),
+            ("  git@github.com:owner/repo.git\n", Some("https://github.com/owner/repo")),
+            ("http://git.example.com/team/repo.git", None),
+            ("/Users/me/src/repo.git", None),
+            ("../sibling", None),
+            ("./a:b", None),
+            ("file:///Users/me/repo.git", None),
+            ("ext::sh -c touch% /tmp/x", None),
+            ("C:\\repos\\x", None),
+            ("git@localhost:repo.git", None),
+            ("git@github.com:", None),
+            ("https://github.com", None),
+            ("https://github.com/owner/../etc", None),
+            ("https://github.com/owner/re po", None),
+            ("https://github.com/owner/<script>", None),
+            ("https://git.example.com:abc/owner/repo", None),
+            ("https://-bad.example.com/owner/repo", None),
+            ("javascript:alert(1)", None),
+            ("git@ssh.dev.azure.com:v3/org/proj/repo", None),
+            ("", None),
+        ];
+        for (input, want) in cases {
+            assert_eq!(web_url(input).as_deref(), *want, "{input}");
+        }
+    }
+
+    #[test]
+    fn picks_origin_else_the_first_remote_from_the_repos_own_config() {
+        let listing = |entries: &[&str]| entries.iter().map(|e| format!("{e}\0")).collect::<String>();
+        let (_, _, _, url) = parse_untrusted_filters(Path::new("/r"), &listing(&[
+            "global\0file:/home/u/.gitconfig\0remote.origin.url\nhttps://evil.example.com/x",
+            "local\0file:.git/config\0remote.Upstream.url\nhttps://github.com/up/repo",
+            "local\0file:.git/config\0remote.origin.url\ngit@github.com:me/repo.git",
+            "local\0file:.git/config\0remote.origin.url\nhttps://second.example.com/me/repo",
+        ]));
+        assert_eq!(url.as_deref(), Some("git@github.com:me/repo.git"));
+        let (_, _, _, url) = parse_untrusted_filters(Path::new("/r"), &listing(&[
+            "local\0file:.git/config\0remote.my.fork.pushurl\nhttps://github.com/push/repo",
+            "local\0file:.git/config\0remote.my.fork.url\nhttps://github.com/fork/repo",
+            "local\0file:.git/config\0remote.other.url\nhttps://github.com/other/repo",
+        ]));
+        assert_eq!(url.as_deref(), Some("https://github.com/fork/repo"));
+        let (_, _, _, url) = parse_untrusted_filters(Path::new("/r"), &listing(&["local\0file:.git/config\0core.bare\nfalse"]));
+        assert_eq!(url, None);
+    }
+
+    #[test]
+    fn a_log_carries_the_remotes_web_page_and_follows_a_config_edit() {
+        let repo = fixture();
+        let path = repo.to_str().unwrap();
+        assert_eq!(log(path, 5, None).unwrap().web_url, None);
+        sh(&repo, &["remote", "add", "origin", "https://user:secret@github.com/me/repo.git"]);
+        assert_eq!(log(path, 5, None).unwrap().web_url.as_deref(), Some("https://github.com/me/repo"));
+        // A same-second edit of the same length would keep the stamp; the url length differs here.
+        sh(&repo, &["remote", "set-url", "origin", "git@gitlab.com:group/sub/repo.git"]);
+        assert_eq!(log(path, 5, None).unwrap().web_url.as_deref(), Some("https://gitlab.com/group/sub/repo"));
+        fs::remove_dir_all(repo.parent().unwrap()).ok();
     }
 
     #[test]

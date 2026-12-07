@@ -128,6 +128,16 @@ function grow(repo: MockRepo, r: () => number, size: number, maxBranches: number
   return main;
 }
 
+// Mostly GitHub, with GitLab, Bitbucket, a self-hosted host and some repos with no remote page (a Korean name has
+// no ASCII slug, as a local-only repo would).
+function webUrlFor(i: number, name: string): string | undefined {
+  if (!/^[a-z0-9-]+$/.test(name) || i % 9 === 8) return undefined;
+  if (i % 7 === 3) return `https://gitlab.com/qa-group/platform/${name}`;
+  if (i % 7 === 5) return `https://bitbucket.org/qa-team/${name}`;
+  if (i % 11 === 4) return `https://git.example.com/qa/${name}`;
+  return `https://github.com/qa-org/${name}`;
+}
+
 function synthRepo(i: number, seed: number, now: number, root: string): MockRepo {
   const name = repoName(i);
   const repo = emptyRepo(name, root);
@@ -173,6 +183,7 @@ function synthRepo(i: number, seed: number, now: number, root: string): MockRepo
     repo.head = chain[chain.length - 1];
   }
   repo.uncommitted = r() < 0.35 ? 1 + Math.floor(r() * 15) : 0;
+  repo.webUrl = webUrlFor(i, name);
   return repo;
 }
 
@@ -202,13 +213,13 @@ export function fromSnapshot(snap: Snapshot): MockRepo[] {
       repo.error = s.error ?? "스냅샷에 로그가 없습니다";
       return repo;
     }
-    const { commits, head, branch, uncommitted, ahead, behind } = s.log;
+    const { commits, head, branch, uncommitted, ahead, behind, webUrl } = s.log;
     for (const { refs, ...c } of commits) {
       repo.commits.set(c.sha, c);
       for (const ref of refs) repo.refs.push({ name: ref.name, kind: ref.kind, sha: c.sha });
     }
     repo.gitOrder = new Map(commits.map((c, i) => [c.sha, i]));
-    Object.assign(repo, { head, branch, uncommitted, aheadBehind: ahead === null || behind === null ? null : [ahead, behind] });
+    Object.assign(repo, { head, branch, uncommitted, webUrl, aheadBehind: ahead === null || behind === null ? null : [ahead, behind] });
     return repo;
   });
 }

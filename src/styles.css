@@ -488,6 +488,7 @@ mark.hit { background: transparent; color: inherit; text-decoration: underline 2
 .menu-item:disabled { color: #5b626e; }
 .menu-item:focus-visible { outline-offset: -2px; }
 .menu-item.done { color: var(--add); }
+.menu-sep { height: 1px; margin: 4px 6px; background: var(--line-3); }
 .menu-note { padding: 0 10px 6px; font-size: calc(11px * var(--fs)); color: var(--dim); }
 
 /* Overlays (scrim, drawer, palette, help, toast, settings page) come in with --ease-out and leave in --dur-fast with --ease-in.

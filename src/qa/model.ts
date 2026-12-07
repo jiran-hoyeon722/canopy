@@ -22,6 +22,7 @@ export interface MockRepo {
   gitOrder?: Map<string, number>;
   error?: string;
   fetchError?: string;
+  webUrl?: string;
   seq: number;
 }
 
@@ -131,6 +132,7 @@ export function buildLog(repo: MockRepo, limit = 200, filter?: string | null): R
     ahead: ab?.[0] ?? null,
     behind: ab?.[1] ?? null,
     commits: commits.slice(0, Math.max(1, Math.min(limit, 5000))).map((c) => ({ ...c, refs: decorate(repo, c.sha) })),
+    ...(repo.webUrl ? { webUrl: repo.webUrl } : {}),
   };
 }
 

@@ -26,6 +26,7 @@ import { freshView, isDirty, isUnsynced, normalizeFilter, type Filter } from "./
 import { appLabel, normalizeApp, pickApp } from "./lib/apps";
 import { gitIdentity, installedApps, openIn, type Identity, type InstalledApps, type OpenTarget, type RepoLog } from "./lib/git";
 import type { PaletteCommand } from "./lib/palette";
+import { compareLabel, compareLink, hostLabel, openRepoLabel, openWebLink } from "./lib/weblinks";
 import { armFlip, freezeFlip, measureSeen, playFade, playFlip, stopFade, stopFlip, type Box } from "./lib/flip";
 import { normalizeDensity, normalizeZoom, stepZoom, zoomLabel, type Density } from "./lib/zoom";
 import { FONT_MAX, FONT_MIN, fontScale, rowHeight } from "./lib/font";
@@ -875,6 +876,10 @@ export default function App() {
   const openRef = useRef(open);
   openRef.current = open;
   const openEditor = useCallback((path: string) => openRef.current(path, "editor"), []);
+  const openWeb = (url: string, webUrl: string) => openWebLink(url, webUrl).catch((e) => showToast({ text: `열지 못했습니다: ${e instanceof Error ? e.message : String(e)}` }));
+  const openWebRef = useRef(openWeb);
+  openWebRef.current = openWeb;
+  const onOpenWeb = useCallback((url: string, webUrl: string) => void openWebRef.current(url, webUrl), []);
   const terminalName = terminalApp && terminalApp !== "Terminal" ? appLabel(terminalApp) : "터미널";
 
   const buildCommands = (ctx: string | null, hover: string | null = null): PaletteCommand[] => {
@@ -883,6 +888,17 @@ export default function App() {
       return r ? repoTitle(r.name, labels[p]) : p.split("/").pop() ?? p;
     };
     const repoWords = (p: string, name: string) => [name, ...(labels[p]?.alias ? [labels[p].alias!] : []), p];
+    const webWords = (web: string) => [hostLabel(web), "웹", "브라우저", "browser", "remote", "원격"];
+    const webCommands = (p: string, n: string): PaletteCommand[] => {
+      const data = board.logs[p]?.data;
+      const web = data?.webUrl;
+      if (!web) return [];
+      const compare = data.branch ? compareLink(web, data.branch) : null;
+      return [
+        { id: "ctx:web", group: n, label: openRepoLabel(web), keywords: [n, ...webWords(web)], run: () => openWeb(web, web) },
+        ...(compare ? [{ id: "ctx:compare", group: n, label: `${data.branch}: ${compareLabel(web)}`, keywords: [n, ...webWords(web), "PR", "MR", "pull request", "비교"], run: () => openWeb(compare, web) }] : []),
+      ];
+    };
     const list: PaletteCommand[] = [];
     const headCmd = (p: string, n: string): PaletteCommand => (
       { id: "ctx:head", group: n, label: "현재 브랜치 위치로 이동", hint: "h", keywords: [n, "HEAD", "브랜치", "branch", "체크아웃", "현재"], run: () => jumpToHead(p) }
@@ -892,6 +908,7 @@ export default function App() {
       list.push(
         headCmd(ctx, n),
         { id: "ctx:finder", group: n, label: `Finder에서 열기`, keywords: [n, "폴더"], run: () => open(ctx, "finder") },
+        ...webCommands(ctx, n),
         ...(editorApp ? [{ id: "ctx:editor", group: n, label: `${appLabel(editorApp)}에서 열기`, hint: "e", keywords: [n, "에디터", "editor", "code"], run: () => open(ctx, "editor") }] : []),
         { id: "ctx:terminal", group: n, label: `${terminalName}에서 열기`, keywords: [n, "터미널", "terminal", "shell"], run: () => open(ctx, "terminal") },
         { id: "ctx:term", group: n, label: "이 레포에서 터미널 열기", keywords: [n, "terminal", "shell", "셸", "인앱"], run: () => openTerminalAt(ctx) },
@@ -940,11 +957,16 @@ export default function App() {
       { id: "help", group: "보기", label: "키보드 단축키", hint: "?", keywords: ["도움말", "help"], run: () => setHelp(true) },
       { id: "settings", group: "보기", label: "환경설정", hint: "⌘,", keywords: ["설정", "settings", "preferences", "버전"], run: () => setSettings(true) },
       ...board.repos.map((r): PaletteCommand => ({ id: `repo:${r.path}`, group: "레포로 이동", label: repoTitle(r.name, labels[r.path]), keywords: repoWords(r.path, r.name), run: () => goToRepo(r.path) })),
-      ...board.repos.flatMap((r): PaletteCommand[] => r.path === ctx ? [] : [
-        { id: `finder:${r.path}`, group: "열기", label: `Finder에서 열기 · ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), "폴더"], searchOnly: true, run: () => open(r.path, "finder") },
-        { id: `terminal:${r.path}`, group: "열기", label: `${terminalName}에서 열기 · ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), "터미널", "terminal"], searchOnly: true, run: () => open(r.path, "terminal") },
-        ...(editorApp ? [{ id: `editor:${r.path}`, group: "열기", label: `${appLabel(editorApp)}에서 열기 · ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), "에디터", "editor"], searchOnly: true, run: () => open(r.path, "editor") }] : []),
-      ]),
+      ...board.repos.flatMap((r): PaletteCommand[] => {
+        if (r.path === ctx) return [];
+        const web = board.logs[r.path]?.data?.webUrl;
+        return [
+          { id: `finder:${r.path}`, group: "열기", label: `Finder에서 열기 · ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), "폴더"], searchOnly: true, run: () => open(r.path, "finder") },
+          { id: `terminal:${r.path}`, group: "열기", label: `${terminalName}에서 열기 · ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), "터미널", "terminal"], searchOnly: true, run: () => open(r.path, "terminal") },
+          ...(web ? [{ id: `web:${r.path}`, group: "열기", label: `${openRepoLabel(web)} · ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), ...webWords(web)], searchOnly: true, run: () => openWeb(web, web) }] : []),
+          ...(editorApp ? [{ id: `editor:${r.path}`, group: "열기", label: `${appLabel(editorApp)}에서 열기 · ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), "에디터", "editor"], searchOnly: true, run: () => open(r.path, "editor") }] : []),
+        ];
+      }),
     );
     return list;
   };
@@ -1288,6 +1310,7 @@ export default function App() {
                   onTerminal={openTerminalAt}
                   onEditor={editorApp ? openEditor : undefined}
                   editorName={editorApp ? appLabel(editorApp) : undefined}
+                  onOpenWeb={onOpenWeb}
                 />
                 </ErrorBoundary>
               );

@@ -21,6 +21,7 @@ const PATHS = {
   code: "M8.5 7 3.5 12l5 5M15.5 7l5 5-5 5",
   info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 16v-5M12 8h.01",
   tileSize: "M4 4h7v7H4zM14 4h6v16h-6zM4 14h7v6H4z",
+  external: "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5",
   command: "M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z",
 } as const;
 

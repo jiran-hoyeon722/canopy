@@ -26,6 +26,7 @@ import { formatCommitAgo, formatFull } from "../lib/time";
 import type { LogState } from "../hooks/useBoard";
 import { Icon, RefIcon } from "./Icon";
 import { EASE_STD, FLIP_MS, SETTLE_MS as FLIP_SETTLE_MS } from "../lib/flip";
+import { commitLink, compareLabel, compareLink, openRepoLabel, webBranch } from "../lib/weblinks";
 
 const BASE_ROW = ROW_PX;
 const DETAIL_H = 220;
@@ -140,6 +141,8 @@ interface Props {
   /** Opens the repo in the editor chosen in settings; `editorName` is that editor's display name. */
   onEditor?: (path: string) => void;
   editorName?: string;
+  /** Opens a page of the repo's remote in the browser; `webUrl` is the repo's own page the url was made from. */
+  onOpenWeb?: (url: string, webUrl: string) => void;
 }
 
 
@@ -199,6 +202,7 @@ interface RowContentProps {
   terms: string[];
   shaHit: boolean;
   nowMs: number;
+  onPill: (sha: string, p: Pill, e: MouseEvent) => void;
   onMore: (sha: string, pills: Pill[], color: string, el: Element) => void;
   onLess: (sha: string) => void;
 }
@@ -235,7 +239,7 @@ function PillBody({ p, showRemote, cutRef = keepRef, room = Infinity }: { p: Pil
 
 // What a row shows, apart from where it sits in the list: a new log brings new commit objects and shifts every index,
 // and only the rows whose own content changed should be built again.
-const RowContent = memo(function RowContent({ c, isWt, showRemote, detached, fit, cutRef, rowRoom, color, flashRefs, terms, shaHit, nowMs, onMore, onLess }: RowContentProps) {
+const RowContent = memo(function RowContent({ c, isWt, showRemote, detached, fit, cutRef, rowRoom, color, flashRefs, terms, shaHit, nowMs, onPill, onMore, onLess }: RowContentProps) {
   const { shown, hidden } = splitPills(toPills(c.refs, showRemote, detached), fit.pills);
   const room = shown.length ? rowRoom(shown.length, hidden.length > 0, c.subject) : Infinity;
   return (
@@ -244,7 +248,8 @@ const RowContent = memo(function RowContent({ c, isWt, showRemote, detached, fit
       <span className="desc">
         {shown.map((p) => (
           <span key={p.key} title={p.key === HEAD_PILL ? "분리된 HEAD: 지금 체크아웃된 커밋" : p.remote && showRemote ? `${p.label} · ${josa(p.remote, "와/과")} 같은 커밋` : p.label}
-            className={`pill pill-${p.kind}${p.isHead ? " head" : ""}${p.label.length <= SHORT_PILL ? " short" : ""}${shown.length > 1 ? " pair" : ""}${pillMoved(p, flashRefs) ? " pill-flash" : ""}`} style={{ ["--c" as string]: color }}>
+            className={`pill pill-${p.kind}${p.isHead ? " head" : ""}${p.label.length <= SHORT_PILL ? " short" : ""}${shown.length > 1 ? " pair" : ""}${pillMoved(p, flashRefs) ? " pill-flash" : ""}`} style={{ ["--c" as string]: color }}
+            onClick={p.key === HEAD_PILL ? undefined : (e) => onPill(c.sha, p, e)} onContextMenu={p.key === HEAD_PILL ? undefined : (e) => onPill(c.sha, p, e)}>
             <PillBody p={p} showRemote={showRemote} cutRef={cutRef} room={room} />
           </span>
         ))}
@@ -334,15 +339,17 @@ function RepoTileImpl({
   repo, label, onLabel, log, maxed, showRemote, freshCount, periodic, fetching, fetchError, activeMatch, hidden: searchHidden = false, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
   size = "normal", colSpan = SUB_COLS, bodyH: givenBodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, minColSpan = MIN_SPAN, customW, customH, onDragStart, onMove, onResize,
-  onResizeStart, onResizeFree, onTerminal, onEditor, editorName,
+  onResizeStart, onResizeFree, onTerminal, onEditor, editorName, onOpenWeb,
 }: Omit<Props, "search">) {
   const [sel, setSel] = useState<Selection>({ a: null, b: null });
   // The next selection change came from the arrow keys, so its file list waits KEY_DIFF_MS.
   const keyedSel = useRef(false);
   const [files, setFiles] = useState<{ key: string; data?: FileChange[]; error?: string } | null>(null);
-  const [menu, setMenu] = useState<{ sha: string; x: number; y: number } | null>(null);
+  // `pill`: opened on a ref pill, so the menu starts with that ref's own items.
+  const [menu, setMenu] = useState<{ sha: string; x: number; y: number; pill?: Pill } | null>(null);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
-  const [copied, setCopied] = useState(false);
+  // Which copy item in the open menu just copied.
+  const [copied, setCopied] = useState<string | null>(null);
   const [lost, setLost] = useState(false);
   const [rewritten, setRewritten] = useState(false);
   const [branchFrom, setBranchFrom] = useState<string | null>(null);
@@ -822,7 +829,7 @@ function RepoTileImpl({
     return () => window.clearTimeout(shrinkTimer.current);
   }, [graphW, nearW]);
   // The tools a tile shows, which decide their width.
-  const toolSet = [fontScale, maxed, !!onPathFilter, !!onLabel, !!onTerminal, !!onEditor, !maxed && onResize ? (customW || customH ? "custom" : size) : ""].join("|");
+  const toolSet = [fontScale, maxed, !!onPathFilter, !!onLabel, !!onTerminal, !!onEditor, !!(onOpenWeb && data?.webUrl), !maxed && onResize ? (customW || customH ? "custom" : size) : ""].join("|");
   const toolsKey = useRef(toolSet);
   toolsKey.current = toolSet;
   useLayoutEffect(() => {
@@ -1208,17 +1215,33 @@ function RepoTileImpl({
 
   const openMenu = (sha: string) => (e: MouseEvent) => {
     e.preventDefault();
-    setCopied(false);
+    setCopied(null);
     setMenu({ sha, x: e.clientX, y: e.clientY });
   };
 
   const dotActions = useRef({ pick, openMenu });
   dotActions.current = { pick, openMenu };
 
+  // Right-click opens the ref's menu; ⌥-click copies its name. A plain click falls through to the row.
+  const pillActions = useRef<(sha: string, p: Pill, e: MouseEvent) => void>(() => {});
+  pillActions.current = (sha, p, e) => {
+    if (e.type === "contextmenu") {
+      e.preventDefault();
+      e.stopPropagation();
+      setCopied(null);
+      setMenu({ sha, x: e.clientX, y: e.clientY, pill: p });
+    } else if (e.altKey) {
+      e.stopPropagation();
+      navigator.clipboard?.writeText(p.label).catch(() => {});
+      noteHead(`${p.kind === "tag" ? "태그" : "브랜치"} 이름을 복사했습니다: ${p.label}`);
+    }
+  };
+  const onPill = useCallback((sha: string, p: Pill, e: MouseEvent) => pillActions.current(sha, p, e), []);
+
   const closeMenu = (refocus = true) => {
     const sha = menu?.sha;
     setMenu(null);
-    setCopied(false);
+    setCopied(null);
     if (refocus && sha) rowRefs.current.get(sha)?.focus({ preventScroll: true });
   };
 
@@ -1264,7 +1287,7 @@ function RepoTileImpl({
     else if ((e.key === " " || e.key === "x") && !mod) markCompare(sha);
     else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
       const r = t.getBoundingClientRect();
-      setCopied(false);
+      setCopied(null);
       setMenu({ sha, x: r.left + 40, y: r.top + ROW });
     } else return;
     e.preventDefault();
@@ -1484,7 +1507,7 @@ function RepoTileImpl({
         onBlur={() => hideMore(c.sha)}
       >
         <RowContent c={c} isWt={isWt} showRemote={showRemote} detached={detached} fit={fit} cutRef={cutRef} rowRoom={rowRoom} color={color} flashRefs={c.refs.length ? flashRefs : NO_FLASH}
-          terms={terms} shaHit={shaHit} nowMs={fit.date ? nowMs : 0} onMore={showMore} onLess={hideMore} />
+          terms={terms} shaHit={shaHit} nowMs={fit.date ? nowMs : 0} onPill={onPill} onMore={showMore} onLess={hideMore} />
       </div>
     );
   };
@@ -1671,8 +1694,23 @@ function RepoTileImpl({
   const branchLabel = data ? data.branch ?? (data.head ? DETACHED : null) : null;
   const identity = identityBadge(repo);
   const top = data?.commits[0];
+  const webUrl = data?.webUrl;
   const cmpDisabled = !!menu && (!sel.a || sel.a === menu.sha);
   const wtCmpDisabled = !!menu && (menu.sha === WORKTREE || !data?.head);
+
+  const menuCommit = menu && menu.sha !== WORKTREE ? bySha.get(menu.sha) : undefined;
+  // Copies, shows 복사됨 on the item for a moment, then closes the menu.
+  const copyItem = (key: string, label: string, text: string) => (
+    <button key={key} role="menuitem" tabIndex={-1} className={`menu-item${copied === key ? " done" : ""}`} onClick={() => {
+      if (copied) return;
+      navigator.clipboard?.writeText(text).catch(() => {});
+      setCopied(key);
+      const open = menu;
+      later(() => menuNow.current === open && closeMenu(), COPIED_MS);
+    }}>
+      {copied === key ? "복사됨 ✓" : label}
+    </button>
+  );
 
   const applyFilter = () => {
     if (filterDraft === null) return;
@@ -1768,6 +1806,11 @@ function RepoTileImpl({
             {onEditor && (
               <button className="icon-btn" aria-label="에디터에서 열기" aria-keyshortcuts="e" data-tip={`${editorName ?? "에디터"}에서 열기 · e`} onClick={() => onEditor(repo.path)}>
                 <Icon name="code" />
+              </button>
+            )}
+            {onOpenWeb && webUrl && (
+              <button className="icon-btn" aria-label={openRepoLabel(webUrl)} data-tip={`${openRepoLabel(webUrl)} · ${webUrl.replace(/^https:\/\//, "")}`} onClick={() => onOpenWeb(webUrl, webUrl)}>
+                <Icon name="external" />
               </button>
             )}
             {onTerminal && (
@@ -1977,16 +2020,29 @@ function RepoTileImpl({
         <>
           <button className="scrim-clear" aria-label="메뉴 닫기" tabIndex={-1} onClick={() => closeMenu(false)} onContextMenu={(e) => { e.preventDefault(); closeMenu(false); }} />
           <div ref={menuRef} role="menu" aria-label={`${shortSha(menu.sha)} 커밋 메뉴`} className="menu" tabIndex={-1} style={menuPos ?? { left: menu.x, top: menu.y }} onKeyDown={onMenuKey}>
-            <div className="menu-head mono">{shortSha(menu.sha)} · {repo.name}</div>
-            {menu.sha !== WORKTREE && (
-              <button role="menuitem" tabIndex={-1} className={`menu-item${copied ? " done" : ""}`} onClick={() => {
-                if (copied) return;
-                navigator.clipboard?.writeText(menu.sha).catch(() => {});
-                setCopied(true);
-                const open = menu;
-                later(() => menuNow.current === open && closeMenu(), COPIED_MS);
-              }}>
-                {copied ? "복사됨 ✓" : "커밋 해시 복사"}
+            <div className="menu-head mono">{menu.pill ? `${menu.pill.label} · ${shortSha(menu.sha)}` : `${shortSha(menu.sha)} · ${repo.name}`}</div>
+            {menu.pill && (() => {
+              const branch = webBranch(menu.pill.label, menu.pill.kind);
+              const compare = webUrl && onOpenWeb && branch ? compareLink(webUrl, branch) : null;
+              return (
+                <>
+                  {copyItem("ref", menu.pill.kind === "tag" ? "태그 이름 복사" : "브랜치 이름 복사", menu.pill.label)}
+                  {compare && webUrl && (
+                    <button role="menuitem" tabIndex={-1} className="menu-item" onClick={() => { closeMenu(false); onOpenWeb?.(compare, webUrl); }}>
+                      {compareLabel(webUrl)}
+                    </button>
+                  )}
+                  <div className="menu-sep" role="separator" />
+                </>
+              );
+            })()}
+            {menu.sha !== WORKTREE && copyItem("sha", "커밋 해시 복사", menu.sha)}
+            {menu.sha !== WORKTREE && copyItem("short", "짧은 해시 복사", shortSha(menu.sha))}
+            {menuCommit && copyItem("subject", "커밋 메시지 복사", menuCommit.subject)}
+            {menu.sha !== WORKTREE && webUrl && copyItem("link", "커밋 링크 복사", commitLink(webUrl, menu.sha))}
+            {menu.sha !== WORKTREE && webUrl && onOpenWeb && (
+              <button role="menuitem" tabIndex={-1} className="menu-item" onClick={() => { closeMenu(false); onOpenWeb(commitLink(webUrl, menu.sha), webUrl); }}>
+                이 커밋을 웹에서 열기
               </button>
             )}
             <button role="menuitem" tabIndex={-1} className="menu-item" disabled={cmpDisabled} aria-describedby={cmpDisabled ? noteId : undefined}

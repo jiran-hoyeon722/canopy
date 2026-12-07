@@ -28,6 +28,8 @@ export interface RepoLog {
   ahead: number | null;
   behind: number | null;
   commits: Commit[];
+  /** The https page of origin (or the first remote); absent when the remote has none. */
+  webUrl?: string;
 }
 
 export interface Identity {

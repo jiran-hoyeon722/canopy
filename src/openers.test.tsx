@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import App from "./App";
 import { commit, repoLog } from "./lib/fixtures";
 
@@ -26,7 +27,7 @@ const commits = (subject: string) => [commit("bbbbbbb1", [], 1_700_000_200, [{ n
 const logs: Record<string, ReturnType<typeof repoLog>> = {
   "/w/alpha": repoLog(commits("알파 커밋"), { uncommitted: 2, ahead: 0, behind: 0 }),
   "/w/beta": repoLog(commits("베타 커밋"), { ahead: 1, behind: 0 }),
-  "/w/gamma": repoLog(commits("감마 커밋"), { ahead: 0, behind: 0 }),
+  "/w/gamma": { ...repoLog(commits("감마 커밋"), { ahead: 0, behind: 0 }), webUrl: "https://github.com/me/gamma" },
 };
 
 const setup = async (apps = { editors: ["Visual Studio Code", "Cursor"], terminals: ["Terminal", "Warp"] }) => {
@@ -111,5 +112,26 @@ describe("open in editor", () => {
     await act(() => new Promise((r) => setTimeout(r, 0)));
     expect(screen.getAllByRole("button", { name: "새로고침" }).length).toBe(3);
     expect(document.querySelector("[aria-label='에디터에서 열기']")).toBeNull();
+  });
+});
+
+describe("open on the web", () => {
+  it("offers the repo page and the current branch's compare page in ⌘K, and opens them through the opener", async () => {
+    await setup();
+    const tile = document.querySelector<HTMLElement>("[data-path='/w/gamma']")!;
+    const first = tile.querySelector<HTMLElement>("[role=option]")!;
+    first.focus();
+    fireEvent.keyDown(first, { key: "k", metaKey: true });
+    fireEvent.click(await screen.findByRole("option", { name: /^GitHub에서 열기/ }));
+    await waitFor(() => expect(openUrl).toHaveBeenLastCalledWith("https://github.com/me/gamma"));
+
+    first.focus();
+    fireEvent.keyDown(first, { key: "k", metaKey: true });
+    fireEvent.click(await screen.findByRole("option", { name: /main: 브랜치 비교·PR 만들기/ }));
+    await waitFor(() => expect(openUrl).toHaveBeenLastCalledWith("https://github.com/me/gamma/compare/main?expand=1"));
+
+    fireEvent.click(within(tile).getByRole("button", { name: "GitHub에서 열기" }));
+    expect(openUrl).toHaveBeenCalledTimes(3);
+    expect(document.querySelector("[data-path='/w/alpha'] [aria-label$='에서 열기'][aria-label^='Git']")).toBeNull();
   });
 });
