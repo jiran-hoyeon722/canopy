@@ -100,6 +100,13 @@ function qaApi(world: World) {
       repo.fetchError = message ?? undefined;
       return { path: repo.info.path, fetchError: repo.fetchError ?? null };
     },
+    // Sticky until cleared with null: every read of this repo (log, diff, fetch) fails with the message.
+    logError: (t: Target, message: string | null = "git이 20초 안에 응답하지 않았습니다") => {
+      const repo = find(t);
+      repo.error = message ?? undefined;
+      changed("repo-changed", repo.info.path);
+      return { path: repo.info.path, error: repo.error ?? null };
+    },
     // The app only asks watch_repos when the repo list changes, so this stores the list for the tab and reloads.
     unwatched: (targets: Target[] | "all" = "all") => {
       const paths = targets === "all" ? world.repos.map((r) => r.info.path) : targets.map((t) => find(t).info.path);

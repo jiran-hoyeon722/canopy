@@ -115,6 +115,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            std::thread::spawn(git::resolve_git);
             let handle = app.handle().clone();
             let watcher = RepoWatcher::new(move |changes| {
                 if !changes.refs.is_empty() {
