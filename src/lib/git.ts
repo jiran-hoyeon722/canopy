@@ -27,6 +27,13 @@ export interface RepoLog {
   fingerprint: string;
   ahead: number | null;
   behind: number | null;
+  /** Whether the checked-out branch tracks a remote branch; null when HEAD is detached. */
+  hasUpstream: boolean | null;
+  /** Local branches with no upstream that have commits no remote ref reaches. */
+  unpushedBranches: string[];
+  /** Whether any remote is configured; without one, unpushed branches have nowhere to go. */
+  hasRemote: boolean;
+  stashes: number;
   commits: Commit[];
   /** The https page of origin (or the first remote); absent when the remote has none. */
   webUrl?: string;

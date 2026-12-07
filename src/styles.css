@@ -319,6 +319,10 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 @keyframes chip-out { to { opacity: 0; } }
 @keyframes chip-ring { from { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(122, 162, 255, 0.35); } }
 .periodic { flex: none; font-size: calc(10px * var(--fs)); padding: 0 5px; border-radius: 4px; background: #232833; color: var(--dim); }
+/* On a narrow sub line these give way long before the branch name does; their tooltips keep the full story. */
+.no-upstream, .stash-chip { flex: 0 100 auto; min-width: 3.2em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.no-upstream { font-size: calc(10px * var(--fs)); padding: 0 5px; border-radius: 4px; border: 1px solid rgba(229, 192, 123, 0.45); color: #e5c07b; }
+.stash-chip { font-size: calc(10px * var(--fs)); padding: 0 5px; border-radius: 4px; background: #232833; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .no-autofetch { flex: none; font-size: calc(10px * var(--fs)); color: var(--dim); opacity: 0.8; }
 /* A zero-basis slot takes only the room left on the sub line, so the badge truncates without nudging the chip or stats. */
 .repo-kind-slot { flex: 1 1 0; min-width: 0; display: flex; container-type: inline-size; }

@@ -4,6 +4,7 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { gitErrorSummary } from "../lib/gitError";
+import { unpushedTip } from "../lib/filter";
 import { commitDiff, LOG_LIMIT, shortSha, WORKTREE, type Commit, type FileChange, type RepoInfo, type RepoLog } from "../lib/git";
 import { ancestorEdges, faintRows, laneColor, layoutRepo, maxLaneIn, straightRuns, type GraphEdge } from "../lib/graph";
 import { DETACHED, diffLogs, hasChange } from "../lib/logdiff";
@@ -1875,6 +1876,8 @@ function RepoTileImpl({
           )}
           {!!data?.ahead && <span className="stat" title={`원격보다 커밋 ${data.ahead}개 앞섬 (push 안 함)`}>↑{data.ahead}</span>}
           {!!data?.behind && <span className="stat" title={`원격보다 커밋 ${data.behind}개 뒤처짐 (pull 필요)`}>↓{data.behind}</span>}
+          {!!data?.unpushedBranches.length && <span className="no-upstream" title={unpushedTip(data.unpushedBranches, data.branch, data.hasRemote)}>원격 없음</span>}
+          {!!data?.stashes && <span className="stash-chip" title={`stash에 보관한 변경 ${data.stashes}개 (git stash list)`}>stash {data.stashes}</span>}
           {!!data?.uncommitted && <span className="stat dirty" title={`커밋되지 않은 변경 ${data.uncommitted}개`}>● {data.uncommitted}</span>}
           {top && <span className="stat dim" title={`마지막 커밋 ${formatFull(top.time)}`}>{formatCommitAgo(top.time, nowMs)}</span>}
           {periodic && <span className="periodic" title="이 레포는 파일 감시를 하지 못해 2분마다 확인합니다">주기 갱신</span>}

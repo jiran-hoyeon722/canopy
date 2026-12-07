@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -62,6 +62,14 @@ pub struct RepoLog {
     pub fingerprint: String,
     pub ahead: Option<u32>,
     pub behind: Option<u32>,
+    /// Whether the checked-out branch tracks a remote branch. None when HEAD is detached.
+    pub has_upstream: Option<bool>,
+    /// Local branches with no upstream whose tip no remote-tracking ref reaches: work that was never pushed.
+    pub unpushed_branches: Vec<String>,
+    /// Whether any remote is configured; without one those branches have nowhere to be pushed.
+    pub has_remote: bool,
+    /// Entries in the stash reflog.
+    pub stashes: u32,
     pub commits: Vec<Commit>,
     /// The https page of origin (or the first remote), when its url names a host with one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -777,7 +785,11 @@ pub fn log(path: &str, limit: u32, filter: Option<&str>) -> Result<RepoLog, Stri
         Err(_) => fallback_status(&repo),
     };
     let (head, branch, uncommitted) = (st.head.clone(), st.branch.clone(), st.uncommitted);
-    let fingerprint = refs_fingerprint(&repo, &st);
+    let refs = read_refs(&repo);
+    let stashes = stash_count(&repo);
+    let fingerprint = refs_fingerprint(&st, &refs, stashes);
+    let unpushed_branches = unpushed_branches(&repo, &refs);
+    let has_upstream = branch.is_some().then_some(st.has_upstream);
 
     let limit = format!("-n{}", limit.clamp(1, 5000));
     // Not --all: that would pull refs/stash internals into the graph.
@@ -818,10 +830,12 @@ pub fn log(path: &str, limit: u32, filter: Option<&str>) -> Result<RepoLog, Stri
         None => (None, None),
     };
     // Read with the filter names status needed, so it is cached already and costs no git process.
-    let web = local_config(&repo).ok().and_then(|(_, remote)| remote).and_then(|(n, u)| Some((web_url(&u)?, n)));
+    let remote = local_config(&repo).ok().and_then(|(_, remote)| remote);
+    let has_remote = remote.is_some();
+    let web = remote.and_then(|(n, u)| Some((web_url(&u)?, n)));
     let default_branch = web.as_ref().and_then(|(_, n)| remote_default_branch(&repo, n));
     let (web_url, web_remote) = web.unzip();
-    Ok(RepoLog { head, branch, uncommitted, fingerprint, ahead, behind, commits, web_url, web_remote, default_branch })
+    Ok(RepoLog { head, branch, uncommitted, fingerprint, ahead, behind, has_upstream, unpushed_branches, has_remote, stashes, commits, web_url, web_remote, default_branch })
 }
 
 // The line that says what went wrong, with the plain-language line `explain` put in front of it.
@@ -840,6 +854,7 @@ struct Status {
     branch: Option<String>,
     /// Commits HEAD has that its upstream lacks, and the reverse. None when the branch tracks nothing.
     ahead_behind: Option<(u32, u32)>,
+    has_upstream: bool,
     uncommitted: u32,
 }
 
@@ -855,6 +870,8 @@ fn parse_status(out: &str) -> Status {
         } else if let Some(name) = header.strip_prefix("branch.head ") {
             // "(unknown)": HEAD names a branch whose ref file is unreadable, a broken repo rather than an unborn one.
             st.branch = (name != "(detached)" && name != "(unknown)").then(|| name.to_string());
+        } else if header.starts_with("branch.upstream ") {
+            st.has_upstream = true;
         } else if let Some(ab) = header.strip_prefix("branch.ab ") {
             let mut it = ab.split_whitespace();
             let ahead = it.next().and_then(|a| a.strip_prefix('+')?.parse().ok());
@@ -884,6 +901,7 @@ fn fallback_status(repo: &Path) -> Status {
         head: read(&["rev-parse", "--verify", "-q", "HEAD"]),
         branch: read(&["symbolic-ref", "--short", "-q", "HEAD"]),
         ahead_behind: None,
+        has_upstream: false,
         uncommitted: 0,
     }
 }
@@ -901,16 +919,58 @@ pub fn identity() -> Identity {
     Identity { name: read("user.name"), email: read("user.email") }
 }
 
+/// `<sha> <ref> <upstream>` for every branch, remote branch and tag; upstream is empty when none is set.
+fn read_refs(repo: &Path) -> String {
+    git(repo, &["for-each-ref", "--format=%(objectname) %(refname) %(upstream)", "refs/heads", "refs/remotes", "refs/tags"]).unwrap_or_default()
+}
+
 /// A short hash of where HEAD and every branch, remote branch and tag point. Equal hashes mean the graph is unchanged.
-fn refs_fingerprint(repo: &Path, st: &Status) -> String {
+fn refs_fingerprint(st: &Status, refs: &str, stashes: u32) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     st.head.hash(&mut h);
     st.branch.hash(&mut h);
-    git(repo, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes", "refs/tags"])
-        .unwrap_or_default()
-        .hash(&mut h);
+    refs.hash(&mut h);
+    stashes.hash(&mut h);
     format!("{:016x}", h.finish())
+}
+
+// Most repos never pay a git process here: every branch tracks something, or its tip sits exactly on a remote ref,
+// or there is no remote at all. Only what is left is walked, and only past the remote refs.
+fn unpushed_branches(repo: &Path, refs: &str) -> Vec<String> {
+    let mut remote_tips = HashSet::new();
+    let mut loose = Vec::new();
+    for line in refs.lines() {
+        let mut f = line.splitn(3, ' ');
+        let (Some(sha), Some(name)) = (f.next(), f.next()) else { continue };
+        let upstream = f.next().unwrap_or("").trim();
+        if name.starts_with("refs/remotes/") {
+            remote_tips.insert(sha);
+        } else if let Some(branch) = name.strip_prefix("refs/heads/").filter(|_| upstream.is_empty()) {
+            loose.push((sha, branch));
+        }
+    }
+    if remote_tips.is_empty() {
+        return loose.into_iter().map(|(_, b)| b.to_string()).collect();
+    }
+    loose.retain(|(sha, _)| !remote_tips.contains(sha));
+    if loose.is_empty() { return Vec::new(); }
+    // A tip a remote ref reaches means every commit under it is pushed too, so only tips need checking.
+    let mut args = vec!["rev-list", "--simplify-by-decoration"];
+    args.extend(loose.iter().map(|(sha, _)| *sha));
+    args.extend(["--not", "--remotes"]);
+    let Ok(out) = git(repo, &args) else { return Vec::new() };
+    let unreached: HashSet<&str> = out.lines().map(str::trim).collect();
+    loose.into_iter().filter(|(sha, _)| unreached.contains(sha)).map(|(_, b)| b.to_string()).collect()
+}
+
+// Read from the reflog file instead of a git process. Linked worktrees share the main checkout's stash.
+fn stash_count(repo: &Path) -> u32 {
+    let dot_git = repo.join(".git");
+    let git_dir = if dot_git.is_dir() { Some(dot_git) } else { linked_git_dir(repo) };
+    let Some(git_dir) = git_dir else { return 0 };
+    let common = fs::read_to_string(git_dir.join("commondir")).map(|c| git_dir.join(c.trim())).unwrap_or(git_dir);
+    fs::read_to_string(common.join("logs/refs/stash")).map(|s| s.lines().filter(|l| !l.trim().is_empty()).count() as u32).unwrap_or(0)
 }
 
 /// The uncommitted file count alone: the cheap path for index-only changes.
@@ -923,7 +983,7 @@ pub fn fingerprint(path: &str) -> Result<RepoFingerprint, String> {
     let repo = repo_path(path)?;
     // No ahead/behind walk: the poll only needs to know whether anything moved.
     let st = read_status(&repo, false)?;
-    Ok(RepoFingerprint { refs: refs_fingerprint(&repo, &st), uncommitted: st.uncommitted })
+    Ok(RepoFingerprint { refs: refs_fingerprint(&st, &read_refs(&repo), stash_count(&repo)), uncommitted: st.uncommitted })
 }
 
 #[derive(Debug, PartialEq)]
@@ -1452,6 +1512,53 @@ mod tests {
     }
 
     #[test]
+    fn finds_branches_never_pushed_and_counts_stashes() {
+        let repo = fixture();
+        let path = repo.to_str().unwrap();
+        let l = log(path, 5, None).unwrap();
+        assert_eq!(l.has_upstream, Some(false));
+        assert_eq!(l.unpushed_branches, ["feat/x", "main"], "no remote at all: every branch is unpushed");
+        assert!(!l.has_remote);
+        assert_eq!(l.stashes, 1);
+
+        let clone = repo.parent().unwrap().join("clone");
+        sh(repo.parent().unwrap(), &["clone", "-q", path, clone.to_str().unwrap()]);
+        sh(&clone, &["config", "user.name", "Tester"]);
+        sh(&clone, &["config", "user.email", "t@example.com"]);
+        let c = clone.to_str().unwrap();
+        let l = log(c, 5, None).unwrap();
+        assert_eq!((l.has_upstream, l.unpushed_branches.len(), l.stashes, l.has_remote), (Some(true), 0, 0, true));
+
+        // Same tip as a remote ref, an older commit a remote reaches, and one with a commit of its own.
+        sh(&clone, &["branch", "--no-track", "same", "origin/feat/x"]);
+        sh(&clone, &["branch", "older", "HEAD~1"]);
+        sh(&clone, &["checkout", "-qb", "wip"]);
+        sh(&clone, &["commit", "-q", "--allow-empty", "-m", "local only"]);
+        fs::write(clone.join("x.txt"), "1\n").unwrap();
+        sh(&clone, &["stash", "-q", "-u"]);
+        fs::write(clone.join("x.txt"), "2\n").unwrap();
+        sh(&clone, &["stash", "-q", "-u"]);
+        let before = spawned();
+        let l = log(c, 5, None).unwrap();
+        assert_eq!(spawned() - before, 4, "status, for-each-ref, rev-list for the branches left, log");
+        assert_eq!((l.has_upstream, l.unpushed_branches.clone(), l.stashes), (Some(false), vec!["wip".to_string()], 2));
+        let fp = fingerprint(c).unwrap().refs;
+        assert_eq!(fp, l.fingerprint);
+        sh(&clone, &["stash", "drop", "-q"]);
+        assert_ne!(fingerprint(c).unwrap().refs, fp, "a stash drop changes the fingerprint");
+
+        // A linked worktree reads the main checkout's stash.
+        let wt = repo.parent().unwrap().join("wt");
+        sh(&clone, &["worktree", "add", "-q", wt.to_str().unwrap(), "older"]);
+        assert_eq!(log(wt.to_str().unwrap(), 5, None).unwrap().stashes, 1);
+
+        sh(&clone, &["checkout", "-q", "--detach"]);
+        assert_eq!(log(c, 5, None).unwrap().has_upstream, None, "detached");
+
+        fs::remove_dir_all(repo.parent().unwrap()).ok();
+    }
+
+    #[test]
     fn fetch_refuses_local_and_unreachable_remotes() {
         let nanos = unique();
         let root = std::env::temp_dir().join(format!("rgb-fetch-{}-{nanos}", std::process::id()));
@@ -1754,11 +1861,11 @@ mod tests {
     #[test]
     fn parses_porcelain_v2_status() {
         let st = parse_status("# branch.oid abc123\n# branch.head feat/x\n# branch.upstream origin/feat/x\n# branch.ab +2 -3\n1 .M N... 100644 100644 100644 a b src/a.ts\n? new.txt\n");
-        assert_eq!(st, Status { head: Some("abc123".into()), branch: Some("feat/x".into()), ahead_behind: Some((2, 3)), uncommitted: 2 });
+        assert_eq!(st, Status { head: Some("abc123".into()), branch: Some("feat/x".into()), ahead_behind: Some((2, 3)), has_upstream: true, uncommitted: 2 });
         let garbage = parse_status("# branch.oid (initial)\n# branch.head (unknown)\n");
         assert_eq!(garbage.branch, None);
         let unborn = parse_status("# branch.oid (initial)\n# branch.head main\n");
-        assert_eq!(unborn, Status { head: None, branch: Some("main".into()), ahead_behind: None, uncommitted: 0 });
+        assert_eq!(unborn, Status { head: None, branch: Some("main".into()), ahead_behind: None, has_upstream: false, uncommitted: 0 });
         let detached = parse_status("# branch.oid abc123\n# branch.head (detached)\n");
         assert_eq!((detached.head.as_deref(), detached.branch), (Some("abc123"), None));
         assert_eq!(parse_status("# branch.oid a\n# branch.head m\n# branch.ab +? -?\n").ahead_behind, None, "ahead/behind not computed");
