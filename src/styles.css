@@ -83,14 +83,25 @@ button:disabled { cursor: not-allowed; }
 
 .main { flex: 1; min-width: 0; overflow: auto; padding: 0 24px 32px; display: flex; flex-direction: column; gap: 12px; scroll-padding-top: var(--toolbar-h, 0px); }
 /* Every item has a width that does not depend on transient content, so live updates never change the row count. */
-.toolbar { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 -24px -8px; padding: 18px 24px 8px; background: var(--bg); }
+.toolbar { position: sticky; top: 0; z-index: 10; display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; margin: 0 -24px -8px; padding: 18px 24px 8px; background: var(--bg); }
 /* Lines break on flex-basis, so the search asks for 220px and grows to 300px with what the line has left: at 1440px
    everything fits on one line. */
-.search { position: relative; flex: 1 1 calc(210px * var(--fs)); max-width: calc(300px * var(--fs)); }
+.search { position: relative; flex: 1 1 calc(210px * var(--fs)); min-width: 160px; max-width: calc(300px * var(--fs)); }
 /* Wide enough for '모두 확인' and '변경 123' together. The status text takes what is left, and when that is too little to
    read it moves to a second, clipped line instead of showing as '레…'. */
 .toolbar-live { flex: 1 1 calc(152px * var(--fs)); min-width: calc(152px * var(--fs)); height: 32px; overflow: hidden; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.toolbar-end { gap: 8px; }
+.toolbar.wrap { flex-wrap: wrap; }
+.toolbar-end { flex: none; flex-wrap: nowrap; gap: 8px; }
+/* Fixed groups keep their one-line width; App folds them into 더보기 rather than letting them wrap. */
+.toolbar-filters, .toolbar-view { flex: none; flex-wrap: nowrap; }
+.toolbar-view { gap: 8px; }
+.toolbar-more.on { background: var(--accent-bg); border-color: var(--accent-line); color: #dce6ff; }
+.overflow-panel { position: fixed; z-index: 21; display: flex; flex-direction: column; gap: 10px; width: max-content; max-width: min(calc(100vw - 16px), calc(380px * var(--fs))); padding: 10px; border-radius: 10px; background: #1b1f27; border: 1px solid #2f3541; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5); }
+.overflow-section { display: flex; flex-direction: column; gap: 6px; }
+.overflow-label { font-size: calc(11px * var(--fs)); font-weight: 600; color: var(--dim); letter-spacing: 0.04em; }
+.overflow-section > .coach { align-self: flex-start; }
+.overflow-panel .toolbar-filters { flex-wrap: wrap; }
+.overflow-view { gap: 8px; }
 .toolbar :is(.chip, .btn) { padding: 0 10px; }
 .toolbar .seg { padding: 0 8px; }
 .toolbar-live > button { flex: none; }
@@ -149,11 +160,15 @@ button.seg:hover:not(:disabled):not(.on) { background: #1f232b; color: var(--tex
 .live-dot.warn { background: #e5c07b; box-shadow: 0 0 0 3px rgba(229, 192, 123, 0.18); }
 .icon-btn.sm { width: 22px; height: 22px; }
 .kbd { display: inline-block; min-width: 18px; padding: 0 5px; border: 1px solid var(--line-3); border-bottom-width: 2px; border-radius: 4px; background: #1b1f27; font: calc(11px * var(--fs))/calc(16px * var(--fs)) var(--mono); color: var(--text-2); text-align: center; white-space: nowrap; }
-.coach { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 12px; border-radius: 8px; background: #161a22; border: 1px solid var(--line-2); font-size: calc(12px * var(--fs)); color: var(--dim); }
-.coach b { color: var(--text-2); font-weight: 600; }
-.coach .link-btn { margin-left: auto; }
+.update-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 12px; border-radius: 8px; background: #161a22; border: 1px solid var(--line-2); font-size: calc(12px * var(--fs)); color: var(--dim); }
+.update-banner b { color: var(--text-2); font-weight: 600; }
 .update-banner > .row { margin-left: auto; }
 .set-note { margin: 0; }
+/* The first-run hint is one small pill in the live slot, after the transient chips: with no room left it wraps onto the
+   slot's clipped second line like the status text, never pushing a chip off. */
+.coach { flex: none; height: 28px; display: flex; align-items: center; gap: 2px; padding: 0 2px; border-radius: 999px; background: #161a22; border: 1px solid var(--line-2); font-size: calc(12px * var(--fs)); color: var(--muted); }
+.coach-open { height: 24px; display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; border: 0; border-radius: 999px; background: transparent; color: inherit; font: inherit; white-space: nowrap; }
+.coach-open:hover { color: var(--text); }
 .search-count { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); max-width: calc(66px * var(--fs)); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: calc(12px * var(--fs)); font-variant-numeric: tabular-nums; color: var(--dim); pointer-events: none; }
 .search-summary { display: flex; align-items: center; gap: 8px; min-height: calc(20px * var(--fs)); font-size: calc(13px * var(--fs)); color: var(--muted); font-variant-numeric: tabular-nums; }
 .search-summary b { color: var(--text-2); font-weight: 600; }
@@ -315,11 +330,15 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 .warn-icon { flex: none; display: inline-flex; color: #e5c07b; }
 .tile-head { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px 10px 14px; border-bottom: 1px solid var(--line-2); }
 .tile-line { display: flex; align-items: center; gap: 4px 8px; min-width: 0; }
-/* The tile's width alone decides this (RepoTile measures it), so the header keeps its height when a badge appears. */
-.tile-line.wrap { flex-wrap: wrap; }
 .tile-title { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .tile-title > .tile-name { flex: 0 1 auto; min-width: 0; }
-.tile-tools { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 2px 0; max-width: 100%; margin-left: auto; }
+/* One line always: the tile's width alone decides how many tools stay here (RepoTile), the rest wait behind 더보기. */
+.tile-tools { flex: none; display: flex; align-items: center; margin-left: auto; }
+.tool-label { white-space: nowrap; }
+.tile-tools-menu { display: flex; flex-direction: column; gap: 2px; }
+.tile-tools-menu > .icon-btn { width: auto; justify-content: flex-start; gap: 10px; padding: 0 10px 0 7px; font-size: calc(13px * var(--fs)); color: #e1e4ea; }
+.tile-tools-menu > .icon-btn:disabled { color: #5b626e; }
+.tile-tools-menu > .icon-btn.danger { color: var(--del); }
 /* Quiet until the tile is in use; a tool that is on (or failing) says so at full strength. */
 .tile-tools > .icon-btn { opacity: 0.45; transition: opacity var(--dur-fast) var(--ease-std), background-color var(--dur-instant) var(--ease-std), color var(--dur-instant) var(--ease-std), scale var(--dur-instant) var(--ease-std); }
 .tile:is(:hover, :focus-within) .tile-tools > .icon-btn, .tile-tools > .icon-btn:is(.on, .danger) { opacity: 1; }
@@ -328,9 +347,6 @@ body.tile-resizing-xy, body.tile-resizing-xy * { cursor: nwse-resize !important;
 /* A tile sized by hand keeps its size tool as quiet as the rest, marked only by a small dot. */
 .icon-btn.custom-size { position: relative; }
 .icon-btn.custom-size::after { content: ""; position: absolute; top: 5px; right: 5px; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
-/* The title takes the first line rather than the tools stretching over the second: the tools keep their own width, which
-   RepoTile measures. */
-.tile-line.wrap > .tile-title { flex-basis: 100%; }
 .tile-sub { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; font-size: calc(12px * var(--fs)); color: var(--dim); }
 .stat { flex: none; font-size: calc(12px * var(--fs)); color: var(--text-2); font-variant-numeric: tabular-nums; }
 .stat.dirty { color: #e5c07b; }

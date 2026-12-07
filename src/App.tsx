@@ -7,6 +7,7 @@ import { DiffDrawer } from "./components/DiffDrawer";
 import { ErrorBoundary, TileCrash } from "./components/ErrorBoundary";
 import { CommandPalette } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
+import { Overflow } from "./components/Overflow";
 import { SearchField } from "./components/SearchField";
 import { ThemePanel } from "./components/ThemePanel";
 import { TooltipLayer } from "./components/Tooltip";
@@ -79,6 +80,7 @@ const SHORTCUTS: [string, string][] = [
 ];
 
 const SEARCH_HELP = "커밋 제목·해시·레포 이름. author:이름  branch:이름  since:7d  @me";
+const COACH_TIP = "클릭: 커밋 상세 · ⌘ 클릭: 두 커밋 비교 · ⇧ 클릭: 범위 비교 · 우클릭: 커밋 메뉴\n모든 명령은 ⌘K · 누르면 단축키 목록 (?)";
 const CHIP_TIPS: Record<Filter, string> = {
   all: "모든 레포 보기",
   fresh: "아직 확인하지 않은 새 커밋이 있는 레포만 보기",
@@ -234,6 +236,11 @@ export default function App() {
   const mainRef = useRef<HTMLElement>(null);
   const toolbarRef = useRef<HTMLElement>(null);
   const filterRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
+  const [fold, setFold] = useState(0);
+  const foldNow = useRef(0);
+  const coachRef = useRef<HTMLDivElement>(null);
+  const foldKnown = useRef<{ view?: { key: string; w: number }; chips?: { key: string; w: number }; coach?: { key: string; w: number } }>({});
   const searchRef = useRef<HTMLInputElement>(null);
   const matchCache = useRef(new Map<string, { data: RepoLog | undefined; text: string; q: ParsedQuery; identity: Identity | null; clock: number; m: RepoMatch; s: TileSearch | null }>());
 
@@ -820,6 +827,58 @@ export default function App() {
     ? `레포 읽는 중 ${board.scanProgress.done}/${board.scanProgress.total}`
     : zoomNote || status || (!board.online ? "오프라인" : fetchingAny ? "원격 확인 중…" : board.fetchedAt ? `${formatAgo(board.fetchedAt, now)} 원격 확인` : "");
 
+  // The toolbar stays one line: what does not fit beside the search (at its narrowest) and the live slot folds into
+  // 더보기, first the view controls (fold 1), then the filter chips (fold 2), then the usage hint (fold 3); a window too
+  // narrow even for that lets the line wrap (fold 4). A folded group's width is the one it had when last shown at the same font size, so unfolding is
+  // decided without showing it first; with none known yet it is shown once and measured, in a layout effect, so nothing
+  // is painted in between.
+  const fitToolbar = useCallback(() => {
+    const bar = toolbarRef.current;
+    if (!bar) return;
+    const cs = getComputedStyle(bar);
+    const avail = bar.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    if (!(avail > 0)) return;
+    const gap = parseFloat(cs.columnGap) || 0;
+    const kids = [...bar.children].filter((el): el is HTMLElement => el instanceof HTMLElement && el.offsetWidth > 0);
+    // Flexible items count at their minimum: the search and the live slot give way before anything folds.
+    const need = kids.reduce((sum, el) => {
+      const ks = getComputedStyle(el);
+      const min = parseFloat(ks.minWidth);
+      return sum + (ks.flexShrink !== "0" && min > 0 ? min : el.offsetWidth);
+    }, 0) + gap * (kids.length - 1);
+    const slack = avail - need;
+    const f = foldNow.current;
+    const known = foldKnown.current;
+    const key = `${fontSize}|${board.repos.length}`;
+    if (f === 0 && viewRef.current) known.view = { key, w: viewRef.current.offsetWidth };
+    if (f < 2 && filterRef.current) known.chips = { key, w: filterRef.current.offsetWidth };
+    if (f < 3 && coachRef.current) known.coach = { key, w: coachRef.current.offsetWidth };
+    let next = f;
+    if (slack < 0) next = Math.min(4, f + 1);
+    else if (f === 4) next = 3;
+    else if (f === 3) {
+      if (coachSeen || known.coach?.key !== key || slack >= known.coach.w + gap) next = 2;
+    } else if (f === 2) {
+      if (known.chips?.key !== key || slack >= known.chips.w + gap) next = 1;
+    } else if (f === 1) {
+      const endGap = parseFloat(getComputedStyle(bar.querySelector(".toolbar-end")!).columnGap) || 0;
+      const leaving = [...bar.querySelectorAll<HTMLElement>(".toolbar-more, [data-fold-only]")].reduce((sum, el) => sum + el.offsetWidth + endGap, 0);
+      if (known.view?.key !== key || slack >= known.view.w + endGap - leaving) next = 0;
+    }
+    if (next !== f) {
+      foldNow.current = next;
+      setFold(next);
+    }
+  }, [fontSize, board.repos.length, coachSeen]);
+  useLayoutEffect(fitToolbar, [fitToolbar, fold, noRepos, maxed]);
+  useEffect(() => {
+    const bar = toolbarRef.current;
+    if (!bar || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => fitToolbar());
+    ro.observe(bar);
+    return () => ro.disconnect();
+  }, [fitToolbar]);
+
   // The toolbar sticks to the top of the board, so scrolling a tile into view must stop below it.
   useEffect(() => {
     const bar = toolbarRef.current, main = mainRef.current;
@@ -868,6 +927,45 @@ export default function App() {
   };
 
   const chips: [Filter, string][] = [["all", "전체"], ["fresh", "새 커밋 있음"], ["week", "최근 7일"], ["dirty", "작업 중"], ["unsynced", "push·pull"]];
+
+  // The same controls render in the toolbar or, when the line is too short for them, in its 더보기 panel.
+  const filterChips = (ref?: React.Ref<HTMLDivElement>) => (
+    <div ref={ref} role="group" aria-label="필터" className="row gap6 toolbar-filters" style={{ "--count-w": `${String(board.repos.length).length}ch` } as CSSProperties}>
+      {chips.map(([id, label]) => (
+        <button key={id} className={`chip${filter === id ? " on" : ""}`} aria-pressed={filter === id} data-tip={CHIP_TIPS[id]} onClick={() => pickFilter(id)}>
+          {label}
+          <span className="count">{board.repos.filter((r) => passes(r.path, id) && (!searching || hit(r.path))).length}</span>
+        </button>
+      ))}
+    </div>
+  );
+  const colButtons = (
+    <div role="group" aria-label="열 수" className={`seg-group${maxed ? " off" : ""}`}>
+      {[1, 2, 3].map((n) => (
+        <button key={n} className={`seg${cols === n && !maxed ? " on" : ""}`} aria-pressed={cols === n} disabled={!!maxed} data-tip={`한 줄에 레포 ${n}개씩 보기`} onClick={() => pickCols(n)}>{n}열</button>
+      ))}
+    </div>
+  );
+  const backButton = (off: string) => (
+    <button className={`btn${maxed ? "" : ` ${off}`}`} data-fold-only={off ? undefined : ""} onClick={unmax} data-tip="크게 보기를 닫고 모든 레포 보기 (Esc)">바둑판으로 돌아가기</button>
+  );
+  const sortSelect = (
+    <label className="check">
+      <span className="sr">정렬</span>
+      <select className="select" value={sortMode} onChange={(e) => pickSort(e.target.value as SortMode)} data-tip="타일 정렬 기준. 타일 손잡이를 끌면 사용자 지정 순서로 바뀝니다">
+        <option value="recent">최근 활동순</option>
+        <option value="name">이름순</option>
+        <option value="custom">사용자 지정</option>
+      </select>
+    </label>
+  );
+
+  const coach = (ref?: React.Ref<HTMLDivElement>) => (
+    <div ref={ref} className="coach" role="note" aria-label="사용법 안내">
+      <button className="coach-open" onClick={() => setHelp(true)} data-tip={COACH_TIP}><Icon name="info" size={13} />사용법</button>
+      <button className="icon-btn sm" aria-label="사용법 안내 닫기" data-tip="알겠습니다: 다시 보이지 않게 닫기" onClick={() => setCoachSeen(true)}><Icon name="close" size={12} /></button>
+    </div>
+  );
 
   const goToRepo = (path: string) => {
     const hidden = !visible.some((r) => r.path === path);
@@ -1234,7 +1332,7 @@ export default function App() {
       </aside>
 
       <main className="main" ref={mainRef} inert={settings}>
-        <header className="toolbar" ref={toolbarRef}>
+        <header className={`toolbar${fold === 4 ? " wrap" : ""}`} ref={toolbarRef}>
           <div className={`search${searching ? " searching" : ""}`}>
             <label htmlFor="q" className="sr">커밋·레포 검색</label>
             <Icon name="search" size={16} className="search-icon" />
@@ -1249,16 +1347,8 @@ export default function App() {
               </span>
             )}
           </div>
-          {!noRepos && (
-            <div ref={filterRef} role="group" aria-label="필터" className="row gap6" style={{ "--count-w": `${String(board.repos.length).length}ch` } as CSSProperties}>
-              {chips.map(([id, label]) => (
-                <button key={id} className={`chip${filter === id ? " on" : ""}`} aria-pressed={filter === id} data-tip={CHIP_TIPS[id]} onClick={() => pickFilter(id)}>
-                  {label}
-                  <span className="count">{board.repos.filter((r) => passes(r.path, id) && (!searching || hit(r.path))).length}</span>
-                </button>
-              ))}
-            </div>
-          )}
+          {!coachSeen && !noRepos && fold < 3 && coach(coachRef)}
+          {!noRepos && fold < 2 && filterChips(filterRef)}
           <div className="toolbar-live">
             {freshTotal > 0 && <button className="chip" onClick={markAllSeen} data-tip="모든 레포의 새 커밋을 확인한 것으로 표시">모두 확인</button>}
             {shownChanged.length > 0 && (
@@ -1276,23 +1366,25 @@ export default function App() {
             <span className="sr" role="status">{status}</span>
           </div>
           <div className="row push toolbar-end">
-            {!noRepos && <>
-              <div className="stack">
-                <div role="group" aria-label="열 수" className={`seg-group${maxed ? " off" : ""}`}>
-                  {[1, 2, 3].map((n) => (
-                    <button key={n} className={`seg${cols === n && !maxed ? " on" : ""}`} aria-pressed={cols === n} disabled={!!maxed} data-tip={`한 줄에 레포 ${n}개씩 보기`} onClick={() => pickCols(n)}>{n}열</button>
-                  ))}
+            {!noRepos && fold === 0 && (
+              <div ref={viewRef} className="row toolbar-view">
+                <div className="stack">
+                  {colButtons}
+                  {backButton("off")}
                 </div>
-                <button className={`btn${maxed ? "" : " off"}`} onClick={unmax} data-tip="크게 보기를 닫고 모든 레포 보기 (Esc)">바둑판으로 돌아가기</button>
+                {sortSelect}
               </div>
-              <label className="check">
-                <span className="sr">정렬</span>
-                <select className="select" value={sortMode} onChange={(e) => pickSort(e.target.value as SortMode)} data-tip="타일 정렬 기준. 타일 손잡이를 끌면 사용자 지정 순서로 바뀝니다">
-                  <option value="recent">최근 활동순</option>
-                  <option value="name">이름순</option>
-                  <option value="custom">사용자 지정</option>
-                </select>
-              </label>
+            )}
+            {!noRepos && fold > 0 && <>
+              {maxed && backButton("")}
+              <Overflow className={`btn toolbar-more${fold >= 2 && filter !== "all" ? " on" : ""}`}
+                label={fold >= 2 && filter !== "all" ? `더보기 (필터: ${chips.find(([id]) => id === filter)?.[1]})` : "더보기"}
+                tip={`${fold >= 3 && !coachSeen ? "사용법·" : ""}${fold >= 2 ? "필터·" : ""}열 수·정렬: 툴바에 다 들어가지 않아 여기로 모았습니다`}
+                trigger={<><Icon name="more" size={16} />더보기</>}>
+                {fold >= 3 && !coachSeen && <div className="overflow-section">{coach()}</div>}
+                {fold >= 2 && <div className="overflow-section"><div className="overflow-label">필터</div>{filterChips()}</div>}
+                <div className="overflow-section"><div className="overflow-label">보기</div><div className="row overflow-view">{colButtons}{sortSelect}</div></div>
+              </Overflow>
             </>}
             <span className="live" tabIndex={0} role="note" data-tip={liveTitle}
               aria-label={board.unwatched.length ? `실시간 · 감시하지 못한 레포 ${board.unwatched.length}개` : "실시간"}>
@@ -1312,15 +1404,8 @@ export default function App() {
           </div>
         </header>
 
-        {!coachSeen && !noRepos && (
-          <div className="coach" role="note">
-            <span><b>클릭</b> 커밋 상세 · <b>⌘ 클릭</b> 두 커밋 비교 · <b>⇧ 클릭</b> 범위 비교 · <b>우클릭</b> 메뉴 · 모든 명령은 <span className="kbd">⌘K</span> · 단축키는 <span className="kbd">?</span></span>
-            <button className="link-btn" onClick={() => setCoachSeen(true)}>알겠습니다</button>
-          </div>
-        )}
-
         {update.banner && (
-          <div className="coach update-banner" role="note">
+          <div className="update-banner" role="note">
             <span><b>새 버전 v{update.banner.latest}</b>{particle(update.banner.latest, "이/가")} 나왔습니다 · 지금 쓰는 버전 v{update.banner.current}</span>
             <UpdateActions info={update.banner} onCopyInstall={copyInstall} />
             <button className="icon-btn sm" aria-label="새 버전 알림 닫기" data-tip="이 버전 알림 다시 보지 않기 (환경설정 › 정보에서 계속 볼 수 있습니다)" onClick={update.dismiss}><Icon name="close" size={12} /></button>

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The toolbar must keep its height while live status and transient chips come and go (no layout shift),
 // and it stays on screen while the board scrolls.
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
@@ -32,6 +32,7 @@ const log = repoLog([
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   localStorage.clear();
   vi.unstubAllGlobals();
 });
@@ -83,6 +84,103 @@ describe("toolbar layout", () => {
     await act(() => new Promise((r) => setTimeout(r, 0)));
   });
 
+  it("folds the view controls, then the filter chips, into 더보기 when the line is too short, and keeps the hint inline", async () => {
+    vi.stubGlobal("IntersectionObserver", ShowAll);
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "scan_repos") return [{ path: "/w/alpha", name: "alpha" }, { path: "/w/beta", name: "beta" }];
+      if (cmd === "repo_log") return structuredClone(log);
+      if (cmd === "watch_repos") return [];
+      if (cmd === "git_identity") return { name: null, email: null };
+      if (cmd === "repo_fingerprint") return { refs: log.fingerprint, uncommitted: 0 };
+      return null;
+    });
+    localStorage.setItem("rgb.roots", JSON.stringify(["/w"]));
+    localStorage.setItem("rgb.fetchInterval", "0");
+    // An 800px line: search 160 + chips 400 + live slot 150 + controls 500 (300 without 열 수·정렬) and the gaps.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("toolbar") ? 800 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      const c = this.classList;
+      if (c.contains("search")) return 160;
+      if (c.contains("toolbar-filters")) return 400;
+      if (c.contains("toolbar-live")) return 150;
+      if (c.contains("toolbar-end")) return this.querySelector(".toolbar-view") ? 500 : 300;
+      return 0;
+    });
+
+    render(<App />);
+    await screen.findAllByText("두 번째 커밋");
+    const bar = document.querySelector(".toolbar")!;
+    expect(bar.querySelector("[aria-label='필터']")).toBeNull();
+    expect(bar.querySelector("[aria-label='열 수']")).toBeNull();
+    expect(bar.classList.contains("wrap")).toBe(false);
+    expect(bar.querySelector(":scope > .coach")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Fetch" })).toBeTruthy();
+
+    const more = screen.getByRole("button", { name: "더보기" });
+    fireEvent.click(more);
+    const panel = screen.getByRole("group", { name: "더보기" });
+    expect(panel.querySelector("[aria-label='열 수']")).not.toBeNull();
+    fireEvent.click(within(panel).getByRole("button", { name: /작업 중/ }));
+    // Picking closes the panel, gives focus back to the button, and the button says a filter is on.
+    expect(screen.queryByRole("group", { name: "더보기" })).toBeNull();
+    const after = screen.getByRole("button", { name: "더보기 (필터: 작업 중)" });
+    await act(() => new Promise((r) => requestAnimationFrame(r)));
+    expect(document.activeElement).toBe(after);
+    expect(after.classList.contains("on")).toBe(true);
+    fireEvent.click(after);
+    // The first Esc only dismisses the focused control's tooltip, as everywhere in the app.
+    const open = screen.getByRole("group", { name: "더보기 (필터: 작업 중)" });
+    fireEvent.keyDown(open, { key: "Escape" });
+    if (open.isConnected) fireEvent.keyDown(open, { key: "Escape" });
+    expect(screen.queryByRole("group", { name: /더보기/ })).toBeNull();
+    expect(document.activeElement).toBe(after);
+
+    fireEvent.click(screen.getByRole("button", { name: "사용법 안내 닫기" }));
+    expect(document.querySelector(".coach")).toBeNull();
+    await act(() => new Promise((r) => setTimeout(r, 0)));
+  });
+
+  it("moves the usage hint into 더보기 rather than wrapping when it alone does not fit", async () => {
+    vi.stubGlobal("IntersectionObserver", ShowAll);
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "scan_repos") return [{ path: "/w/alpha", name: "alpha" }, { path: "/w/beta", name: "beta" }];
+      if (cmd === "repo_log") return structuredClone(log);
+      if (cmd === "watch_repos") return [];
+      if (cmd === "git_identity") return { name: null, email: null };
+      if (cmd === "repo_fingerprint") return { refs: log.fingerprint, uncommitted: 0 };
+      return null;
+    });
+    localStorage.setItem("rgb.roots", JSON.stringify(["/w"]));
+    localStorage.setItem("rgb.fetchInterval", "0");
+    // A 650px line: search 160 + hint 100 + live slot 150 + controls 300 is 710 even with chips and view folded.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("toolbar") ? 650 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      const c = this.classList;
+      if (c.contains("search")) return 160;
+      if (c.contains("coach")) return 100;
+      if (c.contains("toolbar-filters")) return 400;
+      if (c.contains("toolbar-live")) return 150;
+      if (c.contains("toolbar-end")) return this.querySelector(".toolbar-view") ? 500 : 300;
+      return 0;
+    });
+
+    render(<App />);
+    await screen.findAllByText("두 번째 커밋");
+    const bar = document.querySelector(".toolbar")!;
+    expect(bar.querySelector(".coach")).toBeNull();
+    expect(bar.classList.contains("wrap")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "더보기" }));
+    const panel = screen.getByRole("group", { name: "더보기" });
+    fireEvent.click(within(panel).getByRole("button", { name: "사용법 안내 닫기" }));
+    expect(document.querySelector(".coach")).toBeNull();
+    expect(screen.getByRole("button", { name: "더보기" }).dataset.tip).toMatch(/^필터·/);
+    await act(() => new Promise((r) => setTimeout(r, 0)));
+  });
+
   it("leaves only the way in on an empty board: no filters, columns, fetch or coach banner", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       if (cmd === "watch_repos") return [];
@@ -102,7 +200,12 @@ describe("toolbar layout", () => {
   it("sizes every toolbar item independently of its content and sticks to the top", () => {
     expect(decls(".toolbar")).toMatchObject({ position: "sticky", top: "0" });
     // The search takes what the line has left, between its basis and 300px; lines break on the basis alone.
-    expect(decls(".search")).toMatchObject({ flex: "1 1 calc(210px * var(--fs))", "max-width": "calc(300px * var(--fs))" });
+    expect(decls(".search")).toMatchObject({ flex: "1 1 calc(210px * var(--fs))", "min-width": "160px", "max-width": "calc(300px * var(--fs))" });
+    // One line: groups that do not fit fold into 더보기 instead of wrapping (App measures them).
+    expect(decls(".toolbar")["flex-wrap"]).toBe("nowrap");
+    expect(decls(".toolbar-filters, .toolbar-view")).toMatchObject({ flex: "none", "flex-wrap": "nowrap" });
+    // The usage hint sits in the live slot and takes only its spare room.
+    expect(decls(".coach")).toMatchObject({ flex: "none", height: "28px" });
     const live = decls(".toolbar-live");
     // A slot no narrower than its basis and one chip tall, even when empty.
     expect(live["min-width"]).toBe(live.flex.replace(/^1 1 /, ""));
