@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { observeIntersection } from "./intersection";
+import { nearView, observeIntersection, setNearView } from "./intersection";
 
 type Entry = { isIntersecting: boolean; target: Element };
 const stub = () => {
@@ -77,5 +77,16 @@ describe("observeIntersection across constructor swaps", () => {
     expect(first[0].disconnect).toHaveBeenCalled();
     expect(second).toHaveLength(1);
     stop();
+  });
+});
+
+describe("nearView", () => {
+  it("counts a tile as near until the observer says otherwise", () => {
+    const el = document.createElement("div");
+    expect(nearView(el)).toBe(true);
+    setNearView(el, false);
+    expect(nearView(el)).toBe(false);
+    setNearView(el, true);
+    expect(nearView(el)).toBe(true);
   });
 });

@@ -58,6 +58,8 @@ export interface FileChange {
   deletions: number | null;
   binary: boolean;
   truncated: boolean;
+  // The diff had too many files or bytes to read this file's patch; it is listed with its counts only.
+  omitted?: boolean;
   patch: string;
 }
 

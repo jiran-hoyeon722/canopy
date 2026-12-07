@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, type PointerEvent as ReactPointerEvent 
 import { dropSide, moveTo, type DropSide } from "../lib/layout";
 import { EASE_OUT, EASE_STD, holdFlip, layoutRect, reducedMotion, SETTLE_MS, type Box } from "../lib/flip";
 import { previewOrder } from "./usePackedGrid";
+import { nearView } from "../lib/intersection";
 
 // Below this a press on the handle is a click (focus for keyboard moves), not a drag.
 const START_PX = 4;
@@ -150,8 +151,9 @@ export function useTileDrag(onDrop: (path: string, target: string, side: DropSid
     const boxes = () => {
       if (!grid) return [];
       const g = grid.getBoundingClientRect();
+      // Only tiles near the viewport can be under the pointer; the rest are not measured every frame.
       return [...grid.children]
-        .filter((n): n is HTMLElement => n instanceof HTMLElement && !!n.dataset.path && !n.hidden)
+        .filter((n): n is HTMLElement => n instanceof HTMLElement && !!n.dataset.path && !n.hidden && nearView(n))
         .map((el) => ({ path: el.dataset.path!, box: layoutRect(el, g) }));
     };
 
@@ -186,11 +188,8 @@ export function useTileDrag(onDrop: (path: string, target: string, side: DropSid
       const dt = prevT ? Math.min(50, Math.max(0, t - prevT)) : 16;
       prevT = t;
       t0 ||= t;
+      // Everything this frame reads comes before anything it writes (the hit test included), so no read forces a layout.
       const r = scroller?.getBoundingClientRect();
-      if (scroller && r) {
-        const dy = edgeScroll(lastY, r.top, r.bottom, dt);
-        if (dy) scroller.scrollTop += dy;
-      }
       // Read every frame so a window resize or the terminal panel opening mid-drag moves the limits with the board.
       const bounds = cardBounds(scroller, r);
       const lift = reduced ? 1 : Math.min(1, (t - t0) / LIFT_MS);
@@ -200,8 +199,10 @@ export function useTileDrag(onDrop: (path: string, target: string, side: DropSid
       const gy = (box0.height * (LIFT_SCALE - 1)) / 2;
       const dx = clampShift(lastX - x0, box0.left - gx, box0.width + 2 * gx, bounds.left, bounds.right);
       const dy = clampShift(lastY - y0, box0.top - gy, box0.height + 2 * gy, bounds.top, bounds.bottom);
-      ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`;
       retarget(t);
+      ghost.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${scale})`;
+      const scroll = scroller && r ? edgeScroll(lastY, r.top, r.bottom, dt) : 0;
+      if (scroll) scroller!.scrollTop += scroll;
       raf = requestAnimationFrame(frame);
     };
 

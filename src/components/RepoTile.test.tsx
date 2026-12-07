@@ -333,6 +333,32 @@ describe("RepoTile keyboard", () => {
     expect(document.activeElement).toBe(row("두 번째 커밋"));
   });
 
+  it("reads the diff only for the row the arrow keys stop on, and ignores answers for rows left behind", async () => {
+    vi.useFakeTimers();
+    setup();
+    row("세 번째 커밋").focus();
+    key(row("세 번째 커밋"), "Enter");
+    expect(invokeMock).toHaveBeenCalledWith("commit_diff", { path: "/w/sample", sha: "ccccccc1", compareTo: null });
+    invokeMock.mockClear();
+    key(row("세 번째 커밋"), "ArrowDown");
+    act(() => vi.advanceTimersByTime(60));
+    key(row("두 번째 커밋"), "ArrowDown");
+    expect(row("첫 커밋").getAttribute("aria-selected")).toBe("true");
+    expect(invokeMock).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(130));
+    expect(invokeMock.mock.calls).toEqual([["commit_diff", { path: "/w/sample", sha: "aaaaaaa1", compareTo: null }]]);
+  });
+
+  it("says when the diff had too many files to read every patch", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "commit_diff") return [file("a.ts"), file("b.ts"), { ...file("c.ts"), omitted: true, patch: "" }];
+      throw new Error(`unexpected ${cmd}`);
+    });
+    setup();
+    fireEvent.click(row("두 번째 커밋"));
+    expect(await screen.findByText("파일이 많아 일부만 표시합니다 (2/3)")).toBeTruthy();
+  });
+
   it("jumps to the first parent with ⌘↓ and marks a comparison with x", () => {
     setup();
     row("세 번째 커밋").focus();

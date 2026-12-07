@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { GRID_GAP, packSpan, packTiles, restackTiles, SUB_COLS, type PackItem, type PackSlot } from "../lib/layout";
-import { flipArmed, measure, playFlip } from "../lib/flip";
+import { flipArmed, measure, playFlip, type Box } from "../lib/flip";
+import { nearView } from "../lib/intersection";
 
 const isTile = (n: Node): n is HTMLElement => n instanceof HTMLElement && !!n.dataset.path;
 const px = (el: HTMLElement, name: string) => parseFloat(el.style.getPropertyValue(name)) || 0;
@@ -18,6 +19,21 @@ const blockSize = (e: ResizeObserverEntry) => {
   return (Array.isArray(b) ? b[0] : (b as ResizeObserverSize | undefined))?.blockSize;
 };
 const repackers = new WeakMap<HTMLElement, (quiet?: boolean) => void>();
+// Boxes a caller measured before its own write this task, so the pass that write triggers needs no forced layout to
+// know where the tiles start their slide from.
+const primed = new WeakMap<HTMLElement, Map<HTMLElement, Box>>();
+
+// Tiles near the board's viewport: the only ones a slide is played for, so the only ones measured for one.
+const nearTiles = (list: HTMLElement[]) => list.filter(nearView);
+
+// Measures the tiles now, before the caller writes the change that makes the grid pack again (a resize step); the pass
+// that follows in this task slides them from these boxes.
+export function primeFlip(grid: HTMLElement) {
+  if (!flipArmed()) return;
+  const tiles = nearTiles([...grid.children].filter((n): n is HTMLElement => isTile(n) && !n.hidden));
+  primed.set(grid, measure(tiles));
+  setTimeout(() => primed.delete(grid), 0);
+}
 
 // Packs the grid as if its tiles were in this order (a drag in progress) without React or the saved order hearing of
 // it; null goes back to the DOM order. `repack: false` leaves the tiles where they are, for a commit that is about to
@@ -103,7 +119,9 @@ export function usePackedGrid() {
       const g = gap();
       const spans = list.map((el) => packSpan(heightOf(el), g));
       const at = list.map((el) => slots.get(el)!);
-      const first = !quiet && flipArmed() ? measure(list) : null;
+      const ready = primed.get(grid);
+      primed.delete(grid);
+      const first = !quiet && flipArmed() ? ready ?? measure(nearTiles(list)) : null;
       restackTiles(at, spans).forEach((top, i) => {
         write(list[i], "--pack-col", at[i].x + 1);
         write(list[i], "--pack-span", at[i].w);
