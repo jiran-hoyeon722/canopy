@@ -1,7 +1,7 @@
 // @ts-expect-error type error without @types/node package
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { pillMoved, splitPills, toPills } from "./pills";
+import { pillMoved, shortenRef, splitPills, toPills } from "./pills";
 import type { GitRef } from "./git";
 
 const r = (name: string, kind: GitRef["kind"] = "local", isHead = false): GitRef => ({ name, kind, isHead });
@@ -81,8 +81,11 @@ describe("pill sizing in a crowded row", () => {
     expect(f.grow).toBeGreaterThan(0);
     expect(f.basis).toBe("0");
     expect(pill["max-width"]).toBe("max-content");
-    // No fixed cap on the name: a maximised tile shows it whole, a narrow one cuts it by flex shrinking.
-    expect(rule(".pill-label")["max-width"]).toBeUndefined();
+    // The name is capped at 40% of the description column (.desc is the size container), not at a fixed width.
+    expect(rule(".desc")["container-type"]).toBe("inline-size");
+    expect(rule(".pill-label")["max-width"]).toMatch(/^max\(calc\(40cqw - .*, 11ch\)$/);
+    // A short name holds its width; the remote's name beside it is what gives way.
+    expect(rule(".pill.short > .pill-label")["flex-shrink"]).toBe("0");
     expect(rule(".pill-label")["text-overflow"]).toBe("ellipsis");
   });
 
@@ -98,14 +101,21 @@ describe("pill sizing in a crowded row", () => {
   });
 
   it("keeps a few letters of the name, past the icon cell and its padding, in a narrow tile", () => {
-    const cell = "var(--row-h, 26px) * 0.74";
+    // The icon cell and the label's height land on whole pixels, so the label's edges stay sharp.
+    const cell = "round(calc(var(--row-h, 26px) * 0.74), 1px)";
     const pad = "9px * var(--fs)";
-    expect(rule(".pill-icon").width).toBe(`calc(${cell})`);
+    expect(rule(".pill-icon").width).toBe(cell);
+    expect(rule(".pill").height).toBe("round(calc(var(--row-h, 26px) * 0.82), 1px)");
     expect(rule(".pill")["min-width"]).toBe(`min(calc(${cell} + ${pad} + 4ch), calc(100% - 8ch - 7px * var(--fs)))`);
-    expect(rule(".pill.head")["min-width"]).toBe(`min(calc(${cell} + ${pad} + 7ch), 50%)`);
+    // A short HEAD name (develop) is as wide as its text; only a long one keeps 7ch.
+    expect(rule(".pill.head")["min-width"]).toBeUndefined();
+    expect(rule(".pill.head:not(.short)")["min-width"]).toBe(`min(calc(${cell} + ${pad} + 7ch), 50%)`);
+    expect(rule(".pill.head.short")["min-width"]).toBe("0");
     const twin = flex(rule(".pill-twin").flex);
     expect(twin.shrink).toBeGreaterThan(1);
     expect(rule(".pill-twin")["min-width"]).toBe("0");
+    // The remote's name reads as secondary even beside a bold HEAD name.
+    expect(rule(".pill-twin")["font-weight"]).toBe("400");
   });
 
   it("does not override the shared pill flex elsewhere", () => {
@@ -113,5 +123,32 @@ describe("pill sizing in a crowded row", () => {
       const r = rule(sel);
       expect(r.flex ?? r["flex-grow"] ?? r["flex-basis"] ?? r["max-width"]).toBeUndefined();
     }
+  });
+});
+
+describe("shortenRef", () => {
+  const dep = "origin/dependabot/npm_and_yarn/npm-security-678b280d76";
+
+  it("leaves a name that fits alone", () => {
+    expect(shortenRef("develop", 10)).toBe("develop");
+    expect(shortenRef(dep, dep.length)).toBe(dep);
+  });
+
+  it("drops inner folders, keeping the remote, the first folder and the last segment", () => {
+    expect(shortenRef(dep, 44)).toBe("origin/dependabot/…/npm-security-678b280d76");
+    expect(shortenRef(dep, 40)).toBe("origin/…/npm-security-678b280d76");
+  });
+
+  it("cuts the start of a last segment too long to keep whole", () => {
+    const s = shortenRef(dep, 20);
+    expect(s.length).toBe(20);
+    expect(s.startsWith("origin/…")).toBe(true);
+    expect(s.endsWith("678b280d76")).toBe(true);
+  });
+
+  it("cuts a name without folders in the middle", () => {
+    const s = shortenRef("a-very-long-branch-name-without-folders", 15);
+    expect(s).toHaveLength(15);
+    expect(s).toBe("a-very-…folders");
   });
 });

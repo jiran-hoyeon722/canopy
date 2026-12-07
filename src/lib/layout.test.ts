@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   bodyPx, clampBody, dropSide, MAX_BODY, mergeOrder, MIN_BODY, MIN_SPAN, moveBy, moveTo, nextSize, normalizeCustom, normalizePaths, normalizeSizes,
-  fitSpan, packSpan, packTiles, resolveTile, restackTiles, rowColumns, sameOrder, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, headWraps,
+  fitSpan, packSpan, packTiles, resolveTile, restackTiles, rowColumns, sameColumns, graphColumn, graphWidth, GRAPH_MAX_LANES, sameOrder, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, headWraps,
 } from "./layout";
 
 describe("moveTo", () => {
@@ -266,20 +266,73 @@ describe("free resize", () => {
 describe("rowColumns", () => {
   it("keeps every column when the width is unknown or wide", () => {
     expect(rowColumns(0, 42)).toEqual(ALL_COLUMNS);
-    expect(rowColumns(690, 42)).toEqual({ date: true, author: true, sha: true, pills: 2 });
+    expect(rowColumns(690, 42)).toMatchObject({ date: true, author: true, sha: true, pills: 2 });
   });
 
   it("drops author, then date, then sha so the subject keeps its minimum", () => {
     // A 2-column tile on a 1024px window: its rows are about 362px wide.
-    expect(rowColumns(362, 42)).toEqual({ date: false, author: false, sha: true, pills: 2 });
+    expect(rowColumns(362, 42)).toMatchObject({ date: false, author: false, sha: true, pills: 2 });
     expect(rowColumns(470, 42)).toMatchObject({ date: true, author: false, sha: true });
     // The narrowest dragged tile keeps only the subject and folds extra pills into +N.
-    expect(rowColumns(232, 28)).toEqual({ date: false, author: false, sha: false, pills: 1 });
+    expect(rowColumns(232, 28)).toMatchObject({ date: false, author: false, sha: false, pills: 1 });
   });
 
   it("drops columns earlier at a larger font size", () => {
     expect(rowColumns(560, 42).author).toBe(true);
     expect(rowColumns(560, 42, 18 / 14).author).toBe(false);
+  });
+
+  it("gives the subject the width a narrower graph column frees", () => {
+    // A 1-lane repo's column (17 * 2 + 4 + 4 = 42) instead of its old lanes + 1 (17 * 6 = 102) keeps the author column.
+    expect(rowColumns(500, 102).author).toBe(false);
+    expect(rowColumns(500, 42).author).toBe(true);
+  });
+
+  it("lets a ref name keep letters for about 40% of the description column", () => {
+    const wide = rowColumns(1160, 42);
+    const narrow = rowColumns(800, 42);
+    expect(wide.pillChars).toBeGreaterThan(narrow.pillChars);
+    expect(wide.pillChars % 2).toBe(0);
+    // 1160 - 10 - 42 - 8 - (92 + 72 + 62 + 24) = 850px of description; 40% of it, less the icon cell, at 6.8px a letter.
+    expect(wide.pillChars).toBe(44);
+    // Too narrow for a middle cut to keep both ends readable: CSS cuts the end instead.
+    expect(rowColumns(232, 28).pillChars).toBe(Infinity);
+    expect(rowColumns(560, 60).pillChars).toBe(Infinity);
+    expect(sameColumns(wide, { ...wide, pillChars: wide.pillChars + 2 })).toBe(false);
+  });
+});
+
+describe("graphColumn", () => {
+  it("opens at the width the rows on screen need", () => {
+    expect(graphColumn(0, 43, 128)).toBe(43);
+  });
+
+  it("keeps its width while the rows on screen need no more", () => {
+    expect(graphColumn(94, 43, 128)).toBe(94);
+    expect(graphColumn(94, 94, 128)).toBe(94);
+  });
+
+  it("widens at once, to what a screen above and below needs, when a wider lane comes on screen", () => {
+    expect(graphColumn(43, 60, 128)).toBe(128);
+    expect(graphColumn(43, 60, 60)).toBe(60);
+  });
+});
+
+describe("graphWidth", () => {
+  it("ends the column a few px past the rightmost dot drawn", () => {
+    // Lane x = laneW * (lane + 1); dot radius 4.5 at a 26px row.
+    expect(graphWidth(0, 17, 4.5)).toEqual({ width: 26, capped: false });
+    expect(graphWidth(3, 17, 4.5)).toEqual({ width: 77, capped: false });
+    for (const lane of [0, 1, 2, 5]) {
+      const { width } = graphWidth(lane, 17, 4.5);
+      expect(width - (17 * (lane + 1) + 4.5)).toBeLessThanOrEqual(14);
+    }
+  });
+
+  it("stops at GRAPH_MAX_LANES lanes and says the rest is cut off", () => {
+    expect(graphWidth(6, 17, 4.5)).toEqual({ width: 128, capped: false });
+    expect(graphWidth(7, 17, 4.5)).toEqual({ width: 17 * GRAPH_MAX_LANES, capped: true });
+    expect(graphWidth(30, 17, 4.5)).toEqual({ width: 17 * GRAPH_MAX_LANES, capped: true });
   });
 });
 

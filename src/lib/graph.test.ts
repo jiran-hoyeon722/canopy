@@ -1,9 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { ancestorEdges, faintRows, findTrunk, LANE_COLORS, layoutGraph, layoutRepo, nameCommits, reachable, straightRuns } from "./graph";
+import { ancestorEdges, faintRows, findTrunk, LANE_COLORS, layoutGraph, layoutRepo, maxLaneIn, nameCommits, reachable, straightRuns } from "./graph";
 
 const c = (sha: string, ...parents: string[]) => ({ sha, parents });
 
 describe("layoutGraph", () => {
+  it("records the rightmost lane each row draws in, counting lines that pass by or bend through it", () => {
+    // m merges f into b; f and b both come from a; z is below a on lane 0 alone.
+    const g = layoutGraph([c("m", "b", "f"), c("f", "a"), c("b", "a"), c("a", "z"), c("z", "y"), c("y")]);
+    // b sits on lane 0, but f's line passes it on lane 1; a is reached by f's line bending in from lane 1.
+    expect(g.rowLanes).toEqual([1, 1, 1, 1, 0, 0]);
+    expect(maxLaneIn(g.rowLanes, 4, 5)).toBe(0);
+    expect(maxLaneIn(g.rowLanes, 3, 99)).toBe(1);
+    expect(maxLaneIn(g.rowLanes, -5, -1)).toBe(0);
+    expect(maxLaneIn([], 0, 10)).toBe(0);
+  });
+
   it("keeps a linear history on lane 0", () => {
     const g = layoutGraph([c("c", "b"), c("b", "a"), c("a")]);
     expect(g.rows.map((r) => r.lane)).toEqual([0, 0, 0]);

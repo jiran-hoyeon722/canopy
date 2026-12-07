@@ -274,12 +274,40 @@ export interface RowColumns {
   sha: boolean;
   // How many ref pills a row shows before folding the rest into +N.
   pills: number;
+  // Letters a ref name keeps before it is cut in the middle (see shortenRef), so a pill stays within 40% of the description.
+  pillChars: number;
 }
 
-export const ALL_COLUMNS: RowColumns = { date: true, author: true, sha: true, pills: 2 };
+export const ALL_COLUMNS: RowColumns = { date: true, author: true, sha: true, pills: 2, pillChars: Infinity };
 
 const COL_GAP = 8;
+
+// Lanes the graph column shows before it fades out the rest.
+export const GRAPH_MAX_LANES = 8;
+// Past the rightmost dot's edge, before the 8px column gap; the two make the ~12px between a dot and the text.
+const GRAPH_TAIL = 4;
+
+// The graph column's width this render, from the width it last settled on (0 before the first), the width the rows on
+// screen need and the width the rows a screen above and below need: it never narrows here (that waits for scrolling to
+// rest), and when it must widen it takes the wider look-ahead at once, so a scroll widens it once rather than lane by lane.
+export function graphColumn(held: number, near: number, ahead: number): number {
+  if (!(held > 0)) return near;
+  return near > held ? Math.max(near, ahead) : held;
+}
+
+// The graph column's width for the rightmost lane drawn near the viewport, given lane x = laneW * (lane + 1).
+// `capped` is true when lanes past GRAPH_MAX_LANES are cut off (and faded) at the cap.
+export function graphWidth(maxLane: number, laneW: number, dotR: number): { width: number; capped: boolean } {
+  const want = Math.ceil(laneW * (Math.max(0, maxLane) + 1) + dotR + GRAPH_TAIL);
+  const cap = laneW * GRAPH_MAX_LANES;
+  return want > cap ? { width: cap, capped: true } : { width: want, capped: false };
+}
 const ROW_PAD_RIGHT = 10;
+// A pill's share of the description column, its icon cell, padding and borders, and a little over the average width of a letter at 13px.
+const PILL_SHARE = 0.4;
+const PILL_CHROME = 31;
+const PILL_CHAR = 6.8;
+const PILL_MIN_CHARS = 16;
 
 // Which commit-row columns fit a tile of this width: the subject keeps a minimum, and author, then date, then sha drop out.
 export function rowColumns(width: number, graphW: number, scale = 1): RowColumns {
@@ -293,11 +321,15 @@ export function rowColumns(width: number, graphW: number, scale = 1): RowColumns
     if (room - used() >= subjectMin) break;
     cols[k] = false;
   }
-  return { ...cols, pills: room - used() >= s(220) ? 2 : 1 };
+  const desc = room - used();
+  const chars = Math.floor((desc * PILL_SHARE - s(PILL_CHROME)) / (PILL_CHAR * scale));
+  // Even steps, so a tile being resized does not rebuild its rows for every letter. Below PILL_MIN_CHARS a middle cut
+  // would leave no recognizable part on either side, so the name is left to the CSS cap and its trailing ellipsis.
+  return { ...cols, pills: desc >= s(220) ? 2 : 1, pillChars: chars < PILL_MIN_CHARS ? Infinity : chars - (chars % 2) };
 }
 
 export const sameColumns = (a: RowColumns, b: RowColumns) =>
-  a.date === b.date && a.author === b.author && a.sha === b.sha && a.pills === b.pills;
+  a.date === b.date && a.author === b.author && a.sha === b.sha && a.pills === b.pills && a.pillChars === b.pillChars;
 
 // Room the title keeps beside the tools: a readable name, a '새 커밋 N' badge and the gaps between them.
 const TITLE_ROOM = 200;

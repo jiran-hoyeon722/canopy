@@ -738,7 +738,8 @@ describe("RepoTile P2 interactions", () => {
     expect(rest1.slice(-3)).toEqual(["92px", "72px", "62px"]);
     view.rerender(<RepoTile {...props} rowH={33} fontScale={18 / 14} log={state(base)} />);
     const [graph2, ...rest2] = cols(view.container);
-    expect([graph1, graph2]).toEqual(["34px", "44px"]);
+    // One lane: the dot at laneW plus its radius and a 4px tail (17 + 4.5 + 4, then 22 + 5.5 + 4), rounded up.
+    expect([graph1, graph2]).toEqual(["26px", "32px"]);
     expect(rest2.slice(-3)).toEqual(["118px", "93px", "80px"]);
   });
 });

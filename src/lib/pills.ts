@@ -41,3 +41,21 @@ export function splitPills(pills: Pill[], max = MAX_PILLS) {
 }
 
 export const pillMoved = (p: Pill, moved: Set<string>) => moved.has(p.label) || (!!p.remote && moved.has(p.remote));
+
+// A long ref name cut in the middle, keeping where it lives (the remote and the first folder) and its last segment:
+// origin/dependabot/npm_and_yarn/npm-security-678b280d76 → origin/dependabot/…/npm-security-678b280d76.
+// Folders are dropped from the inside out; a last segment too long for that loses its own start instead.
+export function shortenRef(name: string, max: number): string {
+  if (name.length <= max || max < 3) return name;
+  const segs = name.split("/");
+  const last = segs[segs.length - 1];
+  for (let k = segs.length - 2; k >= 1; k--) {
+    const cut = `${segs.slice(0, k).join("/")}/…/${last}`;
+    if (cut.length <= max) return cut;
+  }
+  const head = segs.length > 1 ? `${segs[0]}/…` : "";
+  const keep = max - head.length - (head ? 0 : 1);
+  if (head && keep >= 8) return head + last.slice(last.length - keep);
+  const front = Math.ceil((max - 1) / 2);
+  return `${name.slice(0, front)}…${name.slice(name.length - (max - 1 - front))}`;
+}
