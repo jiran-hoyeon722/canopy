@@ -79,7 +79,17 @@ export const gitIdentity = () => invoke<Identity>("git_identity");
 
 export const watchRepos = (paths: string[]) => invoke<string[] | null>("watch_repos", { paths });
 
-export const openIn = (path: string, target: "finder" | "terminal") => invoke<void>("open_in", { path, target });
+export type OpenTarget = "finder" | "terminal" | "editor";
+
+// `app` must be one of the names installedApps returned; the Rust side refuses any other.
+export const openIn = (path: string, target: OpenTarget, app: string | null = null) => invoke<void>("open_in", { path, target, app });
+
+export interface InstalledApps {
+  editors: string[];
+  terminals: string[];
+}
+
+export const installedApps = () => invoke<InstalledApps | null>("installed_apps");
 
 export const shortSha = (sha: string) => (sha === WORKTREE ? "—" : sha.slice(0, 7));
 

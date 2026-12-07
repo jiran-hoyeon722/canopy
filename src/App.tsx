@@ -21,8 +21,9 @@ import { useTileDrag } from "./hooks/useTileDrag";
 import { useTileResize } from "./hooks/useTileResize";
 import { packedSpan, repackNow, usePackedGrid } from "./hooks/usePackedGrid";
 import { FETCH_INTERVALS, intervalLabel } from "./lib/schedule";
-import { freshView, normalizeFilter, type Filter } from "./lib/filter";
-import { gitIdentity, openIn, type Identity, type RepoLog } from "./lib/git";
+import { freshView, isDirty, isUnsynced, normalizeFilter, type Filter } from "./lib/filter";
+import { appLabel, normalizeApp, pickApp } from "./lib/apps";
+import { gitIdentity, installedApps, openIn, type Identity, type InstalledApps, type OpenTarget, type RepoLog } from "./lib/git";
 import type { PaletteCommand } from "./lib/palette";
 import { armFlip, freezeFlip, measureSeen, playFade, playFlip, stopFade, stopFlip, type Box } from "./lib/flip";
 import { normalizeDensity, normalizeZoom, stepZoom, zoomLabel, type Density } from "./lib/zoom";
@@ -56,6 +57,7 @@ const SHORTCUTS: [string, string][] = [
   ["x  /  Space", "비교할 커밋 표시 (처음은 기준, 다음은 비교)"],
   ["⇧F10", "커밋 메뉴"],
   ["h", "현재 브랜치 위치(HEAD)로 이동 (타일 안에서)"],
+  ["e", "에디터에서 열기 (타일 안에서)"],
   ["[  ]", "이전 · 다음 레포 (화면 배치가 아닌 저장된 순서)"],
   ["/  ⌘F", "검색"],
   ["Enter  ⌘G", "다음 검색 결과 (⇧ 이전)"],
@@ -75,6 +77,15 @@ const CHIP_TIPS: Record<Filter, string> = {
   all: "모든 레포 보기",
   fresh: "아직 확인하지 않은 새 커밋이 있는 레포만 보기",
   week: "최근 7일 안에 커밋한 레포만 보기",
+  dirty: "커밋하지 않은 변경이 있는 레포만 보기",
+  unsynced: "원격 브랜치보다 앞서거나(push 필요) 뒤처진(pull 필요) 레포만 보기",
+};
+
+const EMPTY_FILTER: Record<Exclude<Filter, "all">, string> = {
+  fresh: "새 커밋이 있는 레포가 없습니다.",
+  week: "최근 7일 동안 커밋한 레포가 없습니다.",
+  dirty: "커밋하지 않은 변경이 있는 레포가 없습니다.",
+  unsynced: "push·pull이 필요한 레포가 없습니다.",
 };
 
 const reduced = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -149,9 +160,15 @@ export default function App() {
   const [help, setHelp] = useState(false);
   const [settings, setSettings] = useState(false);
   const diffLook = useDiffAppearance();
-  // The editor's settings are read again each time this page opens; no file watching.
+  const [apps, setApps] = useState<InstalledApps>({ editors: [], terminals: [] });
+  const [editorPref, setEditorPref] = useStored<string | null>("rgb.editorApp", null, normalizeApp);
+  const [terminalPref, setTerminalPref] = useStored<string | null>("rgb.terminalApp", null, normalizeApp);
+  const editorApp = pickApp(editorPref, apps.editors);
+  const terminalApp = pickApp(terminalPref, apps.terminals);
+  // The editor's settings and the installed apps are read again each time this page opens; no file watching.
   useEffect(() => {
     if (settings) void refreshEditors();
+    installedApps().then((a) => a && setApps(a)).catch(() => {});
   }, [settings]);
   // Read once the board has settled, so the first diff already opens in the editor's font.
   useEffect(() => {
@@ -385,6 +402,8 @@ export default function App() {
   const passes = (path: string, f: Filter) => {
     if (f === "fresh") return board.freshCount(path) > 0;
     if (f === "week") return (board.logs[path]?.data?.commits[0]?.time ?? 0) > nowS - WEEK_S;
+    if (f === "dirty") return isDirty(board.logs[path]?.data);
+    if (f === "unsynced") return isUnsynced(board.logs[path]?.data);
     return true;
   };
 
@@ -799,7 +818,7 @@ export default function App() {
     board.markAllSeen();
   };
 
-  const chips: [Filter, string][] = [["all", "전체"], ["fresh", "새 커밋 있음"], ["week", "최근 7일"]];
+  const chips: [Filter, string][] = [["all", "전체"], ["fresh", "새 커밋 있음"], ["week", "최근 7일"], ["dirty", "작업 중"], ["unsynced", "push·pull"]];
 
   const goToRepo = (path: string) => {
     const hidden = !visible.some((r) => r.path === path);
@@ -828,8 +847,12 @@ export default function App() {
     tile.dispatchEvent(new CustomEvent(HEAD_EVENT, { detail: { board } }));
   };
 
-  const open = (path: string, target: "finder" | "terminal") =>
-    openIn(path, target).catch((e) => showToast({ text: `열지 못했습니다: ${String(e)}` }));
+  const open = (path: string, target: OpenTarget) =>
+    openIn(path, target, target === "editor" ? editorApp : target === "terminal" ? terminalApp : null).catch((e) => showToast({ text: `열지 못했습니다: ${String(e)}` }));
+  const openRef = useRef(open);
+  openRef.current = open;
+  const openEditor = useCallback((path: string) => openRef.current(path, "editor"), []);
+  const terminalName = terminalApp && terminalApp !== "Terminal" ? appLabel(terminalApp) : "터미널";
 
   const buildCommands = (ctx: string | null, hover: string | null = null): PaletteCommand[] => {
     const repoName = (p: string) => {
@@ -846,7 +869,8 @@ export default function App() {
       list.push(
         headCmd(ctx, n),
         { id: "ctx:finder", group: n, label: `Finder에서 열기`, keywords: [n, "폴더"], run: () => open(ctx, "finder") },
-        { id: "ctx:terminal", group: n, label: `터미널에서 열기`, keywords: [n, "terminal", "shell"], run: () => open(ctx, "terminal") },
+        ...(editorApp ? [{ id: "ctx:editor", group: n, label: `${appLabel(editorApp)}에서 열기`, hint: "e", keywords: [n, "에디터", "editor", "code"], run: () => open(ctx, "editor") }] : []),
+        { id: "ctx:terminal", group: n, label: `${terminalName}에서 열기`, keywords: [n, "터미널", "terminal", "shell"], run: () => open(ctx, "terminal") },
         { id: "ctx:term", group: n, label: "이 레포에서 터미널 열기", keywords: [n, "terminal", "shell", "셸", "인앱"], run: () => openTerminalAt(ctx) },
         { id: "ctx:fetch", group: n, label: `이 레포 fetch`, keywords: [n, "원격"], run: () => board.fetchOne(ctx) },
         { id: "ctx:max", group: n, label: maxed === ctx ? "바둑판으로 돌아가기" : "크게 보기", keywords: [n], run: () => onToggleMax(ctx) },
@@ -891,7 +915,8 @@ export default function App() {
       ...board.repos.map((r): PaletteCommand => ({ id: `repo:${r.path}`, group: "레포로 이동", label: repoTitle(r.name, labels[r.path]), keywords: repoWords(r.path, r.name), run: () => goToRepo(r.path) })),
       ...board.repos.flatMap((r): PaletteCommand[] => r.path === ctx ? [] : [
         { id: `finder:${r.path}`, group: "열기", label: `Finder에서 열기 · ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), "폴더"], searchOnly: true, run: () => open(r.path, "finder") },
-        { id: `terminal:${r.path}`, group: "열기", label: `터미널에서 열기 · ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), "terminal"], searchOnly: true, run: () => open(r.path, "terminal") },
+        { id: `terminal:${r.path}`, group: "열기", label: `${terminalName}에서 열기 · ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), "터미널", "terminal"], searchOnly: true, run: () => open(r.path, "terminal") },
+        ...(editorApp ? [{ id: `editor:${r.path}`, group: "열기", label: `${appLabel(editorApp)}에서 열기 · ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), "에디터", "editor"], searchOnly: true, run: () => open(r.path, "editor") }] : []),
       ]),
     );
     return list;
@@ -899,7 +924,7 @@ export default function App() {
 
   const settingSections = (): SettingSection[] => [
     {
-      id: "general", nav: "보드", title: "일반", icon: "gear", description: "앱 전체의 확대 비율과 글자 크기",
+      id: "general", nav: "보드", title: "일반", icon: "gear", description: "앱 전체의 확대 비율과 글자 크기, 레포를 열 외부 앱",
       groups: [{
         title: "화면",
         items: [
@@ -916,6 +941,28 @@ export default function App() {
           {
             id: "font", label: "글자 크기", hint: `UI 글자와 커밋 행 높이를 함께 조절합니다 (${FONT_MIN}\u2060–\u2060${FONT_MAX}px)`, keywords: ["font", "폰트", "텍스트"],
             control: <FontSizeControl value={fontSize} onChange={setFontSize} />,
+          },
+        ],
+      }, {
+        title: "외부 앱",
+        items: [
+          {
+            id: "editorApp", label: "에디터", keywords: ["editor", "vscode", "cursor", "열기", "앱"],
+            hint: apps.editors.length ? "타일의 에디터 버튼과 e 키, ⌘K의 \"에디터에서 열기\"가 레포 폴더를 이 앱으로 엽니다" : "지원하는 에디터(VS Code, Cursor, Windsurf, Zed, Sublime Text, VSCodium)를 응용 프로그램 폴더에서 찾지 못했습니다",
+            control: (
+              <select className="select" aria-label="에디터" value={editorApp ?? ""} disabled={!apps.editors.length} onChange={(e) => setEditorPref(e.target.value)}>
+                {apps.editors.length ? apps.editors.map((a) => <option key={a} value={a}>{appLabel(a)}</option>) : <option value="">설치된 에디터 없음</option>}
+              </select>
+            ),
+          },
+          {
+            id: "terminalApp", label: "외부 터미널", keywords: ["terminal", "iterm", "warp", "ghostty", "열기", "앱"],
+            hint: "\"터미널에서 열기\"가 쓰는 앱. 앱 안의 터미널 패널(⌃`)과는 별개입니다",
+            control: (
+              <select className="select" aria-label="외부 터미널" value={terminalApp ?? "Terminal"} disabled={apps.terminals.length < 2} onChange={(e) => setTerminalPref(e.target.value)}>
+                {(apps.terminals.length ? apps.terminals : ["Terminal"]).map((a) => <option key={a} value={a}>{appLabel(a)}</option>)}
+              </select>
+            ),
           },
         ],
       }],
@@ -1026,7 +1073,7 @@ export default function App() {
     }
     return (
       <div className="empty">
-        <p>{filter === "fresh" ? "새 커밋이 있는 레포가 없습니다." : "최근 7일 동안 커밋한 레포가 없습니다."}</p>
+        <p>{filter === "all" ? "" : EMPTY_FILTER[filter]}</p>
         <button className="btn" onClick={() => pickFilter("all")} data-tip={CHIP_TIPS.all}>전체 보기</button>
       </div>
     );
@@ -1199,6 +1246,8 @@ export default function App() {
                   onResizeStart={startResize}
                   onResizeFree={resizeFree}
                   onTerminal={openTerminalAt}
+                  onEditor={editorApp ? openEditor : undefined}
+                  editorName={editorApp ? appLabel(editorApp) : undefined}
                 />
               );
             })}
