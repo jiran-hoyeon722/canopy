@@ -10,7 +10,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: (u: string) => openUrl(u)
 
 import { aboutSection, SettingsPage } from "../components/Settings";
 import { UPDATE_EVERY_MS } from "../lib/update";
-import { useUpdateCheck } from "./useUpdateCheck";
+import { AUTO_CHECK_DELAY_MS, useUpdateCheck } from "./useUpdateCheck";
 
 const NEWER = { current: "0.5.2", latest: "0.6.0", newer: true, url: "https://github.com/jiran-hoyeon722/canopy/releases/tag/v0.6.0" };
 const SAME = { ...NEWER, latest: "0.5.2", newer: false };
@@ -26,19 +26,24 @@ function Harness() {
   );
 }
 
-const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
 const mount = async () => {
   render(<Harness />);
   await settle();
+  await act(async () => { await vi.advanceTimersByTimeAsync(AUTO_CHECK_DELAY_MS); });
 };
 
 beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   localStorage.clear();
   invoke.mockReset().mockResolvedValue(NEWER);
   openUrl.mockReset().mockResolvedValue(undefined);
   copy.mockReset();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe("useUpdateCheck", () => {
   it("checks on the first launch, remembers when, and offers the new version", async () => {
@@ -76,6 +81,16 @@ describe("useUpdateCheck", () => {
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("note")).toBeNull();
     expect(screen.queryByText(/^새 버전 v/)).toBeNull();
+  });
+
+  it("waits until the first load is past before checking", async () => {
+    render(<Harness />);
+    await settle();
+    await act(async () => { await vi.advanceTimersByTimeAsync(AUTO_CHECK_DELAY_MS - 100); });
+    expect(invoke).not.toHaveBeenCalled();
+    expect((screen.getByRole("button", { name: "지금 확인" }) as HTMLButtonElement).disabled).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 
   it("never checks on its own when turned off", async () => {

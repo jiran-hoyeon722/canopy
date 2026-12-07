@@ -3,6 +3,9 @@ import { getVersion } from "@tauri-apps/api/app";
 import { useStored } from "./useBoard";
 import { checkUpdate, dueForCheck, normalizeUpdate, type UpdateInfo } from "../lib/update";
 
+// Leaves the first load (repo list, graphs) alone; the check is never urgent.
+export const AUTO_CHECK_DELAY_MS = 3000;
+
 export interface UpdateNote {
   error: boolean;
   text: string;
@@ -24,8 +27,10 @@ export function useUpdateCheck() {
   const run = useCallback(async (manual: boolean) => {
     if (busy.current) return;
     busy.current = true;
-    setChecking(true);
-    if (manual) setNote(null);
+    if (manual) {
+      setChecking(true);
+      setNote(null);
+    }
     try {
       const info = normalizeUpdate(await checkUpdate());
       if (!info) throw "업데이트 정보를 읽지 못했습니다";
@@ -36,7 +41,7 @@ export function useUpdateCheck() {
       if (manual) setNote({ error: true, text: String(e) });
     } finally {
       busy.current = false;
-      setChecking(false);
+      if (manual) setChecking(false);
     }
   }, [setSaved, setLastCheck]);
 
@@ -52,7 +57,9 @@ export function useUpdateCheck() {
   useEffect(() => {
     if (!auto || !version) return;
     const { lastCheck: last, saved: prev } = latest.current;
-    if (dueForCheck(last, Date.now()) || (prev && prev.current !== version)) void run(false);
+    if (!dueForCheck(last, Date.now()) && !(prev && prev.current !== version)) return;
+    const t = setTimeout(() => void run(false), AUTO_CHECK_DELAY_MS);
+    return () => clearTimeout(t);
   }, [auto, version, run]);
 
   const info = saved && version && saved.current === version ? saved : null;
