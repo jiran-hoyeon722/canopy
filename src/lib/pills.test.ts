@@ -82,8 +82,10 @@ describe("pill sizing in a crowded row", () => {
     expect(f.basis).toBe("0");
     expect(pill["max-width"]).toBe("max-content");
     // The name is capped at 40% of the description column (.desc is the size container), not at a fixed width.
-    expect(rule(".desc")["container-type"]).toBe("inline-size");
-    expect(rule(".pill-label")["max-width"]).toMatch(/^max\(calc\(40cqw - .*, 11ch\)$/);
+    // The cap is the tile's --pill-max (none in a narrow tile), the same width its names are cut to fit; no size
+    // container on every row, which re-resolved every row's style whenever the graph column moved.
+    expect(rule(".desc")["container-type"]).toBeUndefined();
+    expect(rule(".pill-label")["max-width"]).toBe("var(--pill-max, none)");
     // A short name holds its width; the remote's name beside it is what gives way.
     expect(rule(".pill.short > .pill-label")["flex-shrink"]).toBe("0");
     expect(rule(".pill-label")["text-overflow"]).toBe("ellipsis");
@@ -128,27 +130,49 @@ describe("pill sizing in a crowded row", () => {
 
 describe("shortenRef", () => {
   const dep = "origin/dependabot/npm_and_yarn/npm-security-678b280d76";
+  const upTo = (n: number) => (t: string) => t.length <= n;
 
   it("leaves a name that fits alone", () => {
-    expect(shortenRef("develop", 10)).toBe("develop");
-    expect(shortenRef(dep, dep.length)).toBe(dep);
+    expect(shortenRef("develop", upTo(10))).toBe("develop");
+    expect(shortenRef(dep, upTo(dep.length))).toBe(dep);
+    // Fitting by a single letter still keeps it whole: the cut follows what fits, not a letter estimate.
+    expect(shortenRef("feat/slider-commit-latest-value", upTo(31))).toBe("feat/slider-commit-latest-value");
   });
 
   it("drops inner folders, keeping the remote, the first folder and the last segment", () => {
-    expect(shortenRef(dep, 44)).toBe("origin/dependabot/…/npm-security-678b280d76");
-    expect(shortenRef(dep, 40)).toBe("origin/…/npm-security-678b280d76");
+    expect(shortenRef(dep, upTo(44))).toBe("origin/dependabot/…/npm-security-678b280d76");
+    expect(shortenRef(dep, upTo(40))).toBe("origin/…/npm-security-678b280d76");
   });
 
-  it("cuts the start of a last segment too long to keep whole", () => {
-    const s = shortenRef(dep, 20);
-    expect(s.length).toBe(20);
-    expect(s.startsWith("origin/…")).toBe(true);
-    expect(s.endsWith("678b280d76")).toBe(true);
+  it("keeps the words at the start of a last segment too long to keep whole, not its hash", () => {
+    expect(shortenRef(dep, upTo(20))).toBe("origin/…/npm-securi…");
+    // About what a 1.29x font leaves: a stub of the last segment says less than its folders, so the end is cut instead.
+    const s = shortenRef(dep, upTo(16));
+    expect(s).toBe("origin/dependab…");
+    expect(s).not.toMatch(/678b|80d76/);
+  });
+
+  it("keeps the slash before a cut last segment", () => {
+    expect(shortenRef("origin/feat/provider-sso", upTo(18))).toBe("origin/…/provider…");
+    expect(shortenRef("origin/feat/provider", upTo(16))).toBe("origin/feat/pro…");
+    expect(shortenRef("origin/feat/provider", upTo(17))).toBe("origin/…/provider");
+  });
+
+  it("marks no dropped folder in a name with only one", () => {
+    expect(shortenRef("feat/responsive-2c-files-notify", upTo(25))).toBe("feat/responsive-2c-files…");
   });
 
   it("cuts a name without folders in the middle", () => {
-    const s = shortenRef("a-very-long-branch-name-without-folders", 15);
+    const s = shortenRef("a-very-long-branch-name-without-folders", upTo(15));
     expect(s).toHaveLength(15);
     expect(s).toBe("a-very-…folders");
+  });
+
+  it("measures with the given fit, so wide letters cut sooner than narrow ones", () => {
+    const px = (t: string) => [...t].reduce((w, ch) => w + (ch === "m" || ch === "w" ? 11 : 6), 0);
+    const room = (n: number) => (t: string) => px(t) <= n;
+    expect(shortenRef("origin/main", room(71))).toBe("origin/main");
+    expect(shortenRef("origin/jiran-dotdotot/kit-raw", room(px("origin/jiran-dotdotot/kit-raw")))).toBe("origin/jiran-dotdotot/kit-raw");
+    expect(shortenRef("origin/jiran-dotdotot/kit-raw", room(110))).toBe("origin/…/kit-raw");
   });
 });

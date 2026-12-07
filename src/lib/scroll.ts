@@ -62,6 +62,16 @@ export function rowWindow(count: number, row: number, scrollTop: number, viewH: 
   return [first, Math.min(count - 1, Math.max(first, at(scrollTop + viewH) + overscan))];
 }
 
+// The rows the graph column is sized for: those on screen (near) and a screen above and below them (ahead), counted
+// past an open detail the way rowWindow counts them. Unmeasured (viewH 0), both are every row.
+export function graphRows(count: number, row: number, scrollTop: number, viewH: number, detailAfter: number, detailH: number) {
+  if (!(viewH > 0)) return { near: [0, count - 1] as [number, number], ahead: [0, count - 1] as [number, number] };
+  return {
+    near: rowWindow(count, row, scrollTop, viewH, detailAfter, detailH, 0),
+    ahead: rowWindow(count, row, scrollTop, viewH, detailAfter, detailH, Math.ceil(viewH / row)),
+  };
+}
+
 // The window plus single rows that must stay built (the focused or selected one), as sorted, merged [first, last] runs.
 export function rowRuns(count: number, [first, last]: [number, number], pinned: number[]): [number, number][] {
   const spans: [number, number][] = [...(last >= first ? [[first, last] as [number, number]] : []), ...pinned.filter((i) => i >= 0 && i < count).map((i) => [i, i] as [number, number])];

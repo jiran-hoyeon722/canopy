@@ -274,11 +274,12 @@ export interface RowColumns {
   sha: boolean;
   // How many ref pills a row shows before folding the rest into +N.
   pills: number;
-  // Letters a ref name keeps before it is cut in the middle (see shortenRef), so a pill stays within 40% of the description.
-  pillChars: number;
+  // The widest a ref name's text box (.pill-label, padding included) may be, about 40% of the description column less
+  // the icon cell, and never under about 11 letters; Infinity while the width is unknown.
+  pillPx: number;
 }
 
-export const ALL_COLUMNS: RowColumns = { date: true, author: true, sha: true, pills: 2, pillChars: Infinity };
+export const ALL_COLUMNS: RowColumns = { date: true, author: true, sha: true, pills: 2, pillPx: Infinity };
 
 const COL_GAP = 8;
 
@@ -303,14 +304,19 @@ export function graphWidth(maxLane: number, laneW: number, dotR: number): { widt
   return want > cap ? { width: cap, capped: true } : { width: want, capped: false };
 }
 const ROW_PAD_RIGHT = 10;
-// A pill's share of the description column, its icon cell, padding and borders, and a little over the average width of a letter at 13px.
+// A pill's share of the description column, and its icon cell and borders at 1x.
 const PILL_SHARE = 0.4;
-const PILL_CHROME = 31;
-const PILL_CHAR = 6.8;
-const PILL_MIN_CHARS = 16;
+const PILL_CHROME = 21;
+// Below PILL_CUT_PX a middle cut keeps too little on either side to recognize the name, so CSS cuts its end instead;
+// the cap itself never goes under PILL_FLOOR_PX, about 11 letters (origin/main).
+export const PILL_CUT_PX = 100;
+const PILL_FLOOR_PX = 88;
+const PILL_STEP = 8;
 
 // Which commit-row columns fit a tile of this width: the subject keeps a minimum, and author, then date, then sha drop out.
-export function rowColumns(width: number, graphW: number, scale = 1): RowColumns {
+// pillGraphW is the graph column the ref name cap is figured against: a width that holds while scrolling (the whole
+// log's), so the column following the lanes on screen never re-cuts every name in view.
+export function rowColumns(width: number, graphW: number, scale = 1, pillGraphW = graphW): RowColumns {
   if (!(width > 0)) return ALL_COLUMNS;
   const s = (n: number) => Math.round(n * scale);
   const room = width - ROW_PAD_RIGHT - graphW - COL_GAP;
@@ -322,14 +328,13 @@ export function rowColumns(width: number, graphW: number, scale = 1): RowColumns
     cols[k] = false;
   }
   const desc = room - used();
-  const chars = Math.floor((desc * PILL_SHARE - s(PILL_CHROME)) / (PILL_CHAR * scale));
-  // Even steps, so a tile being resized does not rebuild its rows for every letter. Below PILL_MIN_CHARS a middle cut
-  // would leave no recognizable part on either side, so the name is left to the CSS cap and its trailing ellipsis.
-  return { ...cols, pills: desc >= s(220) ? 2 : 1, pillChars: chars < PILL_MIN_CHARS ? Infinity : chars - (chars % 2) };
+  // In steps, so a tile being resized does not rebuild its rows for every px.
+  const pill = Math.floor(((desc + graphW - pillGraphW) * PILL_SHARE - s(PILL_CHROME)) / PILL_STEP) * PILL_STEP;
+  return { ...cols, pills: desc >= s(220) ? 2 : 1, pillPx: Math.max(pill, s(PILL_FLOOR_PX)) };
 }
 
 export const sameColumns = (a: RowColumns, b: RowColumns) =>
-  a.date === b.date && a.author === b.author && a.sha === b.sha && a.pills === b.pills && a.pillChars === b.pillChars;
+  a.date === b.date && a.author === b.author && a.sha === b.sha && a.pills === b.pills && a.pillPx === b.pillPx;
 
 // Room the title keeps beside the tools: a readable name, a '새 커밋 N' badge and the gaps between them.
 const TITLE_ROOM = 200;

@@ -1,5 +1,5 @@
 import {
-  memo, startTransition, useCallback, useEffect, useId, useLayoutEffect, useMemo, useOptimistic, useRef, useState,
+  memo, startTransition, useCallback, useEffect, useId, useLayoutEffect, useMemo, useOptimistic, useReducer, useRef, useState,
   type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
@@ -7,17 +7,17 @@ import { commitDiff, LOG_LIMIT, shortSha, WORKTREE, type Commit, type FileChange
 import { ancestorEdges, faintRows, laneColor, layoutRepo, maxLaneIn, straightRuns, type GraphEdge } from "../lib/graph";
 import { DETACHED, diffLogs, hasChange } from "../lib/logdiff";
 import { childRow, clampRow, isTypingTarget, parentRow } from "../lib/nav";
-import { HEAD_PILL, pillMoved, shortenRef, splitPills, toPills, type Pill } from "../lib/pills";
+import { HEAD_PILL, pillMoved, shortenRef, splitPills, textWidth, toPills, type Pill } from "../lib/pills";
 import { rangeDiff } from "../lib/range";
 import { createFrameQueue, createStagger } from "../lib/schedule";
 import { FAST_MS } from "../lib/flip";
 import { minuteClock, useClockWhile } from "../lib/clock";
 import { observeIntersection } from "../lib/intersection";
 import { canObserveSize, observeSize } from "../lib/resize";
-import { anchorSlack, anchoredScrollTop, centerScrollTop, clampMenu, glideFrom, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack, type RowLayout } from "../lib/scroll";
+import { anchorSlack, anchoredScrollTop, centerScrollTop, clampMenu, glideFrom, graphRows, revealScrollTop, rowAnchoredScrollTop, rowRuns, rowTop, rowWindow, trimSlack, type RowLayout } from "../lib/scroll";
 import { EMOJI_PRESETS, nextEmoji, type RepoLabel } from "../lib/alias";
 import { josa, particle } from "../lib/josa";
-import { ALL_COLUMNS, bodyPx, fitSpan, GRAPH_MAX_LANES, graphColumn, graphWidth, GRID_GAP, headWraps, HEAD_WRAP_H, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SUB_COLS, sizeLabel, TILE_CHROME, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
+import { ALL_COLUMNS, bodyPx, fitSpan, GRAPH_MAX_LANES, graphColumn, graphWidth, GRID_GAP, headWraps, HEAD_WRAP_H, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, PILL_CUT_PX, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SUB_COLS, sizeLabel, TILE_CHROME, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
 import type { ResizeAxis } from "../hooks/useTileResize";
 import { packedSpan } from "../hooks/usePackedGrid";
 import { highlightRanges } from "../lib/search";
@@ -184,6 +184,7 @@ interface RowContentProps {
   showRemote: boolean;
   detached: boolean;
   fit: RowColumns;
+  cutRef: (label: string, head: boolean) => string;
   color: string;
   flashRefs: Set<string>;
   terms: string[];
@@ -193,17 +194,22 @@ interface RowContentProps {
   onLess: (sha: string) => void;
 }
 
+const keepRef = (label: string) => label;
+let sansFamily = "";
+// The family ref names are set in, read once: canvas measuring takes no CSS variables.
+const pillFamily = () => (sansFamily ||= getComputedStyle(document.body).fontFamily || "sans-serif");
+
 const sameRefs = (a: Commit["refs"], b: Commit["refs"]) =>
   a === b || (a.length === b.length && a.every((r, i) => r.name === b[i].name && r.kind === b[i].kind && r.isHead === b[i].isHead));
 const sameCommit = (a: Commit, b: Commit) =>
   a === b || (a.sha === b.sha && a.subject === b.subject && a.author === b.author && a.time === b.time && sameRefs(a.refs, b.refs));
 
 // The lane-coloured icon cell, the name, and the remote's name when local and remote sit on one commit.
-function PillBody({ p, showRemote, chars = Infinity }: { p: Pill; showRemote: boolean; chars?: number }) {
+function PillBody({ p, showRemote, cutRef = keepRef }: { p: Pill; showRemote: boolean; cutRef?: (label: string, head: boolean) => string }) {
   return (
     <>
       <span className="pill-icon" aria-hidden="true"><RefIcon name={p.kind === "tag" ? "tag" : "branch"} /></span>
-      <span className="pill-label">{shortenRef(p.label, chars)}</span>
+      <span className="pill-label">{cutRef(p.label, p.isHead)}</span>
       {p.remote && showRemote && (
         <span className="pill-twin" aria-label={`${josa(p.remote, "와/과")} 같은 커밋`}><span>{p.remote.slice(0, p.remote.indexOf("/"))}</span></span>
       )}
@@ -213,7 +219,7 @@ function PillBody({ p, showRemote, chars = Infinity }: { p: Pill; showRemote: bo
 
 // What a row shows, apart from where it sits in the list: a new log brings new commit objects and shifts every index,
 // and only the rows whose own content changed should be built again.
-const RowContent = memo(function RowContent({ c, isWt, showRemote, detached, fit, color, flashRefs, terms, shaHit, nowMs, onMore, onLess }: RowContentProps) {
+const RowContent = memo(function RowContent({ c, isWt, showRemote, detached, fit, cutRef, color, flashRefs, terms, shaHit, nowMs, onMore, onLess }: RowContentProps) {
   const { shown, hidden } = splitPills(toPills(c.refs, showRemote, detached), fit.pills);
   return (
     <>
@@ -222,7 +228,7 @@ const RowContent = memo(function RowContent({ c, isWt, showRemote, detached, fit
         {shown.map((p) => (
           <span key={p.key} title={p.key === HEAD_PILL ? "분리된 HEAD: 지금 체크아웃된 커밋" : p.remote && showRemote ? `${p.label} · ${josa(p.remote, "와/과")} 같은 커밋` : p.label}
             className={`pill pill-${p.kind}${p.isHead ? " head" : ""}${p.label.length <= SHORT_PILL ? " short" : ""}${pillMoved(p, flashRefs) ? " pill-flash" : ""}`} style={{ ["--c" as string]: color }}>
-            <PillBody p={p} showRemote={showRemote} chars={fit.pillChars} />
+            <PillBody p={p} showRemote={showRemote} cutRef={cutRef} />
           </span>
         ))}
         {hidden.length > 0 && (
@@ -365,7 +371,7 @@ function RepoTileImpl({
   if (searchHidden && hiddenScroll.current === null) hiddenScroll.current = scrolledTo.current;
   searchHiddenRef.current = searchHidden;
   const [fitCols, setFitCols] = useState<RowColumns>(ALL_COLUMNS);
-  const fitInput = useRef({ graphW: 0, fontScale });
+  const fitInput = useRef({ graphW: 0, pillGraphW: 0, fontScale });
   const [headWrap, setHeadWrap] = useState(false);
   const lineRef = useRef<HTMLDivElement>(null);
   const toolsRef = useRef<HTMLDivElement>(null);
@@ -692,7 +698,7 @@ function RepoTileImpl({
     const bodyW = fresh(m.bodyW, m.bodyAt, learned.body);
     const lineW = fresh(m.lineW, m.lineAt, learned.line);
     const toolsW = m.toolsKey === key || !learned.tools.has(key) ? m.toolsW : learned.tools.get(key)!;
-    const next = rowColumns(bodyW, fitInput.current.graphW, fitInput.current.fontScale);
+    const next = rowColumns(bodyW, fitInput.current.graphW, fitInput.current.fontScale, fitInput.current.pillGraphW);
     setFitCols((cur) => (sameColumns(cur, next) ? cur : next));
     if (!line || !tools) return;
     setHeadWrap(headWraps(lineW, toolsW, fitInput.current.fontScale, gripRef.current));
@@ -706,41 +712,45 @@ function RepoTileImpl({
   // it), so a repo whose wide part is scrolled away leaves that width to the text. A lane scrolling in widens it in the
   // same render, so no line is ever cut off; it then widens for a screen above and below too, since every change
   // re-lays out the rows. Once scrolling has rested it narrows back to the rows on screen.
-  const viewSpan = viewH > 0 ? viewH : !maxed && canObserveSize() ? bodyH + (detailOpen ? detailH : 0) : 0;
-  const firstRow = Math.floor(viewTop / ROW);
-  const lastRow = Math.ceil((viewTop + viewSpan + (detailSha ? detailH : 0)) / ROW) - 1;
-  const lanesNear = viewSpan > 0 ? maxLaneIn(graph.rowLanes, firstRow, lastRow) : maxLaneIn(graph.rowLanes, 0, graph.rowLanes.length - 1);
-  const screenRows = Math.ceil(viewSpan / ROW);
-  const lanesAhead = viewSpan > 0 ? maxLaneIn(graph.rowLanes, firstRow - screenRows, lastRow + screenRows) : lanesNear;
-  const nearW = graphWidth(lanesNear, laneW, dotR).width;
-  const [heldGraphW, setHeldGraphW] = useState(0);
-  const graphW = graphColumn(heldGraphW, nearW, graphWidth(lanesAhead, laneW, dotR).width);
+  // Rows are counted the way the row window counts them, past an open detail wherever it sits.
+  const viewNow = viewH > 0 ? viewH : !maxed && canObserveSize() ? bodyH + (detailOpen ? detailH : 0) : 0;
+  const detailAfter = detailSha ? detailIdx : -1;
+  const { near: nearRows, ahead: aheadRows } = graphRows(items.length, ROW, viewTop, viewNow, detailAfter, detailH);
+  const nearW = graphWidth(maxLaneIn(graph.rowLanes, ...nearRows), laneW, dotR).width;
+  // The width last committed, kept in a ref so taking it costs no second render; only narrowing re-renders, once.
+  const heldGraphW = useRef(0);
+  const [, settleGraph] = useReducer((n: number) => n + 1, 0);
+  const graphW = graphColumn(heldGraphW.current, nearW, graphWidth(maxLaneIn(graph.rowLanes, ...aheadRows), laneW, dotR).width);
   const graphCapped = graphW >= laneW * GRAPH_MAX_LANES;
+  // The whole log's column, which the ref name cap is figured against so that it holds while scrolling.
+  const fullGraphW = useMemo(() => graphWidth(maxLaneIn(graph.rowLanes, 0, graph.rowLanes.length - 1), laneW, dotR).width, [graph, laneW, dotR]);
   const shrinkTimer = useRef(0);
   const lastScrollAt = useRef(0);
+  const nearGraphW = useRef(nearW);
   useLayoutEffect(() => {
+    heldGraphW.current = graphW;
+    nearGraphW.current = nearW;
     window.clearTimeout(shrinkTimer.current);
-    if (graphW !== heldGraphW) {
-      setHeldGraphW(graphW);
-      return;
-    }
-    if (nearW >= heldGraphW) return;
+    if (nearW >= graphW) return;
     const settle = () => {
       const wait = lastScrollAt.current + GRAPH_SHRINK_MS - performance.now();
       if (wait > 0) shrinkTimer.current = window.setTimeout(settle, wait);
-      else setHeldGraphW(nearW);
+      else {
+        heldGraphW.current = nearGraphW.current;
+        settleGraph();
+      }
     };
     shrinkTimer.current = window.setTimeout(settle, GRAPH_SHRINK_MS);
     return () => window.clearTimeout(shrinkTimer.current);
-  }, [graphW, nearW, heldGraphW]);
+  }, [graphW, nearW]);
   // The tools a tile shows, which decide their width.
   const toolSet = [fontScale, maxed, !!onPathFilter, !!onLabel, !!onTerminal, !maxed && onResize ? (customW || customH ? "custom" : size) : ""].join("|");
   const toolsKey = useRef(toolSet);
   toolsKey.current = toolSet;
   useLayoutEffect(() => {
-    fitInput.current = { graphW, fontScale };
+    fitInput.current = { graphW, pillGraphW: fullGraphW, fontScale };
     measureCols();
-  }, [graphW, fontScale, hasGrip, maxed, customW, customH, toolSet, measureCols]);
+  }, [graphW, fullGraphW, fontScale, hasGrip, maxed, customW, customH, toolSet, measureCols]);
   // The row window follows the scroll offset last seen (a scroll event, or a scroll set from code) and the height the
   // ResizeObserver reported; `read` takes the offset from the body instead, for a restored position the browser may clamp.
   const syncView = useCallback((read = false) => {
@@ -1172,9 +1182,21 @@ function RepoTileImpl({
   // An odd stroke width sits on a half pixel so its edges stay on whole pixels.
   const lx = (lane: number) => laneW * (lane + 1) + (strokeW % 2) / 2;
   const fit = fitCols;
+  const dense = ROW < baseRow;
+  // A ref name that would overflow its cap is cut in the middle by the width its text really takes (as measured by a
+  // canvas, in the font it is set in); where nothing can be measured, CSS's trailing ellipsis is left to cut it.
+  const cutRef = useMemo(() => {
+    if (!(fit.pillPx >= PILL_CUT_PX * fontScale) || !Number.isFinite(fit.pillPx)) return keepRef;
+    const size = (dense ? 12 : 13) * fontScale;
+    const room = fit.pillPx - 9 * fontScale - 1;
+    return (label: string, head: boolean) => {
+      const font = `${head ? 600 : 400} ${size}px ${pillFamily()}`;
+      return shortenRef(label, (t) => (textWidth(t, font) ?? 0) <= room);
+    };
+  }, [fit.pillPx, fontScale, dense]);
   const stacked = !fit.date && !fit.author;
   // The text columns grow with 글자 크기 so their text keeps fitting; the graph column keeps its lane geometry.
-  const cols = [`${graphW}px`, "minmax(0,1fr)", fit.date && px(92), fit.author && px(72), fit.sha && px(62)].filter(Boolean).join(" ");
+  const cols = ["var(--graph-w)", "minmax(0,1fr)", fit.date && px(92), fit.author && px(72), fit.sha && px(62)].filter(Boolean).join(" ");
   // '그래프' needs about 32px of text past the 10px padding; a one- or two-lane column leaves the header blank instead of wrapping it.
   const graphLabel = graphW >= 10 + Math.round(32 * fontScale);
 
@@ -1200,7 +1222,7 @@ function RepoTileImpl({
     const dels = list.reduce((n, f) => n + (f.deletions ?? 0), 0);
     const label = rangeLabel(aSha, bSha);
     return (
-      <div className={`detail${stacked ? " stacked" : ""}`} style={{ marginLeft: stacked ? 24 : graphW, height: detailH - 8 }}>
+      <div className={`detail${stacked ? " stacked" : ""}`} style={{ marginLeft: stacked ? 24 : "var(--graph-w)", height: detailH - 8 }}>
         <div className="detail-meta">
           <div className="detail-title">{r ? `범위 ${endLabel(r.from)} … ${endLabel(r.to)} · 커밋 ${r.shas.size}개` : b ? `${label} 비교` : a.subject}</div>
           <dl>
@@ -1320,7 +1342,7 @@ function RepoTileImpl({
         }}
         onBlur={() => hideMore(c.sha)}
       >
-        <RowContent c={c} isWt={isWt} showRemote={showRemote} detached={detached} fit={fit} color={color} flashRefs={c.refs.length ? flashRefs : NO_FLASH}
+        <RowContent c={c} isWt={isWt} showRemote={showRemote} detached={detached} fit={fit} cutRef={cutRef} color={color} flashRefs={c.refs.length ? flashRefs : NO_FLASH}
           terms={terms} shaHit={shaHit} nowMs={fit.date ? nowMs : 0} onMore={showMore} onLess={hideMore} />
       </div>
     );
@@ -1330,9 +1352,8 @@ function RepoTileImpl({
   // A maxed body grows to fit and .main scrolls instead, so its window covers every row; maxed tiles are left unwindowed on purpose.
   // Until the observer has reported, a sized body is as tall as its style says, so a tile that mounts with its log
   // already loaded builds a window, not all 200 rows, for the one commit before the measurement.
-  const viewNow = viewH > 0 ? viewH : !maxed && canObserveSize() ? bodyH + (detailOpen ? detailH : 0) : 0;
   const win: [number, number] = viewNow > 0
-    ? rowWindow(items.length, ROW, viewTop, viewNow, detailSha ? detailIdx : -1, detailH, OVERSCAN)
+    ? rowWindow(items.length, ROW, viewTop, viewNow, detailAfter, detailH, OVERSCAN)
     : [0, items.length - 1];
   // Rows that hold focus, the roving tab stop, a selection, the menu or a search target stay built when scrolled away.
   const pinned = [activeSha, focusSha, sel.a, sel.b, menu?.sha, activeMatch, revealSha].map((sha) => (sha ? indexOf.get(sha) ?? -1 : -1));
@@ -1439,7 +1460,7 @@ function RepoTileImpl({
         );
       });
       return (
-        <svg className={`graph${graphCapped ? " capped" : ""}`} width={graphW} height={h}>
+        <svg className="graph" height={h}>
           {straight}
           {curved}
           {dots}
@@ -1448,7 +1469,7 @@ function RepoTileImpl({
       );
     };
     // A live update re-renders the tile a few times over (flashes, pills); the graph only changes with what it draws.
-    const deps = [graph, items, spans.flat().join(), detailIdx, hot, ROW, sel.a, sel.b, faint, range, search, graphW, graphCapped, e];
+    const deps = [graph, items, spans.flat().join(), detailIdx, hot, ROW, sel.a, sel.b, faint, range, search, e];
     const cached = graphCache.current.get(s);
     const svg = cached && cached.deps.every((d, k) => Object.is(d, deps[k])) ? cached.svg : buildGraph();
     graphCache.current.set(s, { deps, svg });
@@ -1524,6 +1545,8 @@ function RepoTileImpl({
       data-span-max={customW ? colSpan : gridCols * SUB_COLS}
       style={{
         ["--row-h" as string]: `${ROW}px`,
+        ["--graph-w" as string]: `${graphW}px`,
+        ...(Number.isFinite(fit.pillPx) ? { ["--pill-max" as string]: `${fit.pillPx}px` } : {}),
         ...(maxed ? {} : {
           ["--col-span" as string]: colSpan, ["--body-h" as string]: `${bodyH}px`, ["--detail-h" as string]: `${detailOpen ? detailH : 0}px`,
           gridColumn: "var(--pack-col, auto) / span var(--pack-span, var(--col-span))",
@@ -1531,7 +1554,7 @@ function RepoTileImpl({
           containIntrinsicSize: `auto ${bodyH + chromeH - 2}px`,
         }),
       }}
-      className={`tile size-${size}${customH ? " sized" : ""}${ROW < baseRow ? " dense" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${seen ? " seen" : ""}`}
+      className={`tile size-${size}${customH ? " sized" : ""}${dense ? " dense" : ""}${graphCapped ? " graph-capped" : ""}${maxed ? " maxed" : ""}${offscreenMark ? " changed" : ""}${seen ? " seen" : ""}`}
       onPointerDown={acknowledge} onKeyDownCapture={acknowledge} onKeyDown={onTileKey}>
       <header className="tile-head">
         <div ref={lineRef} className={`tile-line${headWrap ? " wrap" : ""}`}>

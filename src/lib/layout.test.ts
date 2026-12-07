@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   bodyPx, clampBody, dropSide, MAX_BODY, mergeOrder, MIN_BODY, MIN_SPAN, moveBy, moveTo, nextSize, normalizeCustom, normalizePaths, normalizeSizes,
-  fitSpan, packSpan, packTiles, resolveTile, restackTiles, rowColumns, sameColumns, graphColumn, graphWidth, GRAPH_MAX_LANES, sameOrder, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, headWraps,
+  fitSpan, packSpan, packTiles, resolveTile, restackTiles, rowColumns, sameColumns, graphColumn, graphWidth, GRAPH_MAX_LANES, PILL_CUT_PX, sameOrder, snapSpan, stepTile, SUB_COLS, tileSpan, withCustom, ALL_COLUMNS, MIN_TILE_PX, minSpan, headWraps,
 } from "./layout";
 
 describe("moveTo", () => {
@@ -288,17 +288,24 @@ describe("rowColumns", () => {
     expect(rowColumns(500, 42).author).toBe(true);
   });
 
-  it("lets a ref name keep letters for about 40% of the description column", () => {
+  it("caps a ref name at about 40% of the description column, in steps", () => {
     const wide = rowColumns(1160, 42);
     const narrow = rowColumns(800, 42);
-    expect(wide.pillChars).toBeGreaterThan(narrow.pillChars);
-    expect(wide.pillChars % 2).toBe(0);
-    // 1160 - 10 - 42 - 8 - (92 + 72 + 62 + 24) = 850px of description; 40% of it, less the icon cell, at 6.8px a letter.
-    expect(wide.pillChars).toBe(44);
-    // Too narrow for a middle cut to keep both ends readable: CSS cuts the end instead.
-    expect(rowColumns(232, 28).pillChars).toBe(Infinity);
-    expect(rowColumns(560, 60).pillChars).toBe(Infinity);
-    expect(sameColumns(wide, { ...wide, pillChars: wide.pillChars + 2 })).toBe(false);
+    expect(wide.pillPx).toBeGreaterThan(narrow.pillPx);
+    // 1160 - 10 - 42 - 8 - (92 + 72 + 62 + 24) = 850px of description; 40% of it, less the icon cell and borders.
+    expect(wide.pillPx).toBe(312);
+    expect(wide.pillPx % 8).toBe(0);
+    // A narrow tile still keeps about 11 letters (origin/main) of a name; the tile leaves it to CSS to cut the end.
+    expect(rowColumns(232, 28).pillPx).toBe(88);
+    expect(rowColumns(232, 28).pillPx).toBeLessThan(PILL_CUT_PX);
+    expect(rowColumns(232, 28, 18 / 14).pillPx).toBe(113);
+    expect(sameColumns(wide, { ...wide, pillPx: wide.pillPx + 8 })).toBe(false);
+  });
+
+  it("keeps the ref name cap while the graph column follows the scroll", () => {
+    // The cap is figured against the whole log's column, so the column narrowing or widening on screen does not move it.
+    expect(rowColumns(1160, 42, 1, 128).pillPx).toBe(rowColumns(1160, 128, 1, 128).pillPx);
+    expect(rowColumns(1160, 42, 1, 128).pillPx).toBeLessThan(rowColumns(1160, 42).pillPx);
   });
 });
 

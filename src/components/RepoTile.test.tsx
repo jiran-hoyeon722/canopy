@@ -734,10 +734,15 @@ describe("RepoTile P2 interactions", () => {
     };
     const cols = (c: HTMLElement) => (c.querySelector(".head-row") as HTMLElement).style.gridTemplateColumns.split(" ");
     const view = render(<RepoTile {...props} rowH={26} fontScale={1} log={state(base)} />);
-    const [graph1, ...rest1] = cols(view.container);
+    const graphW = (c: HTMLElement) => (c.querySelector(".tile") as HTMLElement).style.getPropertyValue("--graph-w");
+    const [first1, ...rest1] = cols(view.container);
+    // Every row takes the graph column from the tile, so a column that follows the scroll writes no row's style.
+    expect(first1).toBe("var(--graph-w)");
+    const graph1 = graphW(view.container);
     expect(rest1.slice(-3)).toEqual(["92px", "72px", "62px"]);
     view.rerender(<RepoTile {...props} rowH={33} fontScale={18 / 14} log={state(base)} />);
-    const [graph2, ...rest2] = cols(view.container);
+    const [, ...rest2] = cols(view.container);
+    const graph2 = graphW(view.container);
     // One lane: the dot at laneW plus its radius and a 4px tail (17 + 4.5 + 4, then 22 + 5.5 + 4), rounded up.
     expect([graph1, graph2]).toEqual(["26px", "32px"]);
     expect(rest2.slice(-3)).toEqual(["118px", "93px", "80px"]);
