@@ -147,31 +147,36 @@ fn stamp(path: &Path) -> Stamp {
 }
 
 // The repo's own config files, found without running git: `config` in the common dir and a linked worktree's `config.worktree`.
-fn local_config_files(repo: &Path) -> Vec<PathBuf> {
+// Also returns this worktree's HEAD, which decides whether an `includeIf.onbranch:` file is read.
+fn local_config_files(repo: &Path) -> (Vec<PathBuf>, PathBuf) {
     let dot_git = repo.join(".git");
     let git_dir = if dot_git.is_dir() { dot_git } else { linked_git_dir(repo).unwrap_or(dot_git) };
     let common = fs::read_to_string(git_dir.join("commondir")).ok().map(|c| git_dir.join(c.trim())).unwrap_or_else(|| git_dir.clone());
-    vec![common.join("config"), git_dir.join("config.worktree")]
+    (vec![common.join("config"), git_dir.join("config.worktree")], git_dir.join("HEAD"))
 }
 
 // Filter drivers named in the repo's own config (and the files it includes). The user's global and system ones (git-lfs)
 // are trusted and keep working, so status does not count LFS files as changed.
-fn parse_untrusted_filters(listing: &str) -> (Vec<String>, Vec<PathBuf>) {
+// Also returns the files to watch and whether any include is conditional.
+fn parse_untrusted_filters(repo: &Path, listing: &str) -> (Vec<String>, Vec<PathBuf>, bool) {
     let mut names = Vec::new();
     let mut files = Vec::new();
+    let mut conditional = false;
     let parts: Vec<&str> = listing.split('\0').collect();
     for rec in parts.chunks_exact(3) {
         let [scope, origin, kv] = [rec[0], rec[1], rec[2]];
         if scope != "local" && scope != "worktree" {
             continue;
         }
-        let origin = origin.strip_prefix("file:").map(PathBuf::from);
+        // `git -C repo` prints the repo's own files relative to it (`file:.git/config`); the app's cwd is elsewhere.
+        let origin = origin.strip_prefix("file:").map(|o| repo.join(o));
         let (key, value) = kv.split_once('\n').unwrap_or((kv, ""));
         let key = key.to_ascii_lowercase();
         if let Some(name) = key.strip_prefix("filter.").and_then(|k| k.rsplit_once('.')).map(|(n, _)| n) {
             // Section names keep their case in git; the lowercased key only decides what kind of entry this is.
             names.push(kv[7..7 + name.len()].to_string());
         }
+        conditional |= key.starts_with("includeif.");
         if key == "include.path" || (key.starts_with("includeif.") && key.ends_with(".path")) {
             let target = match value.strip_prefix("~/") {
                 Some(rest) => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest)),
@@ -189,7 +194,7 @@ fn parse_untrusted_filters(listing: &str) -> (Vec<String>, Vec<PathBuf>) {
     names.dedup();
     files.sort();
     files.dedup();
-    (names, files)
+    (names, files, conditional)
 }
 
 // One `git config` read per repo until one of its config files changes, instead of one before every status.
@@ -202,7 +207,9 @@ fn untrusted_filters(repo: &Path) -> Result<Vec<String>, String> {
         }
     }
     // Stamped before the read: a write that lands during it makes the next call read again.
-    let mut files: Vec<(PathBuf, Stamp)> = local_config_files(repo).into_iter().map(|p| { let s = stamp(&p); (p, s) }).collect();
+    let (own, head) = local_config_files(repo);
+    let head_stamp = stamp(&head);
+    let mut files: Vec<(PathBuf, Stamp)> = own.into_iter().map(|p| { let s = stamp(&p); (p, s) }).collect();
     #[cfg(test)]
     SPAWNED.with(|n| n.set(n.get() + 1));
     let out = git_cmd(repo)
@@ -212,7 +219,11 @@ fn untrusted_filters(repo: &Path) -> Result<Vec<String>, String> {
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
-    let (names, more) = parse_untrusted_filters(&String::from_utf8_lossy(&out.stdout));
+    let (names, more, conditional) = parse_untrusted_filters(repo, &String::from_utf8_lossy(&out.stdout));
+    if conditional {
+        // A checkout can switch an `onbranch:` include on without touching any config file; HEAD changes instead.
+        files.push((head, head_stamp));
+    }
     for p in more {
         if !files.iter().any(|(f, _)| *f == p) {
             let s = stamp(&p);
@@ -561,7 +572,8 @@ pub fn diff(path: &str, sha: &str, compare_to: Option<&str>) -> Result<Vec<FileC
         args.extend_from_slice(extra);
         args.extend_from_slice(&range);
         let mut cmd = git_cmd(&repo);
-        cmd.envs(filter_env.iter().cloned());
+        // missing_blobs reads git's stderr, which a translated catalog would reword.
+        cmd.envs(filter_env.iter().cloned()).env("LC_ALL", "C");
         git_with(cmd, &args)
     };
 
@@ -1368,7 +1380,7 @@ mod tests {
         sh(&repo, &["config", "filter.evil.clean", &evil]);
         fs::write(repo.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
         // Same size, new content: status must hash the file, so it would run the clean filter.
-        fs::write(repo.join("b.txt"), "feature\nCHANGED\n").unwrap();
+        fs::write(repo.join("b.txt"), "featurX\n").unwrap();
         sh(&repo, &["status", "--porcelain"]);
         assert!(marker.exists(), "precondition: plain git status runs the clean filter");
         fs::remove_file(&marker).unwrap();
@@ -1411,17 +1423,61 @@ mod tests {
     fn only_the_repos_own_filter_drivers_are_untrusted() {
         let listing = [
             "global\0file:/home/u/.gitconfig\0filter.lfs.process\ngit-lfs filter-process",
-            "local\0file:/r/.git/config\0filter.Evil.Name.clean\nsh -c x",
-            "local\0file:/r/.git/config\0include.path\n../extra.cfg",
-            "local\0file:/r/extra.cfg\0filter.inc.smudge\nx",
-            "worktree\0file:/r/.git/config.worktree\0filter.wt.process\nx",
+            "local\0file:.git/config\0filter.Evil.Name.clean\nsh -c x",
+            "local\0file:.git/config\0include.path\n../extra.cfg",
+            "local\0file:.git/../extra.cfg\0filter.inc.smudge\nx",
+            "worktree\0file:.git/config.worktree\0filter.wt.process\nx",
             "command\0command line:\0filter.cli.clean\n",
             "",
         ].join("\0");
-        let (names, files) = parse_untrusted_filters(&listing);
+        let (names, files, conditional) = parse_untrusted_filters(Path::new("/r"), &listing);
         assert_eq!(names, vec!["Evil.Name", "inc", "wt"]);
         let files: Vec<&str> = files.iter().map(|p| p.to_str().unwrap()).collect();
-        assert_eq!(files, vec!["/r/.git/../extra.cfg", "/r/.git/config", "/r/.git/config.worktree", "/r/extra.cfg"]);
+        assert_eq!(files, vec!["/r/.git/../extra.cfg", "/r/.git/config", "/r/.git/config.worktree"]);
+        assert!(!conditional);
+        let (_, _, conditional) = parse_untrusted_filters(Path::new("/r"), "local\0file:.git/config\0includeif.onbranch:x.path\n/c.cfg\0");
+        assert!(conditional);
+    }
+
+    #[test]
+    fn editing_an_included_config_file_drops_the_cached_filter_names() {
+        let repo = fixture();
+        let root = repo.parent().unwrap();
+        let path = repo.to_str().unwrap();
+        let marker = root.join("INC_RAN");
+        let evil = marker_script(root, &marker);
+        sh(&repo, &["config", "include.path", "../extra.cfg"]);
+        fs::write(repo.join("extra.cfg"), "[core]\n").unwrap();
+        fs::write(repo.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+        fingerprint(path).unwrap();
+        fs::write(repo.join("extra.cfg"), format!("[filter \"evil\"]\n\tclean = {evil}\n")).unwrap();
+        fs::write(repo.join("b.txt"), "featurX\n").unwrap();
+        fingerprint(path).unwrap();
+        assert!(!marker.exists(), "a filter from an edited include file ran");
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_checkout_that_turns_on_an_onbranch_include_drops_the_cached_filter_names() {
+        let repo = fixture();
+        let root = repo.parent().unwrap();
+        let path = repo.to_str().unwrap();
+        let marker = root.join("ONB_RAN");
+        let evil = marker_script(root, &marker);
+        let cfg = root.join("onb.cfg");
+        fs::write(&cfg, format!("[filter \"evil\"]\n\tclean = {evil}\n")).unwrap();
+        sh(&repo, &["config", "includeIf.onbranch:zzz.path", cfg.to_str().unwrap()]);
+        fs::write(repo.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+        fingerprint(path).unwrap();
+        sh(&repo, &["checkout", "-q", "-b", "zzz"]);
+        let _ = fs::remove_file(&marker);
+        // Same size, so status has to hash the file through the clean filter.
+        fs::write(repo.join("b.txt"), "featurX\n").unwrap();
+        fingerprint(path).unwrap();
+        assert!(!marker.exists(), "an onbranch include's filter ran");
+        sh(&repo, &["status", "--porcelain"]);
+        assert!(marker.exists(), "precondition: plain git status on zzz runs the included filter");
+        fs::remove_dir_all(root).ok();
     }
 
     #[test]
