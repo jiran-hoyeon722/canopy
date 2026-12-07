@@ -1,5 +1,5 @@
 import {
-  memo, startTransition, useCallback, useEffect, useId, useLayoutEffect, useMemo, useOptimistic, useRef, useState,
+  createContext, memo, startTransition, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useOptimistic, useRef, useState,
   type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
@@ -20,7 +20,7 @@ import { josa, particle } from "../lib/josa";
 import { ALL_COLUMNS, AUTHOR_COL, bodyPx, DATE_COL, fitSpan, GRID_GAP, headWraps, HEAD_WRAP_H, HEIGHT_STEP, MAX_BODY, MIN_BODY, MIN_SPAN, nextSize, packSpan, SHORT_PILL, ROW_PX, rowColumns, sameColumns, SHA_COL, SUB_COLS, sizeLabel, TILE_CHROME, type CustomPatch, type RowColumns, type TileSize } from "../lib/layout";
 import type { ResizeAxis } from "../hooks/useTileResize";
 import { packedSpan } from "../hooks/usePackedGrid";
-import { highlightRanges } from "../lib/search";
+import { highlightRanges, type TileHits } from "../lib/search";
 import { formatCommitAgo, formatFull } from "../lib/time";
 import type { LogState } from "../hooks/useBoard";
 import { Icon, RefIcon } from "./Icon";
@@ -82,10 +82,7 @@ export interface DiffRequest {
   source?: { repo: string; sha: string; compareTo: string | null };
 }
 
-export interface TileSearch {
-  shas: Set<string>;
-  terms: string[];
-}
+export type TileSearch = TileHits;
 
 interface Props {
   repo: RepoInfo;
@@ -279,12 +276,35 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
   return <>{out}</>;
 }
 
+interface RowView {
+  top: number;
+  set: ((top: number) => void) | null;
+}
+
+// The tile's search hits reach its rows through context, so a keystroke re-renders the rows of the tiles on screen
+// and nothing of the tiles away from it, whose rows are not built.
+const SearchHits = createContext<TileSearch | null>(null);
+
+// Owns the scroll offset the row window is cut at, so crossing a row while scrolling re-renders the rows and their
+// graph but not the tile's header, tools and bars around them.
+function RowWindow({ view, render }: { view: RowView; render: (viewTop: number, search: TileSearch | null) => ReactNode }) {
+  const [viewTop, setViewTop] = useState(view.top);
+  const search = useContext(SearchHits);
+  useLayoutEffect(() => {
+    view.set = setViewTop;
+    return () => {
+      view.set = null;
+    };
+  }, [view]);
+  return render(viewTop, search);
+}
+
 function RepoTileImpl({
-  repo, label, onLabel, log, maxed, showRemote, freshCount, periodic, fetching, fetchError, search, activeMatch, hidden: searchHidden = false, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
+  repo, label, onLabel, log, maxed, showRemote, freshCount, periodic, fetching, fetchError, activeMatch, hidden: searchHidden = false, seen, muteMerges = false, muteNonAncestors = false, rowH = BASE_ROW, fontScale = 1,
   onPathFilter, onToggleMax, onMarkSeen, onRefresh, onFetch, onOpenDiff, onVisible, onChange, onSettled,
   size = "normal", colSpan = SUB_COLS, bodyH: givenBodyH = bodyPx(VISIBLE_ROWS), gridCols = 1, minColSpan = MIN_SPAN, customW, customH, onDragStart, onMove, onResize,
   onResizeStart, onResizeFree, onTerminal,
-}: Props) {
+}: Omit<Props, "search">) {
   const [sel, setSel] = useState<Selection>({ a: null, b: null });
   const [files, setFiles] = useState<{ key: string; data?: FileChange[]; error?: string } | null>(null);
   const [menu, setMenu] = useState<{ sha: string; x: number; y: number } | null>(null);
@@ -306,8 +326,9 @@ function RepoTileImpl({
   const [morePop, setMorePop] = useState<{ sha: string; pills: Pill[]; color: string; left: number; top: number } | null>(null);
   const [shownFresh, setShownFresh] = useOptimistic(freshCount);
   const [filterDraft, setFilterDraft] = useState<string | null>(null);
-  // The body's scrollTop (rounded down to a row, so scrolling within a row does not re-render) and height; 0 until measured.
-  const [viewTop, setViewTop] = useState(0);
+  // The body's scrollTop, rounded down to a row so scrolling within a row does not re-render; RowWindow holds it as state.
+  const view = useRef<RowView>({ top: 0, set: null }).current;
+  // The body's height; 0 until measured.
   const [viewH, setViewH] = useState(0);
   const [revealSha, setRevealSha] = useState<string | null>(null);
   const [headNote, setHeadNote] = useState<{ text: string; id: number } | null>(null);
@@ -439,7 +460,7 @@ function RepoTileImpl({
     [items, data?.head, muteMerges, muteNonAncestors],
   );
   // One rule for the row text and its dot: whatever the user picked or searched for stays at full strength.
-  const isFaint = (sha: string) =>
+  const isFaint = (sha: string, search: TileSearch | null) =>
     faint.has(sha) && sha !== sel.a && sha !== sel.b && !range?.shas.has(sha) && !search?.shas.has(sha);
 
   const selExists = !!sel.a && bySha.has(sel.a);
@@ -727,9 +748,10 @@ function RepoTileImpl({
     if (!el || searchHiddenRef.current) return;
     const live = canObserveSize();
     if (read || !live) scrolledTo.current = el.scrollTop;
-    setViewTop(Math.floor(scrolledTo.current / rowPx.current) * rowPx.current);
+    view.top = Math.floor(scrolledTo.current / rowPx.current) * rowPx.current;
+    view.set?.(view.top);
     if (!live) setViewH(el.clientHeight);
-  }, []);
+  }, [view]);
   useEffect(() => {
     const body = bodyRef.current;
     const line = lineRef.current;
@@ -1295,7 +1317,7 @@ function RepoTileImpl({
   // (into the bottom of the row, along the detail, out of the top of the next row) so the detail can animate its height.
   const crosses = (e: GraphEdge) => detailIdx >= 0 && e.fromRow === detailIdx && e.toRow === detailIdx + 1 && e.toRow < items.length;
 
-  const renderRow = (c: Commit, i: number) => {
+  const renderRow = (c: Commit, i: number, search: TileSearch | null) => {
     const isWt = c.sha === WORKTREE;
     const cls = c.sha === sel.a ? "on" : c.sha === sel.b ? "cmp" : range?.shas.has(c.sha) ? "rng" : !isWt && i - freshFrom < freshCount ? "fresh" : "";
     const flashRow = flashRows[c.sha];
@@ -1321,7 +1343,7 @@ function RepoTileImpl({
         aria-posinset={i + 1}
         aria-selected={c.sha === sel.a || c.sha === sel.b}
         title={isWt ? undefined : `${formatFull(c.time)} · ${c.author}\n${c.subject}`}
-        className={`grow-row commit-row ${cls}${isFaint(c.sha) ? " faint" : ""}${hit ? " match" : ""}${hit && c.sha === activeMatch ? " match-active" : ""}${flashRow ? (flashRow.enter ? " row-new" : " row-hi") : ""}`}
+        className={`grow-row commit-row ${cls}${isFaint(c.sha, search) ? " faint" : ""}${hit ? " match" : ""}${hit && c.sha === activeMatch ? " match-active" : ""}${flashRow ? (flashRow.enter ? " row-new" : " row-hi") : ""}`}
         style={{ gridTemplateColumns: cols, ...(delay ? { animationDelay: `${delay}ms` } : undefined) }}
         onClick={pick(c.sha)}
         onContextMenu={openMenu(c.sha)}
@@ -1349,14 +1371,13 @@ function RepoTileImpl({
   // Until the observer has reported, a sized body is as tall as its style says, so a tile that mounts with its log
   // already loaded builds a window, not all 200 rows, for the one commit before the measurement.
   const viewNow = viewH > 0 ? viewH : !maxed && canObserveSize() ? bodyH + (detailOpen ? detailH : 0) : 0;
-  const win: [number, number] = viewNow > 0
-    ? rowWindow(items.length, ROW, viewTop, viewNow, detailSha ? detailIdx : -1, detailH, OVERSCAN)
-    : [0, items.length - 1];
   // Rows that hold focus, the roving tab stop, a selection, the menu or a search target stay built when scrolled away.
   const pinned = [activeSha, focusSha, sel.a, sel.b, menu?.sha, activeMatch, revealSha].map((sha) => (sha ? indexOf.get(sha) ?? -1 : -1));
-  const built = rowRuns(items.length, win, pinned);
+  const builtAt = (viewTop: number) => rowRuns(items.length, viewNow > 0
+    ? rowWindow(items.length, ROW, viewTop, viewNow, detailSha ? detailIdx : -1, detailH, OVERSCAN)
+    : [0, items.length - 1], pinned);
 
-  const renderSegment = (s: number, e: number) => {
+  const renderSegment = (s: number, e: number, built: [number, number][], search: TileSearch | null) => {
     const h = (e - s + 1) * ROW;
     const ly = (row: number) => (row - s) * ROW + ROW / 2;
     const spans = built.flatMap(([a, b]): [number, number][] => (a > e || b < s ? [] : [[Math.max(a, s), Math.min(b, e)]]));
@@ -1466,7 +1487,7 @@ function RepoTileImpl({
       );
     };
     // A live update re-renders the tile a few times over (flashes, pills); the graph only changes with what it draws.
-    const deps = [graph, items, spans.flat().join(), detailIdx, hot, ROW, sel.a, sel.b, faint, range, search, graphW, e];
+    const deps = [graph, items, spans.flat().join(), detailIdx, hot, ROW, sel.a, sel.b, graphW, e];
     const cached = graphCache.current.get(s);
     const svg = cached && cached.deps.every((d, k) => Object.is(d, deps[k])) ? cached.svg : buildGraph();
     graphCache.current.set(s, { deps, svg });
@@ -1478,7 +1499,7 @@ function RepoTileImpl({
       </div>,
       ...spans.flatMap(([a, b], k) => {
         const from = k ? spans[k - 1][1] + 1 : s;
-        return [...(a > from ? [gap(from, a)] : []), ...items.slice(a, b + 1).map((c, j) => renderRow(c, a + j))];
+        return [...(a > from ? [gap(from, a)] : []), ...items.slice(a, b + 1).map((c, j) => renderRow(c, a + j, search))];
       }),
       ...(spans.length ? (spans[spans.length - 1][1] < e ? [gap(spans[spans.length - 1][1] + 1, e + 1)] : []) : [gap(s, e + 1)]),
     ];
@@ -1492,6 +1513,19 @@ function RepoTileImpl({
     : detailIdx >= 0 && detailIdx < items.length - 1
       ? [[0, detailIdx], [detailIdx + 1, items.length - 1]]
       : [[0, items.length - 1]];
+
+  const renderRows = (viewTop: number, search: TileSearch | null) => {
+    const built = builtAt(viewTop);
+    return (
+      <>
+        {/* The listbox owns the rows by id: in the DOM they share a parent with the detail, whose file buttons a listbox may not contain. */}
+        <div role="listbox" aria-label={`${repo.name} 커밋`} aria-owns={built.flatMap(([a, b]) => items.slice(a, b + 1).map((c) => rowId(c.sha))).join(" ")} />
+        <div ref={rowsRef} className="rows" onKeyDown={onListKey}>
+          {segments.flatMap(([s, e], k) => [...renderSegment(s, e, built, search), ...(k === 0 ? [renderDetailWrap()] : [])])}
+        </div>
+      </>
+    );
+  };
 
   const renderDetailWrap = () => {
     if (!detailSha) return null;
@@ -1742,15 +1776,7 @@ function RepoTileImpl({
         {!data && log?.error && <p className="error pad">{log.error}</p>}
         {((firstLoad && skeleton) || (items.length > 0 && !near)) && <Skeleton cols={cols} shimmer={firstLoad} />}
         {data && items.length === 0 && <p className="hint pad">{pathFilter ? "이 경로를 바꾼 커밋이 없습니다." : "아직 커밋이 없습니다."}</p>}
-        {items.length > 0 && near && (
-          <>
-            {/* The listbox owns the rows by id: in the DOM they share a parent with the detail, whose file buttons a listbox may not contain. */}
-            <div role="listbox" aria-label={`${repo.name} 커밋`} aria-owns={built.flatMap(([a, b]) => items.slice(a, b + 1).map((c) => rowId(c.sha))).join(" ")} />
-            <div ref={rowsRef} className="rows" onKeyDown={onListKey}>
-              {segments.flatMap(([s, e], k) => [...renderSegment(s, e), ...(k === 0 ? [renderDetailWrap()] : [])])}
-            </div>
-          </>
-        )}
+        {items.length > 0 && near && <RowWindow view={view} render={renderRows} />}
       </div>
 
       {/* Mounted empty so screen readers announce the text when it appears. */}
@@ -1845,4 +1871,12 @@ function RepoTileImpl({
   );
 }
 
-export const RepoTile = memo(RepoTileImpl);
+const Tile = memo(RepoTileImpl);
+
+export const RepoTile = memo(function RepoTile({ search = null, ...props }: Props) {
+  return (
+    <SearchHits.Provider value={search}>
+      <Tile {...props} />
+    </SearchHits.Provider>
+  );
+});

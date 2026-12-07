@@ -9,12 +9,24 @@ import { commit, repoLog } from "../lib/fixtures";
 import { GRID_GAP, packSpan, TILE_CHROME } from "../lib/layout";
 import { EASE_STD, FLIP_MS, SETTLE_MS } from "../lib/flip";
 import { formatCommitAgo } from "../lib/time";
+import { Icon } from "./Icon";
+import { straightRuns } from "../lib/graph";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("../lib/time", async (load) => {
   const real = await load<typeof import("../lib/time")>();
   return { ...real, formatCommitAgo: vi.fn(real.formatCommitAgo) };
+});
+
+vi.mock("../lib/graph", async (load) => {
+  const real = await load<typeof import("../lib/graph")>();
+  return { ...real, straightRuns: vi.fn(real.straightRuns) };
+});
+
+vi.mock("./Icon", async (load) => {
+  const real = await load<typeof import("./Icon")>();
+  return { ...real, Icon: vi.fn(real.Icon) };
 });
 
 const invokeMock = vi.mocked(invoke);
@@ -409,6 +421,33 @@ describe("RepoTile header, pills and search", () => {
     expect(row("두 번째 커밋").className).toContain("match");
     expect(row("세 번째 커밋").className).not.toContain("match");
     expect(row("두 번째 커밋").querySelector("mark")?.textContent).toBe("두 번째");
+  });
+
+  it("marks a refined search in the rows without rendering the tile's header again", () => {
+    const log = state(base);
+    const { props, view } = setup(log);
+    const headerRenders = () => vi.mocked(Icon).mock.calls.filter(([p]) => p.name === "expand").length;
+    const at = (search: { shas: Set<string>; terms: string[] }) => view.rerender(<RepoTile {...props} log={log} search={search} />);
+    at({ shas: new Set(["bbbbbbb1", "ccccccc1"]), terms: ["번"] });
+    const before = headerRenders();
+    expect(before).toBeGreaterThan(0);
+    at({ shas: new Set(["bbbbbbb1"]), terms: ["두 번"] });
+    expect(row("두 번째 커밋").querySelector("mark")?.textContent).toBe("두 번");
+    expect(row("세 번째 커밋").className).not.toContain("match");
+    expect(row("세 번째 커밋").querySelector("mark")).toBeNull();
+    expect(headerRenders()).toBe(before);
+  });
+
+  it("keeps the graph drawing when only the searched words change", () => {
+    const log = state(base);
+    const { props, view } = setup(log);
+    const at = (search: { shas: Set<string>; terms: string[] }) => view.rerender(<RepoTile {...props} log={log} search={search} />);
+    at({ shas: new Set(["bbbbbbb1", "ccccccc1"]), terms: ["번"] });
+    const builds = vi.mocked(straightRuns).mock.calls.length;
+    expect(builds).toBeGreaterThan(0);
+    at({ shas: new Set(["bbbbbbb1"]), terms: ["두 번"] });
+    expect(vi.mocked(straightRuns).mock.calls.length).toBe(builds);
+    expect(row("두 번째 커밋").querySelector("mark")?.textContent).toBe("두 번");
   });
 
   it("draws every row at full strength unless muting is turned on in settings", () => {
@@ -1307,6 +1346,20 @@ describe("RepoTile row window", () => {
     expect(rows[0]).toBe(0);
     const gaps = [...view.container.querySelectorAll<HTMLElement>(".row-gap")].map((g) => g.style.height);
     expect(gaps).toEqual([`${89 * 26}px`, `${(200 - 123) * 26}px`]);
+  });
+
+  it("moves the window without rendering the tile's header and tools again", () => {
+    const { view } = setup(state(long));
+    const el = body(view.container);
+    const headerRenders = () => vi.mocked(Icon).mock.calls.filter(([p]) => p.name === "expand").length;
+    const before = headerRenders();
+    expect(before).toBeGreaterThan(0);
+    for (const r of [40, 80, 120]) {
+      el.scrollTop = r * 26;
+      fireEvent.scroll(el);
+      expect(shown()).toContain(r);
+    }
+    expect(headerRenders()).toBe(before);
   });
 
   it("builds and focuses a row outside the window on End", () => {
