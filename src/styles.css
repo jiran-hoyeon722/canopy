@@ -99,6 +99,7 @@ button:disabled { cursor: not-allowed; }
 .overflow-panel { position: fixed; z-index: 21; display: flex; flex-direction: column; gap: 10px; width: max-content; max-width: min(calc(100vw - 16px), calc(380px * var(--fs))); padding: 10px; border-radius: 10px; background: #1b1f27; border: 1px solid #2f3541; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5); }
 .overflow-section { display: flex; flex-direction: column; gap: 6px; }
 .overflow-label { font-size: calc(11px * var(--fs)); font-weight: 600; color: var(--dim); letter-spacing: 0.04em; }
+.overflow-section > .coach { align-self: flex-start; }
 .overflow-panel .toolbar-filters { flex-wrap: wrap; }
 .overflow-view { gap: 8px; }
 .toolbar :is(.chip, .btn) { padding: 0 10px; }

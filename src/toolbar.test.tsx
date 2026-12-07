@@ -115,7 +115,7 @@ describe("toolbar layout", () => {
     expect(bar.querySelector("[aria-label='필터']")).toBeNull();
     expect(bar.querySelector("[aria-label='열 수']")).toBeNull();
     expect(bar.classList.contains("wrap")).toBe(false);
-    expect(bar.querySelector(".toolbar-live .coach")).not.toBeNull();
+    expect(bar.querySelector(":scope > .coach")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Fetch" })).toBeTruthy();
 
     const more = screen.getByRole("button", { name: "더보기" });
@@ -126,6 +126,7 @@ describe("toolbar layout", () => {
     // Picking closes the panel, gives focus back to the button, and the button says a filter is on.
     expect(screen.queryByRole("group", { name: "더보기" })).toBeNull();
     const after = screen.getByRole("button", { name: "더보기 (필터: 작업 중)" });
+    await act(() => new Promise((r) => requestAnimationFrame(r)));
     expect(document.activeElement).toBe(after);
     expect(after.classList.contains("on")).toBe(true);
     fireEvent.click(after);
@@ -138,6 +139,45 @@ describe("toolbar layout", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "사용법 안내 닫기" }));
     expect(document.querySelector(".coach")).toBeNull();
+    await act(() => new Promise((r) => setTimeout(r, 0)));
+  });
+
+  it("moves the usage hint into 더보기 rather than wrapping when it alone does not fit", async () => {
+    vi.stubGlobal("IntersectionObserver", ShowAll);
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "scan_repos") return [{ path: "/w/alpha", name: "alpha" }, { path: "/w/beta", name: "beta" }];
+      if (cmd === "repo_log") return structuredClone(log);
+      if (cmd === "watch_repos") return [];
+      if (cmd === "git_identity") return { name: null, email: null };
+      if (cmd === "repo_fingerprint") return { refs: log.fingerprint, uncommitted: 0 };
+      return null;
+    });
+    localStorage.setItem("rgb.roots", JSON.stringify(["/w"]));
+    localStorage.setItem("rgb.fetchInterval", "0");
+    // A 650px line: search 160 + hint 100 + live slot 150 + controls 300 is 710 even with chips and view folded.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("toolbar") ? 650 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      const c = this.classList;
+      if (c.contains("search")) return 160;
+      if (c.contains("coach")) return 100;
+      if (c.contains("toolbar-filters")) return 400;
+      if (c.contains("toolbar-live")) return 150;
+      if (c.contains("toolbar-end")) return this.querySelector(".toolbar-view") ? 500 : 300;
+      return 0;
+    });
+
+    render(<App />);
+    await screen.findAllByText("두 번째 커밋");
+    const bar = document.querySelector(".toolbar")!;
+    expect(bar.querySelector(".coach")).toBeNull();
+    expect(bar.classList.contains("wrap")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "더보기" }));
+    const panel = screen.getByRole("group", { name: "더보기" });
+    fireEvent.click(within(panel).getByRole("button", { name: "사용법 안내 닫기" }));
+    expect(document.querySelector(".coach")).toBeNull();
+    expect(screen.getByRole("button", { name: "더보기" }).dataset.tip).toMatch(/^필터·/);
     await act(() => new Promise((r) => setTimeout(r, 0)));
   });
 

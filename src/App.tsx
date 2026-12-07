@@ -228,7 +228,8 @@ export default function App() {
   const viewRef = useRef<HTMLDivElement>(null);
   const [fold, setFold] = useState(0);
   const foldNow = useRef(0);
-  const foldKnown = useRef<{ view?: { key: string; w: number }; chips?: { key: string; w: number } }>({});
+  const coachRef = useRef<HTMLDivElement>(null);
+  const foldKnown = useRef<{ view?: { key: string; w: number }; chips?: { key: string; w: number }; coach?: { key: string; w: number } }>({});
   const searchRef = useRef<HTMLInputElement>(null);
   const matchCache = useRef(new Map<string, { data: RepoLog | undefined; text: string; q: ParsedQuery; identity: Identity | null; clock: number; m: RepoMatch; s: TileSearch | null }>());
 
@@ -801,8 +802,8 @@ export default function App() {
     : zoomNote || status || (fetchingAny ? "원격 확인 중…" : board.fetchedAt ? `${formatAgo(board.fetchedAt, now)} 원격 확인` : "");
 
   // The toolbar stays one line: what does not fit beside the search (at its narrowest) and the live slot folds into
-  // 더보기, first the view controls (fold 1), then the filter chips (fold 2); a window too narrow even for that lets the
-  // line wrap (fold 3). A folded group's width is the one it had when last shown at the same font size, so unfolding is
+  // 더보기, first the view controls (fold 1), then the filter chips (fold 2), then the usage hint (fold 3); a window too
+  // narrow even for that lets the line wrap (fold 4). A folded group's width is the one it had when last shown at the same font size, so unfolding is
   // decided without showing it first; with none known yet it is shown once and measured, in a layout effect, so nothing
   // is painted in between.
   const fitToolbar = useCallback(() => {
@@ -825,10 +826,13 @@ export default function App() {
     const key = `${fontSize}|${board.repos.length}`;
     if (f === 0 && viewRef.current) known.view = { key, w: viewRef.current.offsetWidth };
     if (f < 2 && filterRef.current) known.chips = { key, w: filterRef.current.offsetWidth };
+    if (f < 3 && coachRef.current) known.coach = { key, w: coachRef.current.offsetWidth };
     let next = f;
-    if (slack < 0) next = Math.min(3, f + 1);
-    else if (f === 3) next = 2;
-    else if (f === 2) {
+    if (slack < 0) next = Math.min(4, f + 1);
+    else if (f === 4) next = 3;
+    else if (f === 3) {
+      if (coachSeen || known.coach?.key !== key || slack >= known.coach.w + gap) next = 2;
+    } else if (f === 2) {
       if (known.chips?.key !== key || slack >= known.chips.w + gap) next = 1;
     } else if (f === 1) {
       const endGap = parseFloat(getComputedStyle(bar.querySelector(".toolbar-end")!).columnGap) || 0;
@@ -839,7 +843,7 @@ export default function App() {
       foldNow.current = next;
       setFold(next);
     }
-  }, [fontSize, board.repos.length]);
+  }, [fontSize, board.repos.length, coachSeen]);
   useLayoutEffect(fitToolbar, [fitToolbar, fold, noRepos, maxed]);
   useEffect(() => {
     const bar = toolbarRef.current;
@@ -928,6 +932,13 @@ export default function App() {
         <option value="custom">사용자 지정</option>
       </select>
     </label>
+  );
+
+  const coach = (ref?: React.Ref<HTMLDivElement>) => (
+    <div ref={ref} className="coach" role="note" aria-label="사용법 안내">
+      <button className="coach-open" onClick={() => setHelp(true)} data-tip={COACH_TIP}><Icon name="info" size={13} />사용법</button>
+      <button className="icon-btn sm" aria-label="사용법 안내 닫기" data-tip="알겠습니다: 다시 보이지 않게 닫기" onClick={() => setCoachSeen(true)}><Icon name="close" size={12} /></button>
+    </div>
   );
 
   const goToRepo = (path: string) => {
@@ -1226,7 +1237,7 @@ export default function App() {
       </aside>
 
       <main className="main" ref={mainRef} inert={settings}>
-        <header className={`toolbar${fold === 3 ? " wrap" : ""}`} ref={toolbarRef}>
+        <header className={`toolbar${fold === 4 ? " wrap" : ""}`} ref={toolbarRef}>
           <div className={`search${searching ? " searching" : ""}`}>
             <label htmlFor="q" className="sr">커밋·레포 검색</label>
             <Icon name="search" size={16} className="search-icon" />
@@ -1241,6 +1252,7 @@ export default function App() {
               </span>
             )}
           </div>
+          {!coachSeen && !noRepos && fold < 3 && coach(coachRef)}
           {!noRepos && fold < 2 && filterChips(filterRef)}
           <div className="toolbar-live">
             {freshTotal > 0 && <button className="chip" onClick={markAllSeen} data-tip="모든 레포의 새 커밋을 확인한 것으로 표시">모두 확인</button>}
@@ -1251,12 +1263,6 @@ export default function App() {
               <button className="chip fail" onClick={jumpToFailed} data-tip={`실패한 레포로 차례로 이동\n${failedTip}`}>
                 <Icon name="warn" size={12} />{failedPaths.length}개 실패
               </button>
-            )}
-            {!coachSeen && !noRepos && (
-              <div className="coach" role="note" aria-label="사용법 안내">
-                <button className="coach-open" onClick={() => setHelp(true)} data-tip={COACH_TIP}><Icon name="info" size={13} />사용법</button>
-                <button className="icon-btn sm" aria-label="사용법 안내 닫기" data-tip="알겠습니다: 다시 보이지 않게 닫기" onClick={() => setCoachSeen(true)}><Icon name="close" size={12} /></button>
-              </div>
             )}
             {statusText && <span className="toolbar-status dim small" title={statusText}>{statusText}</span>}
             <span className="sr" role="status">{status}</span>
@@ -1275,8 +1281,9 @@ export default function App() {
               {maxed && backButton("")}
               <Overflow className={`btn toolbar-more${fold >= 2 && filter !== "all" ? " on" : ""}`}
                 label={fold >= 2 && filter !== "all" ? `더보기 (필터: ${chips.find(([id]) => id === filter)?.[1]})` : "더보기"}
-                tip={fold >= 2 ? "필터·열 수·정렬: 툴바에 다 들어가지 않아 여기로 모았습니다" : "열 수·정렬: 툴바에 다 들어가지 않아 여기로 모았습니다"}
+                tip={`${fold >= 3 && !coachSeen ? "사용법·" : ""}${fold >= 2 ? "필터·" : ""}열 수·정렬: 툴바에 다 들어가지 않아 여기로 모았습니다`}
                 trigger={<><Icon name="more" size={16} />더보기</>}>
+                {fold >= 3 && !coachSeen && <div className="overflow-section">{coach()}</div>}
                 {fold >= 2 && <div className="overflow-section"><div className="overflow-label">필터</div>{filterChips()}</div>}
                 <div className="overflow-section"><div className="overflow-label">보기</div><div className="row overflow-view">{colButtons}{sortSelect}</div></div>
               </Overflow>

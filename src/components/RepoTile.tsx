@@ -838,7 +838,8 @@ function RepoTileImpl({
     if (n.near !== nearGraphW.current || graphColumn(heldGraphW.current, n.near, n.ahead) !== heldGraphW.current) settleGraph();
     if (!live) setViewH(el.clientHeight);
   }, [view]);
-  useEffect(() => {
+  // Observed before the first paint: the first report then lands (flushed) in that same frame, not one frame after with every header tool shown.
+  useLayoutEffect(() => {
     const body = bodyRef.current;
     const line = lineRef.current;
     if (!body) return;

@@ -10,7 +10,8 @@ interface Props {
 }
 
 // A button that opens the controls that did not fit beside it. They stay the same controls (same handlers, tooltips and
-// keyboard behavior), shown in a panel under the button; using one closes the panel and hands focus back to the button.
+// keyboard behavior), shown in a panel under the button; using one closes the panel and hands focus back to the button
+// unless it moved focus itself.
 export function Overflow({ label, tip, className, trigger, children }: Props) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
@@ -21,6 +22,14 @@ export function Overflow({ label, tip, className, trigger, children }: Props) {
   const close = (refocus: boolean) => {
     setOpen(false);
     if (refocus) btn.current?.focus({ preventScroll: true });
+  };
+  // A used control may send focus on itself (an editor's input, now or in a frame); only focus left nowhere comes back.
+  const closeUsed = () => {
+    setOpen(false);
+    requestAnimationFrame(() => {
+      const at = document.activeElement;
+      if (!at || at === document.body || !at.isConnected) btn.current?.focus({ preventScroll: true });
+    });
   };
 
   const focusable = () => [...(panel.current?.querySelectorAll<HTMLElement>("button:not(:disabled), select, input") ?? [])];
@@ -77,9 +86,9 @@ export function Overflow({ label, tip, className, trigger, children }: Props) {
               close(true);
             }}
             onClick={(e) => {
-              if ((e.target as Element).closest("button")) close(true);
+              if ((e.target as Element).closest("button")) closeUsed();
             }}
-            onChange={() => close(true)}
+            onChange={closeUsed}
             onBlur={(e) => {
               const to = e.relatedTarget;
               if (to instanceof Node && !panel.current?.contains(to) && to !== btn.current) setOpen(false);
