@@ -363,13 +363,18 @@ export function rowColumns(width: number, graphW: number, scale = 1, pillGraphW 
 export const sameColumns = (a: RowColumns, b: RowColumns) =>
   a.date === b.date && a.author === b.author && a.sha === b.sha && a.pills === b.pills && a.pillPx === b.pillPx && a.pairPx === b.pairPx && a.descPx === b.descPx;
 
+// Measuring drift (a bolder subject, rounding) left to the subject, so the pill never ends up shrunk by CSS.
+const PILL_SLACK = 4;
+
 // The cap for each of a row's n ref names: the tile's cap, or more when the row's subject leaves room unused, so a
-// name is not cut beside a short subject. subjectW is the subject's text width (null when it cannot be measured).
-export function pillRoom(fit: RowColumns, n: number, more: boolean, subjectW: number | null, scale = 1): number {
+// name is not cut beside a short subject. subjectW is the subject's text width (null when it cannot be measured);
+// floorW is the subject's CSS floor (8ch) as measured, since a shorter subject is still laid out that wide.
+export function pillRoom(fit: RowColumns, n: number, more: boolean, subjectW: number | null, scale = 1, floorW = 0): number {
   const base = n > 1 ? fit.pairPx : fit.pillPx;
   if (!Number.isFinite(fit.descPx) || subjectW === null) return base;
   const s = (v: number) => Math.round(v * scale);
-  const spare = fit.descPx - Math.ceil(subjectW) - (more ? s(MORE_PILL) + s(DESC_GAP) : 0) - n * (s(PILL_CHROME) + s(DESC_GAP));
+  const subject = Math.ceil(Math.max(subjectW, floorW, s(SUBJECT_FLOOR))) + s(PILL_SLACK);
+  const spare = fit.descPx - subject - (more ? s(MORE_PILL) + s(DESC_GAP) : 0) - n * (s(PILL_CHROME) + s(DESC_GAP));
   return Math.max(base, Math.floor(spare / n));
 }
 

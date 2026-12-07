@@ -263,10 +263,13 @@ describe("free resize", () => {
     expect(fit.descPx).toBeGreaterThan(fit.pillPx);
     // A long subject keeps the tile's cap; a short one hands its spare width to the name.
     expect(pillRoom(fit, 1, false, 2000)).toBe(fit.pillPx);
-    expect(pillRoom(fit, 1, false, 100)).toBe(fit.descPx - 100 - 28);
-    expect(pillRoom(fit, 2, true, 100)).toBe(Math.floor((fit.descPx - 100 - 37 - 56) / 2));
+    expect(pillRoom(fit, 1, false, 100)).toBe(fit.descPx - 104 - 28);
+    expect(pillRoom(fit, 2, true, 100)).toBe(Math.floor((fit.descPx - 104 - 37 - 56) / 2));
     expect(pillRoom(fit, 1, false, null)).toBe(fit.pillPx);
     expect(pillRoom(ALL_COLUMNS, 1, false, 100)).toBe(Infinity);
+    // A subject shorter than its CSS floor (8ch) is still laid out that wide, so 'wip' leaves only what 8ch leaves.
+    expect(pillRoom(fit, 1, false, 20, 1, 66)).toBe(fit.descPx - 70 - 28);
+    expect(pillRoom(fit, 1, false, 20)).toBe(fit.descPx - 68 - 28);
   });
 
   it("fits a preset height to the rows a tile has", () => {

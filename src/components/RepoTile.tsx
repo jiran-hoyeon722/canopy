@@ -1276,8 +1276,9 @@ function RepoTileImpl({
     };
   }, [fit.pillPx, fontScale, dense]);
   const rowRoom = useMemo((): RowRoom => {
-    const size = (dense ? 12 : 13) * fontScale;
-    return (n, more, subject) => pillRoom(fit, n, more, textWidth(subject, `400 ${size}px ${pillFamily()}`), fontScale);
+    const font = `400 ${(dense ? 12 : 13) * fontScale}px ${pillFamily()}`;
+    const floorW = textWidth("0".repeat(8), font) ?? 0;
+    return (n, more, subject) => pillRoom(fit, n, more, textWidth(subject, font), fontScale, floorW);
   }, [fit, fontScale, dense]);
   const stacked = !fit.date && !fit.author;
   // Read once per change to what the open detail shows, not per frame: each side is laid out at its own height
