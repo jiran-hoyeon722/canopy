@@ -1730,6 +1730,29 @@ describe("RepoTile measured by the shared ResizeObserver", () => {
     expect(reads.clientWidth + reads.offsetWidth).toBe(0);
   });
 
+  it("builds the rows of tiles that come near together one tile per frame", () => {
+    let io: (entries: { isIntersecting: boolean; target: Element }[]) => void = () => {};
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(cb: typeof io, opts?: IntersectionObserverInit) {
+        if (opts?.rootMargin) io = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
+    const view = render(<><RepoTile {...props} log={state(base)} /><RepoTile {...props} repo={{ ...props.repo, path: "/w/two", name: "two" }} log={state(base)} /></>);
+    const [one, two] = [...view.container.querySelectorAll("article")];
+    const rows = (t: Element) => t.querySelectorAll(".commit-row").length;
+    act(() => io([{ isIntersecting: true, target: one }, { isIntersecting: true, target: two }]));
+    expect([rows(one), rows(two)]).toEqual([3, 0]);
+    act(() => frames.shift()!(0));
+    expect([rows(one), rows(two)]).toEqual([3, 3]);
+    act(() => frames.shift()!(0));
+    expect(frames).toHaveLength(0);
+  });
+
   it("reads no scroll offset for a new log while it sits at the top", () => {
     const view = render(<RepoTile {...props} log={state(base)} />);
     report(view.container, { body: 700, line: 684, tools: 180 });

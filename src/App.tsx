@@ -222,7 +222,11 @@ export default function App() {
   useEffect(() => {
     if (board.sortEpoch === 0 && !openedRef.current) return;
     const b = boardRef.current;
-    setOrder(sortPaths(b.repos, (p) => logTime(p) ?? savedTimes[p] ?? 0, sortMode));
+    const next = sortPaths(b.repos, (p) => logTime(p) ?? savedTimes[p] ?? 0, sortMode);
+    // Tiles already on screen slide to their new slots; the opening order, taken from the last session's times, moves
+    // when a repo got commits since.
+    if (order.length && !sameOrder(order, next)) armFlip();
+    setOrder(next);
     // savedTimes only fills in for a log that failed to load; a new one is no reason to resort.
   }, [board.sortEpoch, sortMode]);
   // Remembered for the next launch's opening order once the first sync is done. A log lands as a transition and can

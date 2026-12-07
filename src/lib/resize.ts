@@ -32,7 +32,11 @@ export function boxSize(e: ResizeObserverEntry): BoxSize {
   const b = first(e.borderBoxSize);
   const width = c?.inlineSize ?? e.contentRect.width;
   const height = c?.blockSize ?? e.contentRect.height;
-  return { width, height, borderWidth: b?.inlineSize ?? width, borderHeight: b?.blockSize ?? height };
+  if (b) return { width, height, borderWidth: b.inlineSize, borderHeight: b.blockSize };
+  // WebKit before Safari 15.4 (macOS 12.3) reports no box sizes. Layout is clean while the observer delivers, so reading
+  // the border box here costs no extra layout.
+  const el = e.target as HTMLElement;
+  return { width, height, borderWidth: el.offsetWidth ?? width, borderHeight: el.offsetHeight ?? height };
 }
 
 export const canObserveSize = () => typeof ResizeObserver !== "undefined";

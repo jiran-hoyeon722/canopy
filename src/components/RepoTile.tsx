@@ -9,7 +9,7 @@ import { DETACHED, diffLogs, hasChange } from "../lib/logdiff";
 import { childRow, clampRow, isTypingTarget, parentRow } from "../lib/nav";
 import { HEAD_PILL, pillMoved, splitPills, toPills, type Pill } from "../lib/pills";
 import { rangeDiff } from "../lib/range";
-import { createStagger } from "../lib/schedule";
+import { createFrameQueue, createStagger } from "../lib/schedule";
 import { FAST_MS } from "../lib/flip";
 import { minuteClock, useClockWhile } from "../lib/clock";
 import { observeIntersection } from "../lib/intersection";
@@ -59,6 +59,9 @@ export const HEAD_EVENT = "rgb-head";
 
 // Shared by every tile: a fetch-all that updates many repos animates at most three of them.
 const rowSlots = createStagger(3, 80, 1_000);
+// Tiles coming near together (the board opening with its logs already read, a jump down the board) build their rows
+// one tile per frame: all at once made one long task of every tile's rows, layout and paint.
+const nearTurns = createFrameQueue();
 // .tile-body's padding-bottom in styles.css.
 const BODY_PAD = 8;
 // How much narrower than its tile a tile's body and header line are, and how wide each kind of tool row is, learned
@@ -338,6 +341,8 @@ function RepoTileImpl({
   menuNow.current = menu;
   // A tile far below the fold renders no rows until it nears the viewport; 62 tiles x 200 rows is ~160k DOM nodes.
   const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
+  // Where the observer last saw the tile; a turn to build rows that comes after it left again is skipped.
+  const wantNear = useRef(false);
   // Offscreen tiles skip the minute tick; their relative times catch up when they scroll back in.
   const [nowMs, refreshClock] = useClockWhile(minuteClock, visibleRef);
   // Maxed, or holding the search match the board steps to: it will scroll to its rows.
@@ -647,7 +652,9 @@ function RepoTileImpl({
     const stop = observeIntersection(
       el,
       (entry) => {
-        if (entry.isIntersecting) return setNear(true);
+        wantNear.current = entry.isIntersecting;
+        // Where nothing is laid out (jsdom) there is no frame to spread over.
+        if (entry.isIntersecting) return canObserveSize() ? nearTurns(() => wantNear.current && setNear(true)) : setNear(true);
         // A tile set aside while another is maxed keeps its rows for when the board comes back.
         if (holdRows.current || searchHiddenRef.current || el.parentElement?.classList.contains("has-max") || el.contains(document.activeElement)) return;
         keptScroll.current = scrolledTo.current;
@@ -775,7 +782,7 @@ function RepoTileImpl({
   const viewStale = useRef(false);
   useLayoutEffect(() => {
     if (searchHidden) return;
-    if (hiddenScroll.current && bodyRef.current) bodyRef.current.scrollTop = hiddenScroll.current;
+    if (hiddenScroll.current && bodyRef.current) scrollBody(bodyRef.current, hiddenScroll.current);
     hiddenScroll.current = null;
     if (viewStale.current) {
       viewStale.current = false;
@@ -854,7 +861,7 @@ function RepoTileImpl({
       const target = revealScrollTop(body.scrollTop, viewH, top, top + ROW + detailH);
       if (target === body.scrollTop) return;
       if (typeof body.scrollTo === "function") body.scrollTo({ top: target, behavior: reducedMotion() ? "auto" : "smooth" });
-      else body.scrollTop = target;
+      else scrollBody(body, target);
     });
     return () => cancelAnimationFrame(raf);
     // Only a user opening a row should scroll, not a new log.
@@ -877,7 +884,7 @@ function RepoTileImpl({
     setPendingNew([]);
     onMarkSeen(repo.path);
     if (!body || body.scrollTop === 0 || reducedMotion() || typeof body.scrollTo !== "function") {
-      if (body) body.scrollTop = 0;
+      if (body) scrollBody(body, 0);
       flash(shas, 0, false);
       return;
     }
@@ -973,9 +980,9 @@ function RepoTileImpl({
       const top = rowTop({ shas: items.map((c) => c.sha), openSha: open, row: ROW, detail: detailH }, i);
       const target = centerScrollTop(top, open === head ? ROW + detailH : ROW, body.clientHeight);
       if (!smooth || Math.abs(target - body.scrollTop) < 1 || typeof body.scrollTo !== "function") {
-        body.scrollTop = target;
+        scrollBody(body, target);
       } else {
-        body.scrollTop = glideFrom(body.scrollTop, target, body.clientHeight);
+        scrollBody(body, glideFrom(body.scrollTop, target, body.clientHeight));
         waits.push((done) => afterScroll(body, done));
         body.scrollTo({ top: target, behavior: "smooth" });
       }

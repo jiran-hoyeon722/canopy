@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const flushSync = vi.hoisted(() => vi.fn((fn: () => void) => fn()));
 vi.mock("react-dom", async (orig) => ({ ...(await orig<typeof import("react-dom")>()), flushSync }));
-import { observeSize } from "./resize";
+import { boxSize, observeSize } from "./resize";
 
 type Cb = (entries: unknown[]) => void;
 const made: { cb: Cb; observe: ReturnType<typeof vi.fn>; unobserve: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }[] = [];
@@ -86,5 +86,15 @@ describe("observeSize", () => {
     const seen = vi.fn();
     expect(() => observeSize(el(), seen)()).not.toThrow();
     expect(seen).not.toHaveBeenCalled();
+  });
+});
+
+describe("boxSize", () => {
+  it("takes the border box from the element where the entry has no box sizes (older WebKit)", () => {
+    const target = el();
+    Object.defineProperty(target, "offsetWidth", { value: 302 });
+    Object.defineProperty(target, "offsetHeight", { value: 208 });
+    const size = boxSize({ target, contentRect: { width: 300, height: 200 } } as unknown as ResizeObserverEntry);
+    expect(size).toEqual({ width: 300, height: 200, borderWidth: 302, borderHeight: 208 });
   });
 });
