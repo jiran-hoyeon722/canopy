@@ -14,6 +14,8 @@ import { TooltipLayer } from "./components/Tooltip";
 import { APP_NAMES, BUILTIN_THEMES, diffFontHint, ensureEditors, normalizeChoice, refreshEditors, setFollowFont, setThemeChoice, useDiffAppearance } from "./lib/editorTheme";
 import { aboutSection, FontSizeControl, ModalDialog, SettingsPage, UpdateActions, type SettingSection } from "./components/Settings";
 import { useUpdateCheck } from "./hooks/useUpdateCheck";
+import { useClaudeStatus } from "./hooks/useClaudeStatus";
+import { claudeSection } from "./components/ClaudeSettings";
 import { INSTALL_COMMAND } from "./lib/update";
 import { particle } from "./lib/josa";
 import { formatAgo } from "./lib/time";
@@ -190,6 +192,7 @@ export default function App() {
   }, []);
   const [toast, setToast] = useState<Toast | null>(null);
   const update = useUpdateCheck();
+  const claude = useClaudeStatus();
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [cursor, setCursor] = useState(-1);
@@ -1267,6 +1270,7 @@ export default function App() {
           : [{ id: "hidden.none", label: "숨긴 레포 없음", keywords: ["숨김", "hide"] }],
       }],
     },
+    claudeSection(claude),
     aboutSection({ ...update, onCopyInstall: copyInstall }),
   ];
 

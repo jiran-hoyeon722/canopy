@@ -11,6 +11,22 @@ export interface World {
   unwatched: string[];
   // What check_update answers: a newer release, already up to date (default), or a network failure.
   update?: "new" | "none" | "fail";
+  // What claude_status answers; "ready" when unset.
+  claude?: ClaudeState;
+}
+
+export const CLAUDE_STATES = ["none", "login", "skill", "ready"] as const;
+export type ClaudeState = (typeof CLAUDE_STATES)[number];
+
+// The lock checklist's steps in order: not installed, installed but logged out, logged in without Archify, ready.
+export function claudeStatusFor(state: ClaudeState = "ready") {
+  const found = state !== "none";
+  const login = state === "none" ? "unknown" : state === "login" ? "missing" : "ok";
+  const skill = state === "ready" || state === "login";
+  return {
+    cli: found ? { found, path: "/Users/qa/.local/bin/claude", version: "2.1.339" } : { found },
+    login, skills: { archify: skill, ocDiagram: skill }, ready: state === "ready", checkedAt: Date.now(),
+  };
 }
 
 type Args = Record<string, unknown>;
@@ -140,6 +156,10 @@ export function createHandlers(world: World): Record<string, Handler> {
       if (world.update === "fail") throw "네트워크에 연결하지 못했습니다";
       const latest = world.update === "new" ? "9.9.9" : QA_VERSION;
       return { current: QA_VERSION, latest, newer: world.update === "new", url: `https://github.com/jiran-hoyeon722/canopy/releases/tag/v${latest}` };
+    },
+    claude_status: async () => {
+      await jitter(80, 250);
+      return claudeStatusFor(world.claude);
     },
     ...fakeShell(),
     ...diagramHandlers(() => sortedRepos(world)),
