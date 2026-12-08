@@ -1,6 +1,7 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { DEFAULT_REPO_COUNT, fromSnapshot, generateRepos, SYNTH_ROOT, type Snapshot } from "./fixtures";
+import { DIAGRAM_FAIL_REASONS, type DiagramFailReason } from "./diagrams";
 import { CLAUDE_STATES, createHandlers, dispatch, sortedRepos, type ClaudeState, type World } from "./handlers";
 import * as model from "./model";
 
@@ -124,6 +125,12 @@ function qaApi(world: World) {
       world.claude = state;
       window.dispatchEvent(new Event("focus"));
       return state;
+    },
+    // The running diagram job fails this way at its next step (or the next job, if none is running).
+    diagramFail: (reason: DiagramFailReason = "limit") => {
+      if (!DIAGRAM_FAIL_REASONS.includes(reason)) throw new Error(`[qa] diagramFail: ${DIAGRAM_FAIL_REASONS.join(" | ")}`);
+      world.diagramFail = reason;
+      return reason;
     },
     // The app only asks watch_repos when the repo list changes, so this stores the list for the tab and reloads.
     unwatched: (targets: Target[] | "all" = "all") => {

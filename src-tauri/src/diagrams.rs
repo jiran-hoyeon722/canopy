@@ -241,7 +241,6 @@ fn check_html(path: &Path) -> Result<(), String> {
 
 /// Stores a finished run. Archify's output is one self-contained HTML file, so only `diagram.html` is taken from
 /// `staged`; Archify's work folders, receipts and screenshots stay behind. The id, repo path and file are filled in here.
-#[allow(dead_code)]
 pub fn save(root: &Path, repo_path: &str, staged: &Path, meta: DiagramMeta) -> Result<DiagramMeta, String> {
     let src = staged.join(HTML);
     check_html(&src)?;

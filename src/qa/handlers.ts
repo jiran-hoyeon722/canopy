@@ -1,6 +1,6 @@
 import type { Channel } from "@tauri-apps/api/core";
 import type { TermEvent } from "../lib/terminal";
-import { diagramHandlers } from "./diagrams";
+import { diagramHandlers, type DiagramFailReason } from "./diagrams";
 import { buildLog, diffFor, fingerprint, QA_IDENTITY, sidesFor, type MockRepo } from "./model";
 import { QA_THEME } from "./theme";
 
@@ -13,6 +13,8 @@ export interface World {
   update?: "new" | "none" | "fail";
   // What claude_status answers; "ready" when unset.
   claude?: ClaudeState;
+  // How the running (or next) diagram job fails, set by __qa.diagramFail and cleared once used.
+  diagramFail?: DiagramFailReason | null;
 }
 
 export const CLAUDE_STATES = ["none", "login", "skill", "ready"] as const;
@@ -162,7 +164,15 @@ export function createHandlers(world: World): Record<string, Handler> {
       return claudeStatusFor(world.claude);
     },
     ...fakeShell(),
-    ...diagramHandlers(() => sortedRepos(world)),
+    ...diagramHandlers(() => sortedRepos(world), Date.now(), {
+      takeFailure: () => {
+        const reason = world.diagramFail ?? null;
+        world.diagramFail = null;
+        return reason;
+      },
+      // A run that failed on login means claude_status now reports logged out, as the Rust side does.
+      onAuthFailure: () => void (world.claude = "login"),
+    }),
     "plugin:dialog|open": () => world.root,
     "plugin:app|version": () => QA_VERSION,
     "plugin:opener|open_url": ({ url }) => console.info(`[qa] open_url: ${String(url)}`),
