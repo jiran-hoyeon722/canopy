@@ -1335,14 +1335,21 @@ pub fn fetch(path: &str) -> Result<bool, String> {
     Ok(snapshot() != before)
 }
 
-// Ref names come from the webview too. A leading '-' would read as an option; '..', '@{', ':' and '^' would turn one
-// name into a range, reflog or tree lookup.
+// Ref names come from the webview too. Follows git check-ref-format, so `fix/#42` or Korean names pass, plus a leading
+// '-' (would read as an option); '..', '@{', ':' and '^' would turn one name into a range, reflog or tree lookup.
 fn check_ref_name(name: &str) -> Result<(), String> {
     let ok = !name.is_empty()
         && name.len() <= 200
+        && name != "@"
         && !name.starts_with('-')
+        && !name.starts_with('/')
+        && !name.ends_with('/')
+        && !name.ends_with('.')
         && !name.contains("..")
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'));
+        && !name.contains("@{")
+        && !name.contains("//")
+        && !name.split('/').any(|part| part.starts_with('.') || part.ends_with(".lock"))
+        && !name.chars().any(|c| c.is_control() || matches!(c, ' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\'));
     if ok { Ok(()) } else { Err(format!("잘못된 브랜치 이름: {name}")) }
 }
 
@@ -2359,7 +2366,15 @@ mod tests {
         assert_eq!(commits_since(path, &first, "nope/branch"), None);
         assert_eq!(commits_since(path, &"0".repeat(40), "main"), None);
         assert_eq!(commits_since(path, "not-hex", "main"), None);
-        for bad in ["--output=/tmp/x", "main..feat/x", "main@{1}", "HEAD:a.txt", "main^", ""] {
+        for name in ["fix/#42", "feature/한글", "a+b"] {
+            sh(&repo, &["branch", name, "main"]);
+            assert_eq!(resolve_commit(path, name).unwrap(), head, "{name}");
+            assert_eq!(commits_since(path, &first, name), Some(5), "{name}");
+        }
+        for bad in [
+            "--output=/tmp/x", "main..feat/x", "main@{1}", "HEAD:a.txt", "main^", "", "a b", "a~1", "a?", "a*", "a[b",
+            "a\\b", "a\tb", "a//b", "/a", "a/", "a.", "a.lock", ".a", "a/.b", "@",
+        ] {
             assert!(resolve_commit(path, bad).is_err(), "{bad}");
         }
         assert_eq!(commits_since("/no/such/repo", &first, "main"), None);

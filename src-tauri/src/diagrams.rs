@@ -281,13 +281,28 @@ pub fn save(root: &Path, repo_path: &str, staged: &Path, meta: DiagramMeta) -> R
 mod tests {
     use super::*;
 
-    fn temp(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("canopy-diagrams-{tag}-{}-{}", std::process::id(), new_id()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    struct TempDir(PathBuf);
+
+    impl std::ops::Deref for TempDir {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
     }
 
-    fn staged(html: &str) -> PathBuf {
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    fn temp(tag: &str) -> TempDir {
+        let dir = std::env::temp_dir().join(format!("canopy-diagrams-{tag}-{}-{}", std::process::id(), new_id()));
+        fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    fn staged(html: &str) -> TempDir {
         let dir = temp("staged");
         fs::write(dir.join(HTML), html).unwrap();
         fs::create_dir_all(dir.join("work/.archify/x")).unwrap();
