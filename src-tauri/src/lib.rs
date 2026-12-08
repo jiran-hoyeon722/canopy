@@ -335,3 +335,70 @@ pub fn run() {
             }
         });
 }
+
+#[cfg(test)]
+mod e2e {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Arc, Mutex};
+
+    // A real claude run (uses the logged-in account's quota): the same runner and launch checks the app uses.
+    // CANOPY_E2E_REPO=<git repo> CANOPY_E2E_STORE=<dir> [CANOPY_E2E_STREAM=<jsonl>] cargo test e2e -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_claude_diagram() {
+        let repo = std::env::var("CANOPY_E2E_REPO").expect("CANOPY_E2E_REPO");
+        let store = std::path::PathBuf::from(std::env::var("CANOPY_E2E_STORE").expect("CANOPY_E2E_STORE"));
+        let stream = std::env::var("CANOPY_E2E_STREAM").ok();
+        let status = claude::status(true);
+        assert!(status.ready, "Claude Code is not ready");
+        let tmp = std::env::temp_dir();
+        let staging = tmp.canonicalize().unwrap_or(tmp).join("canopy-diagram-e2e");
+        let runner = Runner::new(runner::Config {
+            staging,
+            store,
+            timeout: runner::TIMEOUT,
+            grace: runner::GRACE,
+            launch: Box::new(move || {
+                let status = claude::status(false);
+                let real = claude::claude_bin().filter(|_| status.ready).ok_or((runner::Reason::Error, "not ready".to_string()))?;
+                // Optionally keep the raw stream for diagnosis, through a pipe that preserves claude's exit status.
+                let bin = match &stream {
+                    Some(log) => {
+                        let w = std::env::temp_dir().join("canopy-e2e-tee.sh");
+                        std::fs::write(&w, format!("#!/bin/bash\nset -o pipefail\n'{}' \"$@\" | tee '{log}'\n", real.display())).unwrap();
+                        std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o755)).unwrap();
+                        w
+                    }
+                    None => real,
+                };
+                Ok(runner::Launch { cmd: claude::command(&bin), skills: claude::skills_dir(), home: claude::home_dir(), oc_diagram: status.skills.oc_diagram })
+            }),
+            resolve: Box::new(|repo, name| git::resolve_commit(repo, name)),
+            broadcast: Box::new(|_, _| {}),
+            on_auth_failure: Box::new(claude::mark_logged_out),
+        });
+        let events: Arc<Mutex<Vec<DiagramEvent>>> = Arc::default();
+        let sink = events.clone();
+        let started = std::time::Instant::now();
+        let req = runner::Request { repo_path: repo, request: "로그인부터 첫 화면까지 흐름".into(), kind: "workflow".into(), base_ref: "origin/develop".into() };
+        runner.create(req, Box::new(move |e| {
+            eprintln!("[{:>4}s] {}", started.elapsed().as_secs(), serde_json::to_string(e).unwrap());
+            sink.lock().unwrap().push(e.clone());
+        })).unwrap();
+        let end = loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let ev = events.lock().unwrap();
+            if let Some(e @ (DiagramEvent::Done { .. } | DiagramEvent::Failed { .. })) = ev.last() {
+                break e.clone();
+            }
+        };
+        let stages: Vec<_> = events.lock().unwrap().iter().filter_map(|e| if let DiagramEvent::Stage { stage } = e { Some(*stage) } else { None }).collect();
+        eprintln!("stages {stages:?}, wall {}s", started.elapsed().as_secs());
+        assert!(stages.windows(2).all(|w| w[0] < w[1]), "stages out of order: {stages:?}");
+        let DiagramEvent::Done { meta } = end else { panic!("failed: {end:?}") };
+        assert_eq!(stages, [runner::Stage::Prepare, runner::Stage::Read, runner::Stage::Draw, runner::Stage::Verify]);
+        assert!(meta.duration_ms > 0);
+        eprintln!("meta {}", serde_json::to_string_pretty(&meta).unwrap());
+    }
+}

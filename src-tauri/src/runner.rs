@@ -790,7 +790,8 @@ impl Tracker {
             let token = token.trim_matches(|c| c == '\'' || c == '"');
             if let Some((_, path)) = token.split_once(':') {
                 let path = path.trim_matches(|c| c == '\'' || c == '"');
-                if !path.is_empty() && !path.starts_with('-') {
+                // A path built from a shell variable (`src/$f.ts` in a loop) is not a file name worth showing.
+                if !path.is_empty() && !path.starts_with('-') && !path.contains('$') {
                     evs.push(DiagramEvent::Log { line: short(&format!("읽음 {path}")) });
                 }
             }
@@ -1359,6 +1360,7 @@ exit "${FAKE_EXIT:-0}"
         );
         assert_eq!(t.feed(&tool_use("c", "Glob", r#"{"pattern":"src/**/*.ts","path":"/r/src"}"#)), [DiagramEvent::Log { line: "찾기 src/**/*.ts".into() }]);
         assert_eq!(t.feed(&tool_use("d", "Bash", r#"{"command":"git show ${R}:'src/a.ts' | nl -ba; git show abc:b.ts"}"#)), [DiagramEvent::Log { line: "읽음 src/a.ts".into() }, DiagramEvent::Log { line: "읽음 b.ts".into() }]);
+        assert!(t.feed(&tool_use("e", "Bash", r#"{"command":"for f in a b; do git show abc:src/$f.ts; done"}"#)).is_empty());
         assert!(t.feed("not json").is_empty());
         assert_eq!(t.feed(r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning"}}"#), [DiagramEvent::Log { line: "사용량 한도 임박".into() }]);
         assert!(t.feed(r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning"}}"#).is_empty());
