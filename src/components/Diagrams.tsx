@@ -85,6 +85,8 @@ export interface Draft {
   kind: DiagramKindHint;
   /** null: the repo's default base (chooseBaseRef). */
   baseRef: string | null;
+  /** The suggestion that set `kind`: once the text no longer holds it, the kind goes back to 자동. */
+  suggested?: string;
 }
 export const EMPTY_DRAFT: Draft = { text: "", kind: "auto", baseRef: null };
 
@@ -139,10 +141,14 @@ export function Composer({ repo, name, log, diagrams, fingerprintOf, draft, onDr
       <div className="dg-create-body">
         <label id={`${id}-label`} htmlFor={`${id}-req`} className="dg-title">{`${name}에서 무엇을 그릴까요?`}</label>
         <textarea id={`${id}-req`} ref={areaRef} className="dg-textarea" rows={3} value={text} placeholder="예: 로그인부터 첫 화면까지 흐름" maxLength={2000}
-          onChange={(e) => onDraft({ ...draft, text: e.target.value })} />
+          onChange={(e) => {
+            const t = e.target.value;
+            const keep = !draft.suggested || t.includes(draft.suggested);
+            onDraft({ ...draft, text: t, ...(keep ? {} : { kind: "auto", suggested: undefined }) });
+          }} />
         <div className="dg-kinds" role="group" aria-label="다이어그램 종류 (선택)">
           {DIAGRAM_KINDS.map((k) => (
-            <button key={k} type="button" className={`chip dg-kind${kind === k ? " on" : ""}`} aria-pressed={kind === k} onClick={() => onDraft({ ...draft, kind: k })}>{KIND_LABELS[k]}</button>
+            <button key={k} type="button" className={`chip dg-kind${kind === k ? " on" : ""}`} aria-pressed={kind === k} onClick={() => onDraft({ ...draft, kind: k, suggested: undefined })}>{KIND_LABELS[k]}</button>
           ))}
         </div>
       </div>
@@ -151,7 +157,7 @@ export function Composer({ repo, name, log, diagrams, fingerprintOf, draft, onDr
         <div className="dg-suggest">
           <div className="dg-meta">이런 요청이 잘 됩니다</div>
           {SUGGESTIONS.map((s) => (
-            <button key={s.text} type="button" className="dg-suggest-item" onClick={() => { onDraft({ ...draft, text: s.text, kind: s.kind }); areaRef.current?.focus(); }}>
+            <button key={s.text} type="button" className="dg-suggest-item" onClick={() => { onDraft({ ...draft, text: s.text, kind: s.kind, suggested: s.text }); areaRef.current?.focus(); }}>
               <span>{s.text}</span><span className="dg-meta">{KIND_LABELS[s.kind]}</span>
             </button>
           ))}
@@ -286,7 +292,8 @@ export function DiagramLibrary({ repo, diagrams, fingerprint, locked, onOpen, on
     if (back && id) requestAnimationFrame(() => itemEl(id)?.focus());
   };
   useLayoutEffect(() => {
-    if (ctx) ctxRef.current?.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
+    // The delete confirm starts on 취소, so a stray Enter keeps the diagram.
+    if (ctx) ctxRef.current?.querySelector<HTMLElement>(ctx.confirm ? "[data-cancel]" : "button:not(:disabled)")?.focus();
   }, [ctx?.id, ctx?.confirm]);
 
   const openCtx = (d: DiagramMeta, el: HTMLElement, at?: { x: number; y: number }) => {
@@ -335,19 +342,30 @@ export function DiagramLibrary({ repo, diagrams, fingerprint, locked, onOpen, on
         <ul className="dg-items" aria-labelledby={titleId}>
           {items.map((d) => {
             const f = freshness(diagrams.staleness(d, fingerprint));
+            const metaEl = (
+              <span className="dg-item-meta">
+                <span className="dg-item-kind">{kindLabel(d.kind)}</span>
+                <span className="dg-item-date tabular">{formatDay(d.createdAt)}</span>
+                <span className={`dg-fresh ${f.tone}`}>{f.label}</span>
+              </span>
+            );
             return renaming?.id === d.id ? (
-              <li key={d.id} className="dg-row"><form className="dg-rename" onSubmit={(e) => { e.preventDefault(); void saveRename(); }}>
-                <input className="dg-input" aria-label="새 이름" autoFocus value={renaming.title} maxLength={120}
-                  onChange={(e) => setRenaming({ id: d.id, title: e.target.value })}
-                  onBlur={() => void saveRename()}
-                  onKeyDown={(e) => {
-                    if (e.key !== "Escape") return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setRenaming(null);
-                    requestAnimationFrame(() => itemEl(d.id)?.focus());
-                  }} />
-              </form></li>
+              <li key={d.id} className="dg-row renaming">
+                <form className="dg-item dg-rename" onSubmit={(e) => { e.preventDefault(); void saveRename(); }}>
+                  <Icon name="diagram" size={15} className="dg-item-icon" />
+                  <input className="dg-input" aria-label="새 이름" autoFocus value={renaming.title} maxLength={120}
+                    onChange={(e) => setRenaming({ id: d.id, title: e.target.value })}
+                    onBlur={() => void saveRename()}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Escape") return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setRenaming(null);
+                      requestAnimationFrame(() => itemEl(d.id)?.focus());
+                    }} />
+                  {metaEl}
+                </form>
+              </li>
             ) : (
               <li key={d.id} className="dg-row">
                 <button data-dg-id={d.id} className="dg-item" onClick={() => onOpen(d.id)} aria-label={`${d.title} 열기 · ${kindLabel(d.kind)} · ${formatDay(d.createdAt)} · ${f.label}`}
@@ -355,15 +373,13 @@ export function DiagramLibrary({ repo, diagrams, fingerprint, locked, onOpen, on
                   onKeyDown={(e) => onItemKey(e, d)}>
                   <Icon name="diagram" size={15} className="dg-item-icon" />
                   <span className="dg-item-title">{d.title}</span>
-                  <span className="dg-item-kind">{kindLabel(d.kind)}</span>
-                  <span className="dg-item-date tabular">{formatDay(d.createdAt)}</span>
-                  <span className={`dg-fresh ${f.tone}`}>{f.label}</span>
+                  {metaEl}
                 </button>
                 <span className="dg-row-actions">
                   {f.tone === "stale" && !locked && (
                     <button className="btn sm" data-tip={`${d.baseRef}의 최신 코드로 같은 요청을 다시 그립니다`} onClick={() => onRedo(d)}>다시 만들기</button>
                   )}
-                  <button className="icon-btn sm" aria-label={`${d.title} 메뉴`} aria-haspopup="menu" aria-expanded={ctx?.id === d.id}
+                  <button className="icon-btn sm dg-row-menu" aria-label={`${d.title} 메뉴`} aria-haspopup="menu" aria-expanded={ctx?.id === d.id}
                   data-tip="다시 만들기·다듬기·이름 바꾸기·삭제 (우클릭)" onClick={(e) => openCtx(d, e.currentTarget)}>
                     <Icon name="more" size={16} />
                   </button>
@@ -409,7 +425,7 @@ export function DiagramLibrary({ repo, diagrams, fingerprint, locked, onOpen, on
                   diagrams.remove(gone).catch((e) => onError(`삭제하지 못했습니다: ${String(e)}`))
                     .finally(() => requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>(`[data-dg-id]:not([data-dg-id="${CSS.escape(gone)}"])`)?.focus()));
                 }}>삭제</button>
-                <button role="menuitem" className="menu-item" onClick={() => closeCtx()}>취소</button>
+                <button role="menuitem" className="menu-item" data-cancel onClick={() => closeCtx()}>취소</button>
               </>
             ) : (
               <>
@@ -449,7 +465,7 @@ export interface JobHandlers {
 }
 
 /** One job: queued, running (4-stage bar, elapsed, last files read), just done, or failed with its one next step. */
-export function JobRow({ job, name, onCancel, onDismiss, onAction, onView }: { job: JobView; name: string } & JobHandlers) {
+export function JobRow({ job, name, locked = false, onCancel, onDismiss, onAction, onView }: { job: JobView; name: string; locked?: boolean } & JobHandlers) {
   const [log, setLog] = useState(false);
   const [more, setMore] = useState(false);
   const running = job.state === "running";
@@ -495,7 +511,10 @@ export function JobRow({ job, name, onCancel, onDismiss, onAction, onView }: { j
         {running && <button className="btn sm" aria-expanded={log} onClick={() => setLog((l) => !l)}>{log ? "로그 접기" : "로그"}</button>}
         {(queued || running) && <button className="btn sm" onClick={() => onCancel(job.jobId)}>취소</button>}
         {job.state === "done" && job.meta && <button className="btn sm primary" onClick={() => onView(job.meta!.id)}>열기</button>}
-        {fail && <button className="btn sm primary" onClick={() => onAction(job, fail.action)}>{fail.actionLabel}</button>}
+        {fail && (
+          <button className={`btn sm${fail.primary ? " primary" : ""}`} disabled={locked && fail.action !== "login"} onClick={() => onAction(job, fail.action)}
+            data-tip={locked && fail.action !== "login" ? "위의 남은 단계를 마치면 다시 시도할 수 있습니다" : undefined}>{fail.actionLabel}</button>
+        )}
         {fail && <button className="btn sm" aria-expanded={more} onClick={() => setMore((m) => !m)}>{more ? "접기" : "자세히"}</button>}
       </div>
     </li>
@@ -504,16 +523,16 @@ export function JobRow({ job, name, onCancel, onDismiss, onAction, onView }: { j
 
 // ---------- toolbar ----------
 
-/** Only while a job is queued or running: the toolbar chip that opens the diagram page on that repo. */
+/** Only while a job is queued or running: the toolbar chip that opens the diagram page on that repo. Narrow windows drop its words, then its repo (styles.css). */
 export function DiagramToolbar({ jobs, repoName, onOpen }: { jobs: JobView[]; repoName: (p: string) => string; onOpen: (path: string) => void }) {
   const chip = chipLabel(jobs, repoName);
   const active = activeJobs(jobs);
   const first = active.find((j) => j.state === "running") ?? active[0];
   if (!chip || !first) return null;
   return (
-    <button className="chip dg-chip" onClick={() => onOpen(first.repoPath)}
+    <button className="chip dg-chip" aria-label={chip} onClick={() => onOpen(first.repoPath)}
       data-tip={`누르면 다이어그램 페이지에서 ${repoName(first.repoPath)} 보기\n${active.map((j) => `${repoName(j.repoPath)} · ${j.state === "running" ? "만드는 중" : "대기"} · ${j.request}`).join("\n")}`}>
-      <Icon name="arc" size={13} className={active.some((j) => j.state === "running") ? "spin dg-accent" : "dg-accent"} /><span className="trunc">{chip}</span>
+      <Icon name="arc" size={13} className={active.some((j) => j.state === "running") ? "spin dg-accent" : "dg-accent"} /><span className="trunc" aria-hidden="true"><span className="dg-chip-lead">{`다이어그램 ${first.state === "running" ? "만드는 중" : "대기"} · `}</span>{chip.slice(`다이어그램 ${first.state === "running" ? "만드는 중" : "대기"} · `.length)}</span>
     </button>
   );
 }

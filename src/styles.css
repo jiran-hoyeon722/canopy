@@ -613,6 +613,7 @@ body.term-resizing, body.term-resizing * { cursor: ns-resize !important; user-se
 .btn.sm.primary { height: 28px; padding: 0 10px; color: #fff; background: #3b5ba8; border-color: #3b5ba8; font-weight: 600; }
 .btn.sm.primary:hover:not(:disabled) { background: #4567b8; }
 .btn.sm.primary:disabled { background: #1f232b; border-color: var(--line-2); color: #5c6470; cursor: not-allowed; }
+.dg-job-actions .btn.sm:disabled { color: #5c6470; cursor: not-allowed; }
 .btn.on { background: var(--accent-bg); border-color: var(--accent-line); color: #dce6ff; }
 .btn.on:hover:not(:disabled) { background: var(--accent-bg); }
 .dg-count { margin-left: 8px; color: var(--dim); font-weight: 500; font-variant-numeric: tabular-nums; }
@@ -627,6 +628,8 @@ body.term-resizing, body.term-resizing * { cursor: ns-resize !important; user-se
 
 .dg-page { word-break: keep-all; }
 .dg-page .set-side { width: 280px; }
+/* The terminal starts where the picker ends, as it does beside the board's sidebar. */
+.app.dg-open .term-panel { left: 280px; }
 .dgp-side-scroll { padding: 12px 8px; }
 .dgp-repos { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; outline: none; }
 .dgp-group { padding-top: 10px; }
@@ -727,20 +730,27 @@ body.term-resizing, body.term-resizing * { cursor: ns-resize !important; user-se
 .dg-items { list-style: none; margin: 0; padding: 0; border-radius: 12px; border: 1px solid var(--line-2); background: var(--card); overflow: hidden; }
 .dg-row { position: relative; display: flex; align-items: center; gap: 6px; padding-right: 10px; }
 .dg-row + .dg-row { border-top: 1px solid var(--line-2); }
-.dg-item { flex: 1; min-width: 0; height: 48px; text-align: left; border: 0; padding: 0 8px 0 16px; display: grid; grid-template-columns: auto minmax(0, 1fr) 76px 72px 104px; align-items: center; gap: 12px; background: transparent; color: var(--text); }
+.dg-item { flex: 1; min-width: 0; height: 48px; text-align: left; border: 0; padding: 0 8px 0 16px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; background: transparent; color: var(--text); }
+.dg-item-meta { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
 .dg-row:hover { background: #1b1f27; }
 .dg-item:focus-visible { outline-offset: -2px; }
 .dg-item-icon { color: var(--dim); }
 .dg-item-title { font-size: calc(13px * var(--fs)); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dg-item-kind { justify-self: start; font-size: calc(11px * var(--fs)); color: var(--muted); padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line-3); white-space: nowrap; }
 .dg-item-date { font-size: calc(12px * var(--fs)); color: var(--dim); white-space: nowrap; }
-.dg-item > .dg-fresh { text-align: right; white-space: nowrap; }
-.dg-row-actions { flex: none; width: 124px; display: flex; justify-content: flex-end; align-items: center; gap: 4px; }
+.dg-item-meta > .dg-fresh { min-width: 6.5em; text-align: right; }
+.dg-row-actions { flex: none; display: flex; justify-content: flex-end; align-items: center; gap: 4px; }
+/* With a 다시 만들기 in the list, every row keeps room for it so the meta columns line up. */
+.dg-items:has(.dg-row-actions > .btn) .dg-row-actions { min-width: 112px; }
+.dg-items:has(.dg-row-actions > .btn) .dg-row.renaming { padding-right: 128px; }
+.icon-btn.sm.dg-row-menu { width: 28px; height: 28px; color: var(--text-2); }
+.dg-row:is(:hover, :focus-within) .dg-row-menu, .dg-row-menu[aria-expanded=true] { color: var(--text); background: #262c38; }
 .dg-fresh { font-size: calc(12px * var(--fs)); }
 .dg-fresh.ok { color: var(--add); }
 .dg-fresh.stale { color: #ffcf9e; }
 .dg-fresh.unknown { color: var(--dim); }
-.dg-rename { flex: 1; padding: 8px 10px; }
+.dg-rename > .dg-input { height: 30px; }
+.dg-row.renaming { padding-right: 46px; }
 .dg-empty { padding: 28px 24px; border-radius: 12px; border: 1px dashed var(--line-3); display: flex; flex-direction: column; gap: 6px; align-items: center; text-align: center; }
 .dg-empty .dg-sub { max-width: 440px; }
 .dg-empty-title { font-size: calc(13px * var(--fs)); font-weight: 600; }
@@ -779,6 +789,9 @@ body.term-resizing, body.term-resizing * { cursor: ns-resize !important; user-se
 .dg-log-tail > .last { color: var(--text-2); }
 .chip.dg-chip { max-width: 260px; color: var(--text-2); background: var(--panel); font-size: calc(12px * var(--fs)); gap: 8px; }
 .chip.dg-chip > svg { flex: none; }
+/* The toolbar stays one line down to about 1100px: first the chip's words go, then the repo (the tooltip and the sidebar's spinner still say it). */
+@media (max-width: 1279px) { .chip.dg-chip { max-width: 160px; } .dg-chip-lead { display: none; } }
+@media (max-width: 1179px) { .chip.dg-chip > .trunc { display: none; } }
 .dg-hint { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 14px; border-radius: 10px; background: #151c2b; border: 1px solid #263a63; }
 .dg-hint > p { flex: 1; margin: 0; font-size: calc(13px * var(--fs)); color: var(--text-2); line-height: 1.5; }
 .dg-hint b { color: var(--text); font-weight: 600; }

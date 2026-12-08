@@ -134,7 +134,7 @@ describe("job events", () => {
 
 describe("failure copy", () => {
   it("gives each reason one next step", () => {
-    expect(failureCopy("limit")).toMatchObject({ action: "retry", actionLabel: "다시 시도" });
+    expect(failureCopy("limit")).toMatchObject({ action: "retry", actionLabel: "한도가 풀렸으면 다시 시도", primary: false });
     expect(failureCopy("auth")).toMatchObject({ action: "login", actionLabel: "터미널에서 로그인" });
     expect(failureCopy("timeout")).toMatchObject({ action: "edit", actionLabel: "요청 고치기" });
     expect(failureCopy("error", "결과 파일이 없습니다").body).toBe("결과 파일이 없습니다");

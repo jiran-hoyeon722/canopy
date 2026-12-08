@@ -101,6 +101,53 @@ describe("diagram page navigation", () => {
     expect(JSON.parse(localStorage.getItem("rgb.diagramRepo")!)).toBe("/w/beta");
   });
 
+  it("after ⌘K 만들기, a plain open focuses the repo search again; a typed request survives closing", async () => {
+    render(<App />);
+    await screen.findAllByText("두 번째 커밋");
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    const input = document.querySelector<HTMLInputElement>(".palette-input")!;
+    fireEvent.change(input, { target: { value: "다이어그램 만들기: beta" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    const area = await within(await screen.findByRole("region", { name: /^다이어그램/ })).findByRole("textbox", { name: "beta에서 무엇을 그릴까요?" });
+    await waitFor(() => expect(document.activeElement).toBe(area));
+    fireEvent.change(area, { target: { value: "초안 텍스트" } });
+    fireEvent.keyDown(area, { key: "Escape" });
+    await waitFor(() => expect(page()).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "다이어그램" }));
+    const region = await screen.findByRole("region", { name: /^다이어그램/ });
+    const search = within(region).getByRole("combobox", { name: /저장소 찾기/ });
+    await waitFor(() => expect(document.activeElement).toBe(search));
+    // Past any frame left from the first open.
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(document.activeElement).toBe(search);
+    expect((within(region).getByRole("textbox", { name: "beta에서 무엇을 그릴까요?" }) as HTMLTextAreaElement).value).toBe("초안 텍스트");
+  });
+
+  it("⌘K lists one 만들기 per repo only when the query names the repo, and works over the page", async () => {
+    render(<App />);
+    await screen.findAllByText("두 번째 커밋");
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    const input = document.querySelector<HTMLInputElement>(".palette-input")!;
+    fireEvent.change(input, { target: { value: "다이어그램" } });
+    expect(screen.getAllByRole("option").some((o) => o.textContent?.startsWith("다이어그램 만들기:"))).toBe(false);
+    fireEvent.change(input, { target: { value: "다이어그램 alpha" } });
+    expect(screen.getAllByRole("option").filter((o) => o.textContent?.startsWith("다이어그램 만들기:")).map((o) => o.textContent)).toEqual(["다이어그램 만들기: alpha"]);
+    fireEvent.keyDown(input, { key: "Escape" });
+
+    fireEvent.click(screen.getByRole("button", { name: "다이어그램" }));
+    await waitFor(() => expect(page()).toBeTruthy());
+    fireEvent.keyDown(document.activeElement!, { key: "k", metaKey: true });
+    const again = await waitFor(() => document.querySelector<HTMLInputElement>(".palette-input")!);
+    fireEvent.change(again, { target: { value: "beta" } });
+    expect(screen.getAllByRole("option", { name: /다이어그램 만들기: beta/ })).toHaveLength(1);
+    expect(screen.queryByRole("option", { name: /레포로 이동|Finder/ })).toBeNull();
+    fireEvent.keyDown(again, { key: "Enter" });
+    expect(page()).toBeTruthy();
+    const area = await within(page()!).findByRole("textbox", { name: "beta에서 무엇을 그릴까요?" });
+    await waitFor(() => expect(document.activeElement).toBe(area));
+  });
+
   it("the toolbar chip shows only while a job runs, and opens the page on its repo", async () => {
     jobs = [{ jobId: "j1", repoPath: "/w/alpha", request: "구조", state: "running", stage: "read", startedAt: Date.now() }];
     render(<App />);

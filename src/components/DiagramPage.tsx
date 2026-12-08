@@ -27,6 +27,9 @@ interface PageProps {
   onSelect: (path: string) => void;
   recent: string[];
   onCreated: (path: string) => void;
+  /** Requests being written, per repo: kept by the app so closing the page (Esc) loses none. */
+  drafts: Record<string, Draft | undefined>;
+  onDraft: (path: string, draft: Draft) => void;
   /** Bumped to move focus to the request box (⌘K "다이어그램 만들기: <repo>"). */
   focusComposer: number;
   hintSeen: boolean;
@@ -37,13 +40,17 @@ interface PageProps {
   onClose: () => void;
   /** Another page (환경설정) is open over this one: it answers the keys. */
   covered: boolean;
+  /** A dialog (⌘K) is open over the page: its keys are the dialog's. */
+  paused?: boolean;
   closing?: boolean;
   exitProps?: Presence<unknown>["exitProps"];
 }
 
 // The folder the repo sits in, which tells same-named checkouts apart; the full path is in the tooltip.
+const parentOf = (p: string) => p.replace(/\/[^/]*$/, "");
+export const tildePath = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");
 export const shortPath = (p: string) => {
-  const parts = p.replace(/^\/Users\/[^/]+/, "~").split("/");
+  const parts = tildePath(p).split("/");
   return parts.length > 3 ? `…/${parts.slice(-3, -1).join("/")}` : parts.slice(0, -1).join("/") || "/";
 };
 
@@ -71,7 +78,7 @@ export function orderRepos(repos: PickerRepo[], labels: RepoLabels, recent: stri
 
 /** A full-window page in place of the board: pick a registered repo on the left, make and manage its diagrams on the right. */
 export function DiagramPage(props: PageProps) {
-  const { repos, labels, logs, claude, diagrams, selected, onSelect, recent, onCreated, focusComposer, hintSeen, onHintSeen, onTerminal, onSettings, onError, onClose, covered, closing = false, exitProps } = props;
+  const { repos, labels, logs, claude, diagrams, selected, onSelect, recent, onCreated, drafts, onDraft, focusComposer, hintSeen, onHintSeen, onTerminal, onSettings, onError, onClose, covered, paused = false, closing = false, exitProps } = props;
   const pageRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const areaRef = useRef<HTMLTextAreaElement>(null);
@@ -90,12 +97,22 @@ export function DiagramPage(props: PageProps) {
   const [query, setQuery] = useState("");
   const { recent: recentRows, rest } = useMemo(() => orderRepos(repos, labels, recent, query), [repos, labels, recent, query]);
   const rows = useMemo(() => [...recentRows, ...rest], [recentRows, rest]);
-  const [cursor, setCursor] = useState(() => Math.max(0, rows.findIndex((r) => r.info.path === selected)));
-  const at = Math.min(cursor, rows.length - 1);
+  // The cursor is a repo, not a row number, so it stays on it when the list reorders (a repo moving into 최근 사용).
+  // None: the first match while searching, else the picked repo.
+  const [cursorPath, setCursorPath] = useState<string | null>(selected);
+  const atPath = rows.findIndex((r) => r.info.path === cursorPath);
+  const at = atPath >= 0 ? atPath : query ? 0 : Math.max(0, rows.findIndex((r) => r.info.path === selected));
+  const setCursor = (i: number) => setCursorPath(rows[i]?.info.path ?? null);
+  // The folder most repos sit in goes unsaid: a row names its folder only when it is somewhere else (a submodule, a second root).
+  const mainRoot = useMemo(() => {
+    const n = new Map<string, number>();
+    for (const r of repos) n.set(parentOf(r.info.path), (n.get(parentOf(r.info.path)) ?? 0) + 1);
+    return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+  }, [repos]);
 
-  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
-  const latest = useRef({ query, onClose, covered });
-  latest.current = { query, onClose, covered };
+  const draft = (path && drafts[path]) || EMPTY_DRAFT;
+  const latest = useRef({ query, onClose, covered, paused });
+  latest.current = { query, onClose, covered, paused };
 
   const counts = useMemo(() => {
     const m = new Map<string, number>();
@@ -105,19 +122,27 @@ export function DiagramPage(props: PageProps) {
   const busyPaths = useMemo(() => new Set(diagrams.jobs.filter((j) => j.state === "queued" || j.state === "running").map((j) => j.repoPath)), [diagrams.jobs]);
 
   // Now if the box is there, and again next frame for one a repo switch is about to mount.
+  const areaFrame = useRef(0);
   const focusArea = () => {
     areaRef.current?.focus();
-    requestAnimationFrame(() => areaRef.current?.focus());
+    cancelAnimationFrame(areaFrame.current);
+    areaFrame.current = requestAnimationFrame(() => areaRef.current?.focus());
   };
 
   const reopened = useRef(false);
   useOverlayFocus(closing, pageRef, () => {
     if (reopened.current) setQuery("");
     reopened.current = true;
+    // A frame still pending from before a close (reopened mid-exit) must not pull focus back to the request box.
+    cancelAnimationFrame(areaFrame.current);
     if (focusComposer && path && ready) focusArea();
     else searchRef.current?.focus();
   });
+  // A bump while the page is already open (⌘K over it); at mount the enter callback above has it.
+  const seenFocus = useRef(focusComposer);
   useEffect(() => {
+    if (focusComposer === seenFocus.current) return;
+    seenFocus.current = focusComposer;
     if (focusComposer && !closing) focusArea();
   }, [focusComposer]);
 
@@ -126,18 +151,16 @@ export function DiagramPage(props: PageProps) {
     if (!ready) claude.recheck();
   }, []);
 
-  // A new repo starts from its own default base branch, and the list's cursor follows a repo picked from elsewhere (⌘K, the toolbar chip).
+  // The list's cursor follows a repo picked from elsewhere (⌘K, the toolbar chip).
   useEffect(() => {
-    const i = rows.findIndex((r) => r.info.path === path);
-    if (i >= 0) setCursor(i);
-    setDraft((d) => (d.baseRef === null ? d : { ...d, baseRef: null }));
+    if (path) setCursorPath(path);
   }, [path]);
 
   // Esc goes back to the board unless something inside (the branch list, a menu, a rename) took it first; ⌘F finds a repo.
   useEffect(() => {
     if (closing) return;
     const onKey = (e: KeyboardEvent) => {
-      if (latest.current.covered || e.defaultPrevented || e.isComposing || inTerminal(e.target)) return;
+      if (latest.current.covered || latest.current.paused || e.defaultPrevented || e.isComposing || inTerminal(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
       if (e.key === "Escape") latest.current.onClose();
       else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
@@ -150,13 +173,15 @@ export function DiagramPage(props: PageProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [closing]);
 
+  const cursorKey = `${at}:${rows[at]?.info.path ?? ""}`;
   useEffect(() => {
     document.getElementById(`${listId}-${at}`)?.scrollIntoView?.({ block: "nearest" });
-  }, [at, listId]);
+  }, [cursorKey, listId]);
 
   // Picking ends the search, so the whole list is back with the pick marked in it.
   const choose = (p: string) => {
     onSelect(p);
+    setCursorPath(p);
     setQuery("");
     if (ready) focusArea();
   };
@@ -189,13 +214,15 @@ export function DiagramPage(props: PageProps) {
   };
   const onAction = (job: JobView, action: FailAction) => {
     if (action === "login") return onTerminal(job.repoPath, { kind: "login" });
+    // Retrying or editing waits for the checklist above: no new job while Claude Code is not ready.
+    if (!ready) return;
     diagrams.dismiss(job.jobId);
     if (action === "retry") {
       const req = { repoPath: job.repoPath, request: job.request, kind: job.kind ?? "auto", baseRef: job.baseRef ?? chooseBaseRef(logs[job.repoPath]?.data) };
       diagrams.create(req).catch((e) => onError(`다시 만들지 못했습니다: ${String(e)}`));
     } else {
       onSelect(job.repoPath);
-      setDraft({ text: job.request, kind: job.kind ?? "auto", baseRef: job.baseRef ?? null });
+      onDraft(job.repoPath, { text: job.request, kind: job.kind ?? "auto", baseRef: job.baseRef ?? null });
       focusArea();
     }
   };
@@ -212,8 +239,11 @@ export function DiagramPage(props: PageProps) {
     const l = labels[p];
     const n = counts.get(p) ?? 0;
     const id = identity(r.info);
+    const away = parentOf(p) !== mainRoot;
+    const sub = away || id || r.hidden;
     return (
       <li key={p} id={`${listId}-${i}`} role="option" aria-selected={p === selected}
+        data-tip={`${l?.alias ? `${l.alias} (${r.info.name})` : r.info.name}\n${tildePath(p)}`}
         className={`dgp-repo${i === at ? " cursor" : ""}${r.hidden ? " muted" : ""}`}
         onMouseDown={(e) => e.preventDefault()} onMouseMove={() => i !== at && setCursor(i)} onClick={() => choose(p)}>
         <span className="dgp-repo-line">
@@ -223,11 +253,13 @@ export function DiagramPage(props: PageProps) {
           {busyPaths.has(p) && <Icon name="arc" size={12} className="spin dg-accent dgp-busy" />}
           {n > 0 && <span className="dgp-repo-count" aria-label={`다이어그램 ${n}개`}>{n}</span>}
         </span>
-        <span className="dgp-repo-sub">
-          <span className="trunc">{shortPath(p)}</span>
-          {id && <span className="repo-kind">{id.label}</span>}
-          {r.hidden && <span className="dgp-hidden">숨김</span>}
-        </span>
+        {sub && (
+          <span className="dgp-repo-sub">
+            {away && <span className="trunc">{shortPath(p)}</span>}
+            {id && <span className="repo-kind">{id.label}</span>}
+            {r.hidden && <span className="dgp-hidden">숨김</span>}
+          </span>
+        )}
       </li>
     );
   };
@@ -247,7 +279,7 @@ export function DiagramPage(props: PageProps) {
             ref={searchRef} type="text" placeholder="저장소 찾기" aria-label="저장소 찾기 (이름·별칭·경로)" spellCheck={false} autoComplete="off"
             role="combobox" aria-expanded={rows.length > 0} aria-controls={listId} aria-autocomplete="list"
             aria-activedescendant={rows[at] ? `${listId}-${at}` : undefined}
-            value={query} onChange={(e) => { setQuery(e.target.value); setCursor(0); }} onKeyDown={onListKey}
+            value={query} onChange={(e) => { setQuery(e.target.value); setCursorPath(null); }} onKeyDown={onListKey}
           />
           {query ? (
             <button className="icon-btn sm set-search-clear" aria-label="검색어 지우기" data-tip="검색어 지우기 (Esc)"
@@ -289,7 +321,7 @@ export function DiagramPage(props: PageProps) {
                 <header className="dgp-repo-head">
                   <h2>{label?.emoji && <span aria-hidden="true">{label.emoji} </span>}{nameOf(path)}{label?.alias && <span className="dgp-repo-real">{repo!.info.name}</span>}</h2>
                   <div className="dgp-repo-meta">
-                    <span className="trunc" data-tip={path}>{shortPath(path)}</span>
+                    <span className="trunc mono" data-tip={path}>{tildePath(path)}</span>
                     {log?.branch && <span className="branch-chip">{log.branch}</span>}
                     {ident && <span className="repo-kind" tabIndex={0} data-tip={ident.tip}>{ident.label}</span>}
                     {repo!.hidden && <span className="dgp-hidden" data-tip="보드에서 숨긴 저장소입니다 (환경설정 › 숨긴 레포)">숨김</span>}
@@ -298,9 +330,9 @@ export function DiagramPage(props: PageProps) {
 
                 {ready ? (
                   <Composer key={path} repo={path} name={nameOf(path)} log={log} diagrams={diagrams} fingerprintOf={fingerprintOf}
-                    draft={draft} onDraft={setDraft} areaRef={areaRef} onOpen={view}
+                    draft={draft} onDraft={(d) => onDraft(path, d)} areaRef={areaRef} onOpen={view}
                     note={!hintSeen ? <DiagramReadyHint onDismiss={onHintSeen} /> : undefined}
-                    onCreated={(p) => { setDraft(EMPTY_DRAFT); onCreated(p); }} />
+                    onCreated={(p) => { onDraft(p, EMPTY_DRAFT); onCreated(p); }} />
                 ) : (
                   <GateChecklist step={step} claude={claude} onLogin={() => onTerminal(path, { kind: "login" })} onSettings={onSettings} />
                 )}
@@ -310,7 +342,7 @@ export function DiagramPage(props: PageProps) {
                     {mine.length > 0 && (
                       <ul className="dg-jobs">
                         {mine.map((j) => (
-                          <JobRow key={j.jobId} job={j} name={nameOf(j.repoPath)} onCancel={diagrams.cancel} onDismiss={diagrams.dismiss} onAction={onAction} onView={view} />
+                          <JobRow key={j.jobId} job={j} name={nameOf(j.repoPath)} locked={!ready} onCancel={diagrams.cancel} onDismiss={diagrams.dismiss} onAction={onAction} onView={view} />
                         ))}
                       </ul>
                     )}

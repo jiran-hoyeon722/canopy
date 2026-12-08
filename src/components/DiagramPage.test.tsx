@@ -22,7 +22,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
 
 import { useState } from "react";
 import { DiagramPage, orderRepos, type PickerRepo } from "./DiagramPage";
-import { DiagramToolbar } from "./Diagrams";
+import { DiagramToolbar, type Draft } from "./Diagrams";
 import { useDiagrams } from "../hooks/useDiagrams";
 import { claudeStatusFor } from "../qa/handlers";
 import { normalizeClaudeStatus } from "../lib/claude";
@@ -52,12 +52,13 @@ function Harness({ claude = claudeAt("ready"), start = null, onTerminal = () => 
   const diagrams = useDiagrams(true, () => {}, () => {});
   const [selected, setSelected] = useState<string | null>(start);
   const [recent, setRecent] = useState<string[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, Draft | undefined>>({});
   lastSelected = selected;
   return (
     <>
       <DiagramToolbar jobs={diagrams.jobs} repoName={(p) => p.split("/").pop()!} onOpen={(p) => setSelected(p)} />
       <DiagramPage repos={REPOS} labels={LABELS} logs={{}} claude={claude} diagrams={diagrams} selected={selected} onSelect={setSelected}
-        recent={recent} onCreated={(p) => setRecent([p, ...recent.filter((x) => x !== p)])} focusComposer={focusComposer} hintSeen onHintSeen={() => {}}
+        recent={recent} onCreated={(p) => setRecent([p, ...recent.filter((x) => x !== p)])} drafts={drafts} onDraft={(p, d) => setDrafts((all) => ({ ...all, [p]: d }))} focusComposer={focusComposer} hintSeen onHintSeen={() => {}}
         onTerminal={onTerminal} onSettings={() => {}} onError={() => {}} onClose={onClose} covered={false} />
     </>
   );
@@ -130,6 +131,26 @@ describe("diagram page: repo picker", () => {
     expect(within(options[0]).getByLabelText("다이어그램 2개")).toBeTruthy();
   });
 
+  it("keeps the cursor on the same repo when the list reorders, and shows full names in a tooltip", async () => {
+    const { rerender } = render(<Harness />);
+    await settle();
+    const search = screen.getByRole("combobox", { name: /저장소 찾기/ });
+    fireEvent.change(search, { target: { value: "api" } });
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(lastSelected).toBe("/w/wt-api");
+    const active = () => document.getElementById(search.getAttribute("aria-activedescendant")!)!;
+    expect(active().querySelector(".dgp-repo-name")!.textContent).toBe("wt-api");
+    // Making one moves the repo into 최근 사용; the cursor goes with it.
+    fireEvent.change(screen.getByRole("textbox", { name: "wt-api에서 무엇을 그릴까요?" }), { target: { value: "구조" } });
+    fireEvent.click(screen.getByRole("button", { name: /^만들기/ }));
+    await settle();
+    rerender(<Harness />);
+    expect(screen.getAllByRole("option")[0].querySelector(".dgp-repo-name")!.textContent).toBe("wt-api");
+    expect(active().querySelector(".dgp-repo-name")!.textContent).toBe("wt-api");
+    expect(screen.getAllByRole("option").find((o) => o.textContent!.includes("메신저"))!.getAttribute("data-tip")).toBe("메신저 (client)\n/w/client");
+  });
+
   it("puts recently used repos first", () => {
     const { recent, rest } = orderRepos(REPOS, LABELS, ["/w/old", "/w/client"], "");
     expect(recent.map((r) => r.info.path)).toEqual(["/w/old", "/w/client"]);
@@ -187,10 +208,10 @@ describe("diagram page: gating and creating", () => {
     const row = screen.getByRole("listitem", { name: "메신저 다이어그램 만드는 중" });
     expect(row.textContent).toContain("읽음 src/a.ts");
     expect(row.querySelector(".dg-stage.now")?.textContent).toBe("코드 읽기");
-    expect(screen.getByText("다이어그램 만드는 중 · client")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "다이어그램 만드는 중 · client" })).toBeTruthy();
 
     await act(async () => channel.onmessage({ type: "failed", reason: "timeout", message: "15분" }));
-    expect(screen.queryByText(/다이어그램 만드는 중 ·/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /다이어그램 만드는 중 ·/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "요청 고치기" }));
     expect(area.value).toBe("메시지 전송 순서");
   });
@@ -205,6 +226,48 @@ describe("diagram page: gating and creating", () => {
     expect(screen.getByRole("listitem", { name: "api 다이어그램 만드는 중" })).toBeTruthy();
     await act(async () => listeners.get("diagram-job")!({ payload: { jobId: "j-old", type: "stage", stage: "verify" } }));
     expect(document.querySelector(".dg-stage.now")?.textContent).toBe("검증");
+  });
+});
+
+describe("diagram page: gating failures and drafts", () => {
+  const failOne = async (reason: string) => {
+    fireEvent.change(screen.getByRole("textbox", { name: "api에서 무엇을 그릴까요?" }), { target: { value: "구조" } });
+    fireEvent.click(screen.getByRole("button", { name: /^만들기/ }));
+    await settle();
+    const channel = (created()[0][1] as { onEvent: FakeChannel<unknown> }).onEvent;
+    await act(async () => channel.onmessage({ type: "failed", reason, message: "깨짐" }));
+  };
+
+  it("does not retry a failed job while Claude Code is locked", async () => {
+    const { rerender } = render(<Harness start="/w/api" />);
+    await settle();
+    await failOne("error");
+    rerender(<Harness start="/w/api" claude={claudeAt("skill")} />);
+    expect(screen.getByRole("heading", { name: "다이어그램 스킬이 필요합니다" })).toBeTruthy();
+    const retry = screen.getByRole("button", { name: "다시 시도" }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(true);
+    fireEvent.click(retry);
+    await settle();
+    expect(created()).toHaveLength(1);
+  });
+
+  it("offers no primary retry for a usage limit", async () => {
+    render(<Harness start="/w/api" />);
+    await settle();
+    await failOne("limit");
+    expect(screen.getByRole("button", { name: "한도가 풀렸으면 다시 시도" }).classList.contains("primary")).toBe(false);
+  });
+
+  it("puts the kind back to 자동 once the text leaves the suggestion it came from", async () => {
+    render(<Harness start="/w/api" />);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: /모듈 구조와 의존 관계/ }));
+    expect(screen.getByRole("button", { name: "구조", pressed: true })).toBeTruthy();
+    const area = screen.getByRole("textbox", { name: "api에서 무엇을 그릴까요?" });
+    fireEvent.change(area, { target: { value: "모듈 구조와 의존 관계 중 결제만" } });
+    expect(screen.getByRole("button", { name: "구조", pressed: true })).toBeTruthy();
+    fireEvent.change(area, { target: { value: "결제 승인 흐름 보여줘" } });
+    expect(screen.getByRole("button", { name: "자동", pressed: true })).toBeTruthy();
   });
 });
 
@@ -226,6 +289,7 @@ describe("diagram page: saved diagrams", () => {
     expect(within(menu).getAllByRole("menuitem").map((b) => b.textContent)).toEqual(["최신 코드로 다시 만들기", "대화로 다듬기", "이름 바꾸기", "Finder에서 보기", "삭제…"]);
     fireEvent.click(within(menu).getByRole("menuitem", { name: "삭제…" }));
     expect(invoke.mock.calls.some(([c]) => c === "diagram_delete")).toBe(false);
+    expect(document.activeElement!.textContent).toBe("취소");
     fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "삭제" }));
     await settle();
     expect(invoke).toHaveBeenCalledWith("diagram_delete", { id: "d1" });

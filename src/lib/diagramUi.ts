@@ -207,16 +207,17 @@ export function chipLabel(jobs: JobView[], repoName: (path: string) => string): 
 
 export type FailAction = "retry" | "login" | "edit";
 
-export function failureCopy(reason: DiagramFailure | undefined, message = ""): { title: string; body: string; action: FailAction; actionLabel: string } {
+/** `primary: false` for a limit: retrying right away would only hit it again. */
+export function failureCopy(reason: DiagramFailure | undefined, message = ""): { title: string; body: string; action: FailAction; actionLabel: string; primary: boolean } {
   switch (reason) {
     case "limit":
-      return { title: "사용 한도에 도달했습니다", body: "Claude 계정의 사용량이 다 찼습니다. 한도가 풀린 뒤 같은 요청으로 다시 시도할 수 있습니다.", action: "retry", actionLabel: "다시 시도" };
+      return { title: "사용 한도에 도달했습니다", body: "Claude 계정의 사용량이 다 찼습니다. 한도가 풀린 뒤 같은 요청으로 다시 시도할 수 있습니다.", action: "retry", actionLabel: "한도가 풀렸으면 다시 시도", primary: false };
     case "auth":
-      return { title: "Claude Code 로그인이 필요합니다", body: "로그인이 풀려 그리지 못했습니다. 터미널에서 다시 로그인한 뒤 같은 요청으로 다시 시도하세요.", action: "login", actionLabel: "터미널에서 로그인" };
+      return { title: "Claude Code 로그인이 필요합니다", body: "로그인이 풀려 그리지 못했습니다. 터미널에서 다시 로그인한 뒤 같은 요청으로 다시 시도하세요.", action: "login", actionLabel: "터미널에서 로그인", primary: true };
     case "timeout":
-      return { title: "시간 안에 끝나지 않았습니다", body: "너무 넓은 범위를 그리려다 멈췄습니다. 요청을 한 가지 흐름이나 화면으로 좁혀 보세요.", action: "edit", actionLabel: "요청 고치기" };
+      return { title: "시간 안에 끝나지 않았습니다", body: "너무 넓은 범위를 그리려다 멈췄습니다. 요청을 한 가지 흐름이나 화면으로 좁혀 보세요.", action: "edit", actionLabel: "요청 고치기", primary: true };
     default:
-      return { title: "만들지 못했습니다", body: message || "알 수 없는 오류로 멈췄습니다.", action: "retry", actionLabel: "다시 시도" };
+      return { title: "만들지 못했습니다", body: message || "알 수 없는 오류로 멈췄습니다.", action: "retry", actionLabel: "다시 시도", primary: true };
   }
 }
 
