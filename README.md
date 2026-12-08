@@ -141,6 +141,7 @@ pnpm dev:mock          # http://localhost:1430
 | `?repos=N` | 레포 개수 |
 | `?empty=1` | 스캔 폴더 없이 시작 (빈 화면 확인용) |
 | `?update=new` | 업데이트 확인이 새 버전(v9.9.9)을 돌려줌. `fail`은 네트워크 실패, 생략하면 최신 버전. 자동 확인은 첫 로드 3초 뒤, 하루 한 번만 하므로 다시 보려면 환경설정 › 정보 › [지금 확인] |
+| `?claude=none` | Claude Code 연동 상태. `none`(설치 안 됨)·`login`(로그인 필요)·`skill`(Archify 스킬 없음)·`ready`(기본) |
 
 실제 레포 스냅샷은 읽기 전용 git 명령(status, log)만으로 만들며 `.qa/`는 git에 올라가지 않습니다.
 
@@ -161,5 +162,6 @@ pnpm qa:snapshot ~/Workspaces [--limit 200] [--depth 2]
 | `fetchError(repo, message?)` | 이후 fetch가 실패함. `null`을 넘기면 해제 |
 | `logError(repo, message?)` | 이후 로그·diff 읽기가 실패함 (기본: 20초 타임아웃 문구). `null`을 넘기면 해제 |
 | `unwatched(repos \| "all")` | 감시 실패 레포를 지정하고 새로고침. `[]`로 해제 |
+| `claudeState(state)` | Claude Code 연동 상태를 `none`·`login`·`skill`·`ready`로 바꾸고 창 포커스를 흉내 내 다시 확인시킴 |
 
 목(mock)이 없는 명령을 앱이 부르면 콘솔에 `[qa]` 오류가 찍힙니다.

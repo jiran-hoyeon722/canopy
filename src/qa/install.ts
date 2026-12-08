@@ -1,7 +1,7 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { DEFAULT_REPO_COUNT, fromSnapshot, generateRepos, SYNTH_ROOT, type Snapshot } from "./fixtures";
-import { createHandlers, dispatch, sortedRepos, type World } from "./handlers";
+import { CLAUDE_STATES, createHandlers, dispatch, sortedRepos, type ClaudeState, type World } from "./handlers";
 import * as model from "./model";
 
 const SNAPSHOT_URL = "/.qa/fixtures.json";
@@ -29,11 +29,13 @@ async function loadWorld(params: URLSearchParams): Promise<World> {
   const unwatched = JSON.parse(sessionStorage.getItem(UNWATCHED_KEY) ?? "[]") as string[];
   const u = params.get("update");
   const update = u === "new" || u === "fail" ? u : "none";
+  const c = params.get("claude") as ClaudeState | null;
+  const claude = c && CLAUDE_STATES.includes(c) ? c : "ready";
   if (snap) {
     const repos = fromSnapshot(snap);
-    return { kind: "real", root: snap.root, repos: count === undefined ? repos : repos.slice(0, count), unwatched, update };
+    return { kind: "real", root: snap.root, repos: count === undefined ? repos : repos.slice(0, count), unwatched, update, claude };
   }
-  return { kind: "synthetic", root: SYNTH_ROOT, repos: generateRepos({ count: count ?? DEFAULT_REPO_COUNT }), unwatched, update };
+  return { kind: "synthetic", root: SYNTH_ROOT, repos: generateRepos({ count: count ?? DEFAULT_REPO_COUNT }), unwatched, update, claude };
 }
 
 // Port 1430 has its own localStorage, so the desktop app's settings never leak in. Switching fixtures swaps the
@@ -115,6 +117,13 @@ function qaApi(world: World) {
       repo.error = message ?? undefined;
       changed("repo-changed", repo.info.path);
       return { path: repo.info.path, error: repo.error ?? null };
+    },
+    // The app re-checks Claude Code when its window regains focus, so this fires a focus after switching.
+    claudeState: (state: ClaudeState = "ready") => {
+      if (!CLAUDE_STATES.includes(state)) throw new Error(`[qa] claudeState: ${CLAUDE_STATES.join(" | ")}`);
+      world.claude = state;
+      window.dispatchEvent(new Event("focus"));
+      return state;
     },
     // The app only asks watch_repos when the repo list changes, so this stores the list for the tab and reloads.
     unwatched: (targets: Target[] | "all" = "all") => {

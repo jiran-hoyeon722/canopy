@@ -1,3 +1,4 @@
+mod claude;
 mod editor_theme;
 mod git;
 mod terminal;
@@ -85,6 +86,12 @@ async fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
     blocking(move || update::check(&current)).await
 }
 
+// Read-only: runs `claude --version` and `claude auth status` (local, no tokens) and looks for the skill files.
+#[tauri::command]
+async fn claude_status(force: bool) -> Result<claude::ClaudeStatus, String> {
+    blocking(move || Ok(claude::status(force))).await
+}
+
 // Sessions are keyed to the window that opened them, so one window cannot drive another's shell.
 #[tauri::command]
 async fn terminal_open(cwd: Option<String>, cols: u16, rows: u16, on_event: Channel<TermEvent>, window: tauri::Window, app: AppHandle) -> Result<String, String> {
@@ -147,7 +154,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            scan_repos, repo_log, commit_diff, diff_sides, editor_theme, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in, installed_apps, check_update,
+            scan_repos, repo_log, commit_diff, diff_sides, editor_theme, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in, installed_apps, check_update, claude_status,
             terminal_open, terminal_write, terminal_resize, terminal_ack, terminal_close
         ])
         .build(tauri::generate_context!())

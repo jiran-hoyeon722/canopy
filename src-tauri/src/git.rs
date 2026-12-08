@@ -411,7 +411,7 @@ pub fn resolve_git() {
     git_env();
 }
 
-fn is_executable(p: &Path) -> bool {
+pub(crate) fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
@@ -530,13 +530,13 @@ impl Watchdog {
     }
 }
 
-struct Captured {
-    status: std::process::ExitStatus,
-    stdout: Vec<u8>,
+pub(crate) struct Captured {
+    pub status: std::process::ExitStatus,
+    pub stdout: Vec<u8>,
     stderr: String,
 }
 
-fn run_captured(cmd: &mut Command, limit: Duration) -> Result<Captured, String> {
+pub(crate) fn run_captured(cmd: &mut Command, limit: Duration) -> Result<Captured, String> {
     use std::io::Read;
     let mut child = cmd
         .stdin(Stdio::null())
