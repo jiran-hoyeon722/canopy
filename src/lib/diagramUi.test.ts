@@ -125,9 +125,10 @@ describe("job events", () => {
     const running = { ...start, jobId: "a", state: "running" as const };
     const queued = { ...start, jobId: "b", state: "queued" as const };
     const failed = { ...start, jobId: "c", state: "failed" as const };
-    expect(chipLabel([running, queued, failed])).toBe("다이어그램 만드는 중 2");
-    expect(chipLabel([queued])).toBe("다이어그램 대기 1");
-    expect(chipLabel([failed])).toBeNull();
+    const name = (p: string) => p.split("/").pop()!;
+    expect(chipLabel([queued, running, failed], name)).toBe(`다이어그램 만드는 중 · ${name(running.repoPath)} 외 1`);
+    expect(chipLabel([queued], name)).toBe(`다이어그램 대기 · ${name(queued.repoPath)}`);
+    expect(chipLabel([failed], name)).toBeNull();
   });
 });
 

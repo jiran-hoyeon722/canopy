@@ -196,11 +196,13 @@ export function applyJobEvent(job: JobView, e: DiagramEvent, now = Date.now()): 
 
 export const activeJobs = (jobs: JobView[]) => jobs.filter((j) => j.state === "queued" || j.state === "running");
 
-/** The toolbar chip: "만드는 중 N" while one runs (N counts the queue too), "대기 N" when all wait; null when idle. */
-export function chipLabel(jobs: JobView[]): string | null {
+/** The toolbar chip while something is queued or running, naming the repo it opens: null when idle. */
+export function chipLabel(jobs: JobView[], repoName: (path: string) => string): string | null {
   const active = activeJobs(jobs);
-  if (!active.length) return null;
-  return active.some((j) => j.state === "running") ? `다이어그램 만드는 중 ${active.length}` : `다이어그램 대기 ${active.length}`;
+  const first = active.find((j) => j.state === "running") ?? active[0];
+  if (!first) return null;
+  const more = active.length > 1 ? ` 외 ${active.length - 1}` : "";
+  return `다이어그램 ${first.state === "running" ? "만드는 중" : "대기"} · ${repoName(first.repoPath)}${more}`;
 }
 
 export type FailAction = "retry" | "login" | "edit";
