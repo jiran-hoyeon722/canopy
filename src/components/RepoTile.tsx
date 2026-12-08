@@ -26,7 +26,6 @@ import { highlightRanges, type TileHits } from "../lib/search";
 import { formatClock, formatCommitAgo, formatFull } from "../lib/time";
 import type { LogState } from "../hooks/useBoard";
 import { Overflow } from "./Overflow";
-import { DiagramsOn, DiagramTileButton, DiagramTileJobs } from "./Diagrams";
 import { Icon, RefIcon } from "./Icon";
 import { EASE_STD, FLIP_MS, SETTLE_MS as FLIP_SETTLE_MS } from "../lib/flip";
 import { branchCompareLink, commitLink, compareLabel, openRepoLabel, webBranch } from "../lib/weblinks";
@@ -194,11 +193,6 @@ function Skeleton({ cols, shimmer }: { cols: string; shimmer: boolean }) {
 
 // A bot account's '[bot]' suffix takes room the name needs; the row's tooltip keeps the full name.
 export const authorLabel = (name: string) => name.replace(/\s*\[bot\]$/, "");
-
-// The header's 다이어그램 button: labeled from this line width (at 14px), icon and count only below it.
-const DIAGRAM_WIDE_AT = 520;
-const DIAGRAM_W = 112;
-const DIAGRAM_NARROW_W = 52;
 
 const NO_TERMS: string[] = [];
 const NO_FLASH = new Set<string>();
@@ -457,10 +451,6 @@ function RepoTileImpl({
   const detailH = detailFit !== null && (fitCols.date || fitCols.author) ? Math.min(detailCap, detailFit) : detailCap;
   const fitInput = useRef({ graphW: 0, pillGraphW: 0, fontScale });
   const [shownTools, setShownTools] = useState(Infinity);
-  const dgOn = useContext(DiagramsOn);
-  const dgOnRef = useRef(dgOn);
-  dgOnRef.current = dgOn;
-  const [dgWide, setDgWide] = useState(true);
   const lineRef = useRef<HTMLDivElement>(null);
   const toolsRef = useRef<HTMLDivElement>(null);
   // Widths the column and header decisions are made from, and the body's height for the row window, as the shared
@@ -793,12 +783,7 @@ function RepoTileImpl({
     const next = rowColumns(bodyW, fitInput.current.graphW, fitInput.current.fontScale, fitInput.current.pillGraphW);
     setFitCols((cur) => (sameColumns(cur, next) ? cur : next));
     if (!line) return;
-    // The labeled 다이어그램 button stands outside the folding tools; a narrow line keeps only its icon.
-    const scale = fitInput.current.fontScale;
-    const wide = lineW >= Math.round(DIAGRAM_WIDE_AT * scale);
-    const reserved = dgOnRef.current ? Math.round((wide ? DIAGRAM_W : DIAGRAM_NARROW_W) * scale) : 0;
-    setDgWide(wide);
-    setShownTools(toolsShown(lineW - reserved, toolCount.current, scale, gripRef.current));
+    setShownTools(toolsShown(lineW, toolCount.current, fitInput.current.fontScale, gripRef.current));
   }, []);
   // Graph geometry scales with the row, in Git Graph's proportions (lane 16, line 2, dot radius 4 at a 24px row).
   // Whole-pixel lane spacing keeps the 2px verticals sharp.
@@ -1865,7 +1850,6 @@ function RepoTileImpl({
           )}
           </div>
           <div ref={toolsRef} className="tile-tools">
-            {dgOn && <DiagramTileButton path={repo.path} name={label?.alias ?? repo.name} wide={dgWide} />}
             {inlineTools.slice(0, -1)}
             {foldedTools.length > 0 && (
               <Overflow className={`icon-btn tile-more${foldedOn ? " on" : ""}`} label="도구 더보기" tip="이 레포의 다른 도구"
@@ -1901,8 +1885,6 @@ function RepoTileImpl({
           {identity && <span className="repo-kind-slot"><span className="repo-kind" tabIndex={0} title="" data-tip={identity.tip}>{identity.label}</span></span>}
         </div>
       </header>
-
-      {dgOn && <DiagramTileJobs path={repo.path} name={label?.alias ?? repo.name} />}
 
       {labelDraft && (
         <form className="label-bar" aria-label="별칭·이모지 편집"

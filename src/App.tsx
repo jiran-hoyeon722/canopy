@@ -16,10 +16,11 @@ import { aboutSection, FontSizeControl, ModalDialog, SettingsPage, UpdateActions
 import { useUpdateCheck } from "./hooks/useUpdateCheck";
 import { useClaudeStatus } from "./hooks/useClaudeStatus";
 import { claudeSection } from "./components/ClaudeSettings";
-import { DiagramProvider, DiagramReadyHint, DiagramToolbar, type DiagramApi } from "./components/Diagrams";
+import { DiagramToolbar, type Draft } from "./components/Diagrams";
+import { DiagramPage, type PickerRepo } from "./components/DiagramPage";
 import { useDiagrams } from "./hooks/useDiagrams";
 import { openDiagram, type DiagramMeta } from "./lib/diagrams";
-import { gateStep, kindLabel, type JobView } from "./lib/diagramUi";
+import { chipLabel, kindLabel, type JobView } from "./lib/diagramUi";
 import { INSTALL_COMMAND } from "./lib/update";
 import { particle } from "./lib/josa";
 import { formatAgo } from "./lib/time";
@@ -85,6 +86,7 @@ const SHORTCUTS: [string, string][] = [
   ["?", "이 도움말"],
 ];
 
+const DG_RECENT_MAX = 5;
 const DIAGRAM_WORDS = ["다이어그램", "diagram", "claude", "archify", "그리기", "흐름", "구조"];
 
 const SEARCH_HELP = "커밋 제목·해시·레포 이름. author:이름  branch:이름  since:7d  @me";
@@ -205,7 +207,11 @@ export default function App() {
   const claude = useClaudeStatus();
   const [dgRecent, setDgRecent] = useStored<string[]>("rgb.diagramRecent", [], normalizePaths);
   const [dgHintSeen, setDgHintSeen] = useStored<boolean>("rgb.diagramHintSeen", false, (v) => v === true);
-  const dgApi = useRef<DiagramApi | null>(null);
+  // The diagram page: open or not, the repo it shows (kept between launches), and a bump that moves focus to its request box.
+  const [dgPage, setDgPage] = useState(false);
+  const [dgRepo, setDgRepo] = useStored<string | null>("rgb.diagramRepo", null, (v) => (typeof v === "string" ? v : null));
+  const [dgFocus, setDgFocus] = useState(0);
+  const [dgDrafts, setDgDrafts] = useState<Record<string, Draft | undefined>>({});
   // Set below once the toast and the repo names exist; the hook keeps the latest through refs.
   const dgEvents = useRef<{ done: (meta: DiagramMeta) => void; failed: (job: JobView) => void }>({ done: () => {}, failed: () => {} });
   const diagrams = useDiagrams(true, (m) => dgEvents.current.done(m), (j) => dgEvents.current.failed(j));
@@ -782,7 +788,7 @@ export default function App() {
         setDiff(null);
         openPalette();
       } else if (diff) return;
-      // ⌘K is ignored under 환경설정 so two modals never stack; zoom still works there to preview the 화면 크기 row.
+      // ⌘K is ignored under 환경설정 so two modals never stack (over the diagram page it offers only diagram commands); zoom still works there to preview the 화면 크기 row.
       else if (mod && key === "k" && !settings) {
         if (palette) closePalette();
         else openPalette();
@@ -793,7 +799,7 @@ export default function App() {
       } else if (mod && (key === "=" || key === "+")) changeZoom(stepZoom(zoom, 1));
       else if (mod && key === "-") changeZoom(stepZoom(zoom, -1));
       else if (mod && key === "0") changeZoom(1);
-      else if (settings) return;
+      else if (settings || dgPage) return;
       else if (mod && key === "f") focusSearch();
       else if (mod && key === "r") boardRef.current.sync();
       else if (mod && key === "g") goToMatch(e.shiftKey ? -1 : 1);
@@ -809,7 +815,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [diff, help, maxed, goToMatch, palette, settings, zoom, terms.shown]);
+  }, [diff, help, maxed, goToMatch, palette, settings, dgPage, zoom, terms.shown]);
 
   const showToast = (t: Omit<Toast, "id">) => {
     clearTimeout(toastTimer.current);
@@ -817,15 +823,18 @@ export default function App() {
     toastTimer.current = setTimeout(() => setToast(null), TOAST_MS);
   };
   const dgRepoName = (p: string) => {
-    const r = board.repos.find((x) => x.path === p);
+    const r = board.repos.find((x) => x.path === p) ?? board.hiddenRepos.find((x) => x.path === p);
     return r ? repoTitle(r.name, labels[p]) : p.split("/").pop() ?? p;
   };
   dgEvents.current = {
-    done: (meta) => showToast({ ok: true, repo: dgRepoName(meta.repoPath), text: meta.title, action: { label: "열기", run: () => void openDiagram(meta.id).catch((e) => showToast({ text: `다이어그램을 열지 못했습니다: ${String(e)}` })) } }),
+    // The page already shows the finished job, with 열기, for the repo it is on.
+    done: (meta) => dgPage && dgRepo === meta.repoPath ? undefined : showToast({ ok: true, repo: dgRepoName(meta.repoPath), text: meta.title, action: { label: "열기", run: () => void openDiagram(meta.id).catch((e) => showToast({ text: `다이어그램을 열지 못했습니다: ${String(e)}` })) } }),
     failed: (job) => {
       if (job.reason === "auth") claude.recheck();
       if (!job.repoPath) return showToast({ text: `다이어그램을 만들지 못했습니다${job.message ? `: ${job.message}` : ""}` });
-      showToast({ repo: dgRepoName(job.repoPath), text: "다이어그램을 만들지 못했습니다", action: { label: "보기", run: () => goToRepo(job.repoPath) } });
+      // The page already shows the failure, with its next step, for the repo it is on.
+      if (dgPage && dgRepo === job.repoPath) return;
+      showToast({ repo: dgRepoName(job.repoPath), text: "다이어그램을 만들지 못했습니다", action: { label: "보기", run: () => openDiagramPage(job.repoPath) } });
     },
   };
   const copyInstall = () => {
@@ -908,7 +917,9 @@ export default function App() {
       setFold(next);
     }
   }, [fontSize, board.repos.length, coachSeen]);
-  useLayoutEffect(fitToolbar, [fitToolbar, fold, noRepos, maxed]);
+  // The diagram chip comes and goes with its jobs and is as wide as its label.
+  const dgChip = chipLabel(diagrams.jobs, dgRepoName);
+  useLayoutEffect(fitToolbar, [fitToolbar, fold, noRepos, maxed, dgChip]);
   useEffect(() => {
     const bar = toolbarRef.current;
     if (!bar || typeof ResizeObserver === "undefined") return;
@@ -1063,15 +1074,15 @@ export default function App() {
   const onOpenWeb = useCallback((url: string, webUrl: string) => void openWebRef.current(url, webUrl), []);
   const terminalName = terminalApp && terminalApp !== "Terminal" ? appLabel(terminalApp) : "터미널";
 
-  // From ⌘K: to the repo's tile first, so the panel opens under its button.
-  const createDiagramFor = (path: string) => {
-    goToRepo(path);
-    requestAnimationFrame(() => dgApi.current?.openCreate(path));
-  };
-  const jumpToDiagramJob = (path: string) => {
-    goToRepo(path);
-    requestAnimationFrame(() => tileEl(path)?.querySelector(".dg-jobs")?.scrollIntoView?.({ block: "nearest", behavior: reduced() ? "auto" : "smooth" }));
-  };
+  // With a repo, the page opens on it; `compose` also puts the cursor in its request box.
+  function openDiagramPage(path?: string, compose = false) {
+    if (path) setDgRepo(path);
+    // A one-shot: a plain open puts focus in the repo search again.
+    setDgFocus((n) => (compose ? n + 1 : 0));
+    setHelp(false);
+    setDgPage(true);
+  }
+  const createDiagramFor = (path: string) => openDiagramPage(path, true);
 
   const buildCommands = (ctx: string | null, hover: string | null = null): PaletteCommand[] => {
     const repoName = (p: string) => {
@@ -1137,7 +1148,7 @@ export default function App() {
       { id: "sync", group: "동작", label: "동기화", hint: "⌘R", keywords: ["새로고침", "refresh", "sync"], run: () => board.sync() },
       { id: "fetch", group: "동작", label: "모든 레포 fetch", keywords: ["원격", "fetch", "pull"], run: () => { void fetchAll(); } },
       { id: "term:open", group: "동작", label: "터미널 열기", keywords: ["terminal", "shell", "셸", "새 탭"], run: () => openTerminalAt(terms.lastCwd) },
-      { id: "diagram:new", group: "동작", label: "다이어그램 만들기…", keywords: [...DIAGRAM_WORDS, "저장소 고르기"], run: () => dgApi.current?.openCreate(null) },
+      { id: "diagram:page", group: "동작", label: "다이어그램 페이지 열기", keywords: [...DIAGRAM_WORDS, "저장소 고르기", "만들기", "목록"], run: () => openDiagramPage() },
       { id: "term:toggle", group: "동작", label: "터미널 패널 토글", hint: "⌃`", keywords: ["terminal", "shell", "숨기기", "보이기"], run: toggleTerminal },
       { id: "search", group: "동작", label: "커밋·레포 검색", hint: "/", keywords: ["찾기", "search"], run: focusSearch },
       ...(shownChanged.length ? [{ id: "changed", group: "동작", label: `다음 변경된 레포로 이동 (${shownChanged.length})`, keywords: ["변경", "업데이트", "이동"], run: jumpToChanged }] : []),
@@ -1160,7 +1171,7 @@ export default function App() {
         const n = repoName(d.repoPath);
         return { id: `diagram:${d.id}`, group: "다이어그램", label: `다이어그램: ${d.title} (${n})`, keywords: [n, d.request, kindLabel(d.kind), ...DIAGRAM_WORDS], searchOnly: true, run: () => openDiagram(d.id).catch((e) => showToast({ text: `다이어그램을 열지 못했습니다: ${String(e)}` })) };
       }),
-      ...board.repos.map((r): PaletteCommand => ({ id: `diagram-new:${r.path}`, group: "다이어그램", label: `다이어그램 만들기: ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), ...DIAGRAM_WORDS], searchOnly: true, run: () => createDiagramFor(r.path) })),
+      ...board.repos.map((r): PaletteCommand => ({ id: `diagram-new:${r.path}`, group: "다이어그램", label: `다이어그램 만들기: ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), ...DIAGRAM_WORDS], searchOnly: true, requires: repoWords(r.path, r.name), run: () => createDiagramFor(r.path) })),
       ...board.repos.map((r): PaletteCommand => ({ id: `repo:${r.path}`, group: "레포로 이동", label: repoTitle(r.name, labels[r.path]), keywords: repoWords(r.path, r.name), run: () => goToRepo(r.path) })),
       ...board.repos.flatMap((r): PaletteCommand[] => {
         if (r.path === ctx) return [];
@@ -1175,6 +1186,9 @@ export default function App() {
     );
     return list;
   };
+  // Over the diagram page the board's commands would act out of sight: only saved diagrams (listed from the start) and making one in a repo.
+  const diagramCommands = (all: PaletteCommand[]) =>
+    all.filter((c) => (c.id.startsWith("diagram:") && c.id !== "diagram:page") || c.id.startsWith("diagram-new:")).map((c) => (c.id.startsWith("diagram:") ? { ...c, searchOnly: false } : c));
 
   const settingSections = (): SettingSection[] => [
     {
@@ -1361,15 +1375,18 @@ export default function App() {
   const diffP = usePresence(diff);
   const paletteP = usePresence(palette);
   const settingsP = usePresence(settings);
+  const dgPageP = usePresence(dgPage);
+  const dgActive = diagrams.jobs.filter((j) => j.state === "queued" || j.state === "running").length;
+  const dgRepos: PickerRepo[] = [
+    ...board.repos.map((info) => ({ info, hidden: false })),
+    ...board.hiddenRepos.map((info) => ({ info, hidden: true })),
+  ];
   const helpP = usePresence(help);
   const toastP = usePresence(toast);
 
   return (
-    <DiagramProvider claude={claude} diagrams={diagrams} repos={board.repos} logs={board.logs} repoName={dgRepoName}
-      onTerminal={openTerminalAt} onSettings={() => { setSettingsAt("claude"); setSettings(true); }} onError={(text) => showToast({ text })}
-      recent={dgRecent} onRecent={setDgRecent} apiRef={dgApi}>
-    <div className={`app${terms.shown ? " term-open" : ""}${settings ? " settings-open" : ""}`} style={{ ["--term-h" as string]: `${termH}px` }}>
-      <aside className="sidebar" inert={settings}>
+    <div className={`app${terms.shown ? " term-open" : ""}${settings || dgPage ? " settings-open" : ""}${dgPage && !settings ? " dg-open" : ""}`} style={{ ["--term-h" as string]: `${termH}px` }}>
+      <aside className="sidebar" inert={settings || dgPage}>
         <div className="brand">
           <img src="/canopy-mark.svg" width="26" height="26" alt="" />
           <span>Canopy</span>
@@ -1386,11 +1403,17 @@ export default function App() {
           <button className="nav dim" onClick={() => board.addRoot()} data-tip="레포가 들어 있는 폴더를 골라 스캔 목록에 추가"><Icon name="plus" size={14} />폴더 추가</button>
         </nav>
         {board.scanErrors.length > 0 && <div className="error small">{board.scanErrors.join("\n")}</div>}
-        <button className="nav dim push-bottom" onClick={() => setSettings(true)} data-tip="화면·글자 크기, 그래프 색상, 동기화 설정과 버전 정보 (⌘,)"><Icon name="gear" size={14} />환경설정</button>
-        <button className="nav dim" onClick={() => setHelp(true)} data-tip="키보드 단축키 목록 보기 (?)"><span className="kbd">?</span>단축키</button>
+        <div className="nav-group push-bottom" role="group" aria-label="앱">
+          <button className="nav dim" onClick={() => openDiagramPage()} data-tip="저장소를 골라 Claude Code로 흐름·구조 다이어그램을 만들고 모아 보기">
+            <Icon name="diagram" size={14} />다이어그램
+            {dgActive > 0 && <Icon name="arc" size={12} className="spin dg-accent push" />}
+          </button>
+          <button className="nav dim" onClick={() => setSettings(true)} data-tip="화면·글자 크기, 그래프 색상, 동기화 설정과 버전 정보 (⌘,)"><Icon name="gear" size={14} />환경설정</button>
+          <button className="nav dim" onClick={() => setHelp(true)} data-tip="키보드 단축키 목록 보기 (?)"><span className="kbd">?</span>단축키</button>
+        </div>
       </aside>
 
-      <main className="main" ref={mainRef} inert={settings}>
+      <main className="main" ref={mainRef} inert={settings || dgPage}>
         <header className={`toolbar${fold === 4 ? " wrap" : ""}`} ref={toolbarRef}>
           <div className={`search${searching ? " searching" : ""}`}>
             <label htmlFor="q" className="sr">커밋·레포 검색</label>
@@ -1449,7 +1472,7 @@ export default function App() {
               aria-label={board.unwatched.length ? `실시간 · 감시하지 못한 레포 ${board.unwatched.length}개` : "실시간"}>
               <span className={`live-dot${board.unwatched.length ? " warn" : ""}`} />실시간
             </span>
-            {!noRepos && <DiagramToolbar jobs={diagrams.jobs} repoName={dgRepoName} onJump={jumpToDiagramJob} />}
+            {!noRepos && <DiagramToolbar jobs={diagrams.jobs} repoName={dgRepoName} onOpen={(p) => openDiagramPage(p)} />}
             {!noRepos && (
               <button className="btn" onClick={() => void fetchAll()} disabled={fetchingAny} data-tip="모든 레포에서 git fetch로 원격 변경 확인">
                 <Icon name="fetch" size={14} className={fetchingAny ? "pulse" : ""} />Fetch
@@ -1471,8 +1494,6 @@ export default function App() {
             <button className="icon-btn sm" aria-label="새 버전 알림 닫기" data-tip="이 버전 알림 다시 보지 않기 (환경설정 › 정보에서 계속 볼 수 있습니다)" onClick={update.dismiss}><Icon name="close" size={12} /></button>
           </div>
         )}
-
-        {!noRepos && !dgHintSeen && gateStep(claude.status) === "ready" && <DiagramReadyHint onDismiss={() => setDgHintSeen(true)} />}
 
         {searching && visible.length > 0 && (
           <div className={targets.length > 0 ? "search-summary" : "sr"} role="status">
@@ -1566,7 +1587,17 @@ export default function App() {
 
       {diffP.value && <DiffDrawer req={diffP.value} onClose={() => setDiff(null)} closing={diffP.closing} exitProps={diffP.exitProps} />}
 
-      {paletteP.value && <CommandPalette commands={buildCommands(paletteP.value.ctx, paletteP.value.hover)} onClose={closePalette} closing={paletteP.closing} exitProps={paletteP.exitProps} />}
+      {paletteP.value && <CommandPalette commands={dgPage ? diagramCommands(buildCommands(null)) : buildCommands(paletteP.value.ctx, paletteP.value.hover)} onClose={closePalette} closing={paletteP.closing} exitProps={paletteP.exitProps} />}
+
+      {dgPageP.value && (
+        <DiagramPage repos={dgRepos} labels={labels} logs={board.logs} claude={claude} diagrams={diagrams}
+          selected={dgRepo} onSelect={setDgRepo} recent={dgRecent}
+          onCreated={(p) => { setDgRecent([p, ...dgRecent.filter((x) => x !== p)].slice(0, DG_RECENT_MAX)); setDgHintSeen(true); }}
+          drafts={dgDrafts} onDraft={(p, d) => setDgDrafts((all) => ({ ...all, [p]: d }))}
+          focusComposer={dgFocus} hintSeen={dgHintSeen} onHintSeen={() => setDgHintSeen(true)}
+          onTerminal={openTerminalAt} onSettings={() => { setSettingsAt("claude"); setSettings(true); }} onError={(text) => showToast({ text })}
+          onClose={() => setDgPage(false)} covered={settings} paused={!!palette} closing={dgPageP.closing} exitProps={dgPageP.exitProps} />
+      )}
 
       {settingsP.value && <SettingsPage sections={settingSections()} initialSection={settingsAt} onClose={() => setSettings(false)} closing={settingsP.closing} exitProps={settingsP.exitProps} />}
 
@@ -1597,6 +1628,5 @@ export default function App() {
         </div>
       )}
     </div>
-    </DiagramProvider>
   );
 }

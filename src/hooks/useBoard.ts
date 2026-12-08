@@ -615,6 +615,9 @@ export function useBoard() {
     [hiddenPaths, scanned],
   );
 
+  // The hidden repos the scan still finds, for pickers that list every registered repo.
+  const hiddenRepos = useMemo(() => scanned.filter((r) => hiddenPaths.includes(r.path)), [scanned, hiddenPaths]);
+
   const freshCount = useCallback(
     (path: string) => freshCountOf(logs[path], lastSeen[path]),
     [logs, lastSeen],
@@ -623,6 +626,6 @@ export function useBoard() {
   return {
     roots, repos, logs, syncedAt, syncing, sortEpoch, scanProgress, scanErrors, sync, loadLog, addRoot, removeRoot, restoreRoot, markSeen, markAllSeen, freshCount,
     fetchInterval, setFetchInterval, fetching, fetchErrors, fetchRetryAt, online, fetchedAt, fetchOne, fetchAll, unwatched, markVisible,
-    pathFilters, setPathFilter, hidden, hideRepo, showRepo, noAutoFetch, toggleAutoFetch,
+    pathFilters, setPathFilter, hidden, hiddenRepos, hideRepo, showRepo, noAutoFetch, toggleAutoFetch,
   };
 }
