@@ -3,8 +3,8 @@ use serde_json::Value;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const FILE: &str = "claude-usage.json";
@@ -78,11 +78,20 @@ pub fn load(path: &Path) -> Option<Snapshot> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
+static STORE: Mutex<()> = Mutex::new(());
+
+/// Writes `snap` unless the file already holds a later one: a long job reports the limits it saw at its start, which a
+/// probe made during the job has already superseded.
 pub fn store(path: &Path, snap: &Snapshot) -> Result<(), String> {
+    let _guard = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    if load(path).is_some_and(|old| old.observed_at > snap.observed_at) {
+        return Ok(());
+    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    let tmp = path.with_extension(format!("tmp-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst)));
     std::fs::write(&tmp, serde_json::to_vec(snap).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| {
         std::fs::remove_file(&tmp).ok();
@@ -179,7 +188,6 @@ mod tests {
     use std::os::unix::process::CommandExt;
 
     fn temp(tag: &str) -> PathBuf {
-        use std::sync::atomic::AtomicUsize;
         static N: AtomicUsize = AtomicUsize::new(0);
         let p = std::env::temp_dir().join(format!("canopy-usage-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::remove_dir_all(&p);
@@ -230,6 +238,32 @@ mod tests {
         assert_eq!(load(&path), Some(s));
         std::fs::write(&path, "not json").unwrap();
         assert_eq!(load(&path), None);
+    }
+
+    #[test]
+    fn an_older_snapshot_does_not_replace_a_newer_one() {
+        let dir = temp("store-order");
+        let path = dir.join(FILE);
+        let at = |ms: u64, u: f64| {
+            let mut s = from_event(&serde_json::from_str(EVENT).unwrap(), ms).unwrap();
+            s.windows.five_hour.as_mut().unwrap().utilization = u;
+            s
+        };
+        store(&path, &at(200, 0.6)).unwrap();
+        store(&path, &at(100, 0.4)).unwrap();
+        assert_eq!(load(&path), Some(at(200, 0.6)));
+        store(&path, &at(300, 0.7)).unwrap();
+        assert_eq!(load(&path), Some(at(300, 0.7)));
+
+        let writers: Vec<_> = (0..8u64)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || store(&path, &at(1000 + i, 0.1)).unwrap())
+            })
+            .collect();
+        writers.into_iter().for_each(|t| t.join().unwrap());
+        assert_eq!(load(&path).map(|s| s.observed_at), Some(1007));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp files left behind");
     }
 
     #[test]

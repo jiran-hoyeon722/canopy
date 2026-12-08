@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Icon } from "./Icon";
-import { AccountFooter, UsageStrip } from "./ClaudeUsage";
+import { AccountFooter, limitNotice, UsageStrip } from "./ClaudeUsage";
 import { Composer, DiagramLibrary, DiagramReadyHint, EMPTY_DRAFT, GateChecklist, JobRow, type Draft } from "./Diagrams";
 import { openDiagram, type DiagramMeta } from "../lib/diagrams";
 import { chooseBaseRef, gateStep, kindHint, type FailAction, type JobView } from "../lib/diagramUi";
@@ -95,9 +95,13 @@ export function DiagramPage(props: PageProps) {
     return r ? (labels[p]?.alias ?? r.info.name) : p.split("/").pop() ?? p;
   };
   const fingerprintOf = (p: string) => logs[p]?.data?.fingerprint ?? "";
-  const account = useClaudeAccount(claude.status?.checkedAt);
+  const accountState = useClaudeAccount(claude.status?.checkedAt);
+  // 다시 확인 re-runs the status check: one `claude auth status` refreshes the checklist, the probe button and (through
+  // checkedAt) the footer together.
+  const account = { ...accountState, checking: claude.checking, recheck: claude.recheck };
   const usage = useClaudeUsage(diagrams.jobs);
-  const canProbe = !!claude.status?.cli.found && claude.status.login !== "missing";
+  const strip = <UsageStrip state={usage} diagrams={diagrams.list} step={step} />;
+  const limited = limitNotice(usage.usage);
 
   const [query, setQuery] = useState("");
   const { recent: recentRows, rest } = useMemo(() => orderRepos(repos, labels, recent, query), [repos, labels, recent, query]);
@@ -316,13 +320,15 @@ export function DiagramPage(props: PageProps) {
         </header>
         <div className="set-body">
           <div className="dgp-inner">
-            <UsageStrip state={usage} diagrams={diagrams.list} canProbe={canProbe} />
             {!path ? (
+              <>
+              {strip}
               <div className="dgp-none">
                 <Icon name="diagram" size={28} className="dg-accent" />
                 <h2>왼쪽에서 저장소를 고르세요</h2>
                 <p>고른 저장소의 코드를 이 Mac의 Claude Code가 읽고 흐름·호출 순서·구조를 그려 둡니다.</p>
               </div>
+              </>
             ) : (
               <>
                 <header className="dgp-repo-head">
@@ -335,6 +341,8 @@ export function DiagramPage(props: PageProps) {
                   </div>
                 </header>
 
+                {strip}
+                {ready && limited && <p className="dg-limit-note" role="status"><Icon name="warn" size={13} />{limited}</p>}
                 {ready ? (
                   <Composer key={path} repo={path} name={nameOf(path)} log={log} diagrams={diagrams} fingerprintOf={fingerprintOf}
                     draft={draft} onDraft={(d) => onDraft(path, d)} areaRef={areaRef} onOpen={view}

@@ -132,7 +132,7 @@ function qaApi(world: World) {
     usage: (state: UsageState = "normal") => {
       if (!USAGE_STATES.includes(state)) throw new Error(`[qa] usage: ${USAGE_STATES.join(" | ")}`);
       world.usage = state;
-      world.usageAt = Date.now() - 12 * 60_000;
+      world.usageAt = undefined;
       window.dispatchEvent(new Event("focus"));
       return state;
     },

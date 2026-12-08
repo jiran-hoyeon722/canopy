@@ -21,7 +21,7 @@ export interface World {
   usageAt?: number;
 }
 
-export const USAGE_STATES = ["none", "normal", "warn", "limit"] as const;
+export const USAGE_STATES = ["none", "normal", "warn", "limit", "overage", "stale"] as const;
 export type UsageState = (typeof USAGE_STATES)[number];
 
 export const QA_ACCOUNT = { email: "dev@example.com", orgName: "Example Org", plan: "team" };
@@ -34,23 +34,28 @@ export function claudeAccountFor(state: ClaudeState = "ready") {
 }
 
 const HOUR_MS = 3600_000;
-const USAGE_LEVELS: Record<Exclude<UsageState, "none">, { status: string; five: [number, string]; seven: [number, string] }> = {
+const USAGE_LEVELS: Record<Exclude<UsageState, "none">, { status: string; five: [number, string]; seven: [number, string]; overage?: boolean }> = {
   normal: { status: "allowed", five: [0.42, "allowed"], seven: [0.55, "allowed"] },
   warn: { status: "allowed_warning", five: [0.86, "allowed_warning"], seven: [0.62, "allowed"] },
   limit: { status: "rejected", five: [1, "rejected"], seven: [0.93, "allowed_warning"] },
+  // Past the 5-hour limit and drawing on extra usage.
+  overage: { status: "rejected", five: [1, "rejected"], seven: [0.71, "allowed"], overage: true },
+  // Taken six hours ago: the 5-hour window has rolled over since.
+  stale: { status: "allowed", five: [0.64, "allowed"], seven: [0.58, "allowed"] },
 };
 
 /** The 5-hour window resets on the next whole hour after two hours from now, the week three days out at 09:00. */
-export function usageFor(state: UsageState = "normal", observedAt = Date.now() - 12 * 60_000) {
+export function usageFor(state: UsageState = "normal", observedAt?: number) {
   if (state === "none") return null;
   const level = USAGE_LEVELS[state];
+  observedAt ??= Date.now() - (state === "stale" ? 6 * HOUR_MS : 12 * 60_000);
   const five = new Date(observedAt + 2 * HOUR_MS);
   five.setMinutes(0, 0, 0);
   const week = new Date(observedAt + 3 * 24 * HOUR_MS);
   week.setHours(9, 0, 0, 0);
   const [fiveAt, weekAt] = [Math.floor(five.getTime() / 1000), Math.floor(week.getTime() / 1000)];
   return {
-    observedAt, status: level.status, rateLimitType: "five_hour", resetsAt: fiveAt, isUsingOverage: false, overageStatus: "rejected",
+    observedAt, status: level.status, rateLimitType: "five_hour", resetsAt: fiveAt, isUsingOverage: !!level.overage, overageStatus: level.overage ? "allowed" : "rejected",
     windows: { fiveHour: { utilization: level.five[0], resetsAt: fiveAt, status: level.five[1] }, sevenDay: { utilization: level.seven[0], resetsAt: weekAt, status: level.seven[1] } },
   };
 }

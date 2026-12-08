@@ -110,9 +110,9 @@ describe("Canopy's own usage", () => {
   });
 
   it("describes one run, leaving out what a diagram from before the record lacks", () => {
-    expect(diagramRunLines({ costUsd: 0.8412, numTurns: 38, inputTokens: 1_380_200, outputTokens: 9_100, durationMs: 252_000 })).toEqual(["약 $0.84 (정가 환산)", "38턴 · 입력 1.4M · 출력 9K · 4분 12초"]);
+    expect(diagramRunLines({ costUsd: 0.8412, numTurns: 38, inputTokens: 1_380_200, outputTokens: 9_100, durationMs: 252_000 })).toEqual(["만드는 데 4분 12초 · 38턴", "약 $0.84 (정가 환산)", "입력 토큰 1.4M · 출력 토큰 9K"]);
     expect(diagramRunLines({ costUsd: 0.0037, durationMs: 0 })).toEqual(["약 $0.004 (정가 환산)"]);
-    expect(diagramRunLines({ durationMs: 252_000 })).toEqual(["4분 12초"]);
+    expect(diagramRunLines({ durationMs: 252_000 })).toEqual(["만드는 데 4분 12초"]);
     expect(diagramRunLines({ durationMs: 0 })).toEqual([]);
     expect([0, 0.0037, 0.5, 12.4].map(formatCost)).toEqual(["$0.00", "$0.004", "$0.50", "$12.40"]);
   });

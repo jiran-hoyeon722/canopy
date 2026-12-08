@@ -177,15 +177,17 @@ export function monthSummary(list: DiagramMeta[], now = Date.now()): MonthSummar
   };
 }
 
-/** One diagram's run as menu lines: ["약 $0.84 (정가 환산)", "38턴 · 입력 1.4M · 출력 9K · 4분 12초"]; parts it did not record are left out. */
+/**
+ * One diagram's run as menu lines: ["만드는 데 4분 12초 · 38턴", "약 $0.84 (정가 환산)", "입력 토큰 1.4M · 출력 토큰 9K"];
+ * parts it did not record are left out.
+ */
 export function diagramRunLines(d: Pick<DiagramMeta, "costUsd" | "numTurns" | "inputTokens" | "outputTokens" | "durationMs">): string[] {
-  const details = [
-    d.numTurns !== undefined && `${d.numTurns}턴`,
-    d.inputTokens !== undefined && `입력 ${formatTokens(d.inputTokens)}`,
-    d.outputTokens !== undefined && `출력 ${formatTokens(d.outputTokens)}`,
-    d.durationMs > 0 && formatDuration(d.durationMs),
-  ].filter(Boolean);
-  return [d.costUsd !== undefined ? `약 ${formatCost(d.costUsd)} (정가 환산)` : null, details.length ? details.join(" · ") : null].filter((x): x is string => !!x);
+  const took = [d.durationMs > 0 && formatDuration(d.durationMs), d.numTurns !== undefined && `${d.numTurns}턴`].filter(Boolean).join(" · ");
+  const tokens = [
+    d.inputTokens !== undefined && `입력 토큰 ${formatTokens(d.inputTokens)}`,
+    d.outputTokens !== undefined && `출력 토큰 ${formatTokens(d.outputTokens)}`,
+  ].filter(Boolean).join(" · ");
+  return [took && `만드는 데 ${took}`, d.costUsd !== undefined && `약 ${formatCost(d.costUsd)} (정가 환산)`, tokens].filter((x): x is string => !!x);
 }
 
 export const LIST_PRICE_TIP =
