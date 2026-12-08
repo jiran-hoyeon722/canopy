@@ -41,6 +41,8 @@ export interface RepoLog {
   webRemote?: string;
   /** The branch that remote's HEAD names, when it has one. */
   defaultBranch?: string;
+  /** Every local then remote-tracking branch, whether or not the loaded commits reach its tip. */
+  branches?: { local: string[]; remote: string[] };
 }
 
 export interface Identity {

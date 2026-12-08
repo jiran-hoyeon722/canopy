@@ -700,7 +700,7 @@ body.term-resizing, body.term-resizing * { cursor: ns-resize !important; user-se
 .dg-ref-pop .dg-options { position: static; margin-top: 6px; box-shadow: none; border: 0; padding: 0; background: none; max-height: 200px; }
 
 .dg-list { padding: 6px; }
-.dg-items { display: flex; flex-direction: column; }
+.dg-items { display: flex; flex-direction: column; list-style: none; margin: 0; padding: 0; }
 .dg-item-row { position: relative; }
 .dg-item { width: 100%; text-align: left; border: 0; border-radius: 8px; padding: 10px 40px 10px 12px; display: flex; flex-direction: column; gap: 4px; background: transparent; color: var(--text); }
 .dg-item:hover, .dg-item:focus-visible { background: #262c38; }

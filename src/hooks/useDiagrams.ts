@@ -83,6 +83,12 @@ export function useDiagrams(enabled: boolean, onDone: (meta: DiagramMeta) => voi
         setList((prev) => [finished.meta, ...prev.filter((d) => d.id !== finished.meta.id)]);
         continue;
       }
+      // Ended before diagram_jobs could name it: its repo is unknown, so there is no row, but the failure is still told.
+      const failure = events.find((e): e is Extract<DiagramEvent, { type: "failed" }> => e.type === "failed");
+      if (failure && failure.reason !== "cancelled" && !infos.some((i) => i.jobId === id) && !jobsNow.current.some((j) => j.jobId === id)) {
+        failed.current({ jobId: id, repoPath: "", request: "", state: "failed", logs: [], reason: failure.reason, message: failure.message });
+        continue;
+      }
       for (const e of events) apply(id, e);
     }
   }, [apply, setJobsNow]);

@@ -67,24 +67,34 @@ export function findSimilar(text: string, diagrams: DiagramMeta[], repoPath: str
   return hits.sort((a, b) => b.createdAt - a.createdAt)[0] ?? null;
 }
 
-/** Local and remote branches the loaded graph shows, the default base first; tags and `<remote>/HEAD` left out. */
-export function refOptions(log: RepoLog | undefined): string[] {
-  if (!log) return [];
+/** Local then remote branch names: from git's own list when the log carries it, else from the loaded commits' decorations. */
+function branchNames(log: RepoLog): { local: string[]; remote: string[] } {
   const local = new Set<string>(), remote = new Set<string>();
-  for (const c of log.commits) for (const r of c.refs) {
-    if (r.kind === "local") local.add(r.name);
-    else if (r.kind === "remote" && !r.name.endsWith("/HEAD")) remote.add(r.name);
+  if (log.branches) {
+    for (const n of log.branches.local) local.add(n);
+    for (const n of log.branches.remote) remote.add(n);
+  } else {
+    for (const c of log.commits) for (const r of c.refs) {
+      if (r.kind === "local") local.add(r.name);
+      else if (r.kind === "remote" && !r.name.endsWith("/HEAD")) remote.add(r.name);
+    }
   }
   if (log.branch) local.add(log.branch);
+  return { local: [...local].sort(), remote: [...remote].sort() };
+}
+
+/** Local and remote branches, the default base first; tags and `<remote>/HEAD` left out. */
+export function refOptions(log: RepoLog | undefined): string[] {
+  if (!log) return [];
+  const { local, remote } = branchNames(log);
   const base = chooseBaseRef(log);
-  const rest = [...[...local].sort(), ...[...remote].sort()].filter((n) => n !== base);
-  return [base, ...rest];
+  return [base, ...[...local, ...remote].filter((n) => n !== base)];
 }
 
 /** origin/develop when there is one, else what origin/HEAD points at, else the checked-out branch (HEAD when detached). */
 export function chooseBaseRef(log: RepoLog | undefined): string {
   if (!log) return "HEAD";
-  const names = new Set(log.commits.flatMap((c) => c.refs.map((r) => r.name)));
+  const names = new Set(log.branches ? [...log.branches.local, ...log.branches.remote] : log.commits.flatMap((c) => c.refs.map((r) => r.name)));
   if (names.has("origin/develop")) return "origin/develop";
   if (log.defaultBranch) {
     const remote = log.webRemote ?? "origin";

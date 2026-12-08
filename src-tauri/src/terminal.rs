@@ -37,13 +37,25 @@ impl Spawn {
     /// The interactive login shell runs claude (so the user's rc PATH, with node for hooks and skills, is in place) and
     /// then becomes a plain shell again when claude exits. Text the user wrote only ever travels as a positional
     /// argument expanded by "$@", never inside the script, so the shell does not parse it.
+    /// A login shell that does not speak POSIX sh (fish, nushell) cannot parse the script, so zsh runs it and the
+    /// user's own shell is still the one left behind.
     pub fn claude_in(shell: PathBuf, bin: Option<&Path>, claude_args: Vec<String>) -> Self {
         let shell_arg = shell.to_string_lossy().into_owned();
         let bin = bin.map_or_else(|| "claude".to_string(), |b| b.to_string_lossy().into_owned());
+        let program = if is_posix_shell(&shell) {
+            shell
+        } else {
+            ["/bin/zsh", "/bin/sh"].iter().map(PathBuf::from).find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("/bin/sh"))
+        };
         let mut args: Vec<String> = vec!["-l".into(), "-i".into(), "-c".into(), r#""$@"; exec "$0" -l"#.into(), shell_arg, bin];
         args.extend(claude_args);
-        Spawn { program: shell, args }
+        Spawn { program, args }
     }
+}
+
+fn is_posix_shell(shell: &Path) -> bool {
+    let name = shell.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    matches!(name, "sh" | "bash" | "zsh" | "dash" | "ksh" | "mksh")
 }
 
 // Output that follows other output within BATCH_WAIT is coalesced for up to BATCH_WAIT or BATCH_MAX bytes per message,
@@ -563,6 +575,14 @@ mod tests {
         terms.write(&id, "main", "echo still-$((20+22))\n").unwrap();
         assert!(wait_for(&rx, &mut out, "still-42", || terms.ack(&id, "main", 1).unwrap()), "output: {out}");
         terms.close_all();
+    }
+
+    #[test]
+    fn claude_in_runs_the_script_with_a_posix_shell_and_execs_the_users_own() {
+        let fish = Spawn::claude_in("/opt/homebrew/bin/fish".into(), None, vec![]);
+        assert_ne!(fish.program, PathBuf::from("/opt/homebrew/bin/fish"));
+        assert_eq!(fish.args[4], "/opt/homebrew/bin/fish", "$0, the shell exec'd after claude");
+        assert_eq!(Spawn::claude_in("/bin/bash".into(), None, vec![]).program, PathBuf::from("/bin/bash"));
     }
 
     fn alive(pid: u32) -> bool {

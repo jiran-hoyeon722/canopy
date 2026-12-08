@@ -46,7 +46,6 @@ export const useDiagramApi = () => useContext(Ctx);
 const RECENT_MAX = 5;
 
 const tileButton = (path: string) => [...document.querySelectorAll<HTMLElement>("[data-path]")].find((t) => t.dataset.path === path)?.querySelector<HTMLElement>("[data-diagram-btn]") ?? null;
-const globalButton = () => document.querySelector<HTMLElement>("[data-diagram-global]");
 
 interface Pop {
   mode: "gate" | "create" | "list";
@@ -93,7 +92,7 @@ export function DiagramProvider({ claude, diagrams, repos, logs, repoName, onTer
   }, [onError]);
 
   const openCreate = useCallback((path: string | null, prefill?: DiagramPrefill) => {
-    const anchor = (path && tileButton(path)) || globalButton();
+    const anchor = (path && tileButton(path)) || null;
     setPop({ mode: step === "ready" ? "create" : "gate", repo: path, anchor, prefill });
   }, [step]);
 
@@ -142,7 +141,6 @@ export function DiagramProvider({ claude, diagrams, repos, logs, repoName, onTer
         {children}
         {pop && (
           <Anchored key={`${pop.mode}:${pop.repo ?? ""}`} anchor={pop.anchor} width={pop.mode === "create" ? 456 : pop.mode === "list" ? 420 : 360}
-            role={pop.mode === "list" ? "menu" : "dialog"}
             label={pop.mode === "gate" ? "다이어그램 준비" : pop.mode === "list" ? `${pop.repo ? repoName(pop.repo) : ""} 다이어그램` : `${pop.repo ? `${repoName(pop.repo)} ` : ""}다이어그램 만들기`}
             onClose={close}>
             {pop.mode === "gate" && <GatePanel step={step} claude={claude} onLogin={() => login(pop.repo)} onSettings={() => { close(false); onSettings(); }} />}
@@ -176,7 +174,7 @@ const focusables = (el: HTMLElement | null) =>
 
 // Fixed under the button it belongs to (above it when there is no room below), following it while the board scrolls.
 // Focus stays inside until it closes; Esc or a click outside closes it and hands focus back to the button.
-function Anchored({ anchor, width, role, label, onClose, children }: { anchor: HTMLElement | null; width: number; role: "dialog" | "menu"; label: string; onClose: (refocus: boolean) => void; children: ReactNode }) {
+function Anchored({ anchor, width, label, onClose, children }: { anchor: HTMLElement | null; width: number; label: string; onClose: (refocus: boolean) => void; children: ReactNode }) {
   const panel = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number; arrow: number; above: boolean } | null>(null);
 
@@ -247,7 +245,7 @@ function Anchored({ anchor, width, role, label, onClose, children }: { anchor: H
   return createPortal(
     <>
       <button className="scrim-clear" aria-label={`${label} 닫기`} tabIndex={-1} onClick={() => onClose(false)} />
-      <div ref={panel} role={role} aria-label={label} aria-modal={role === "dialog" ? true : undefined} className={`dg-pop${pos?.above ? " above" : ""}`}
+      <div ref={panel} role="dialog" aria-label={label} aria-modal className={`dg-pop${pos?.above ? " above" : ""}`}
         style={pos ? { left: pos.left, top: pos.top, width: Math.min(width, window.innerWidth - 16) } : { visibility: "hidden", width }} onKeyDown={onKey}>
         {pos && pos.arrow > 12 && pos.arrow < width - 12 && <span className="dg-arrow" style={{ left: pos.arrow - 5 }} aria-hidden="true" />}
         {children}
@@ -385,7 +383,7 @@ function CreatePanel({ initialRepo, prefill, repos, logs, repoName, recent, diag
         }
       }}>
       <div className="dg-create-body">
-        <RepoPicker repo={repo} repos={repos} recent={recent} repoName={repoName} onPick={pickRepo} autoFocus={!initialRepo} />
+        {!initialRepo && <RepoPicker repo={repo} repos={repos} recent={recent} repoName={repoName} onPick={pickRepo} autoFocus />}
         <label htmlFor={`${id}-req`} className="dg-title">{name ? `${name}에서 무엇을 그릴까요?` : "무엇을 그릴까요?"}</label>
         <textarea id={`${id}-req`} ref={area} className="dg-textarea" rows={3} value={text} placeholder="예: 로그인부터 첫 화면까지 흐름" maxLength={2000}
           data-autofocus={initialRepo ? "" : undefined} onChange={(e) => setText(e.target.value)} />
@@ -628,9 +626,9 @@ function ListPanel({ repo, diagrams, fingerprint, onOpen, onNew, onRefine, onRed
   return (
     <div className="dg-list" ref={listRef}>
       {items.length > 0 ? (
-        <div className="dg-items">
+        <ul className="dg-items" aria-label="저장한 다이어그램">
           {items.map((d) => renaming?.id === d.id ? (
-            <form key={d.id} className="dg-rename" onSubmit={(e) => { e.preventDefault(); void saveRename(); }}>
+            <li key={d.id}><form className="dg-rename" onSubmit={(e) => { e.preventDefault(); void saveRename(); }}>
               <input className="dg-repo-input" aria-label="새 이름" autoFocus value={renaming.title} maxLength={120}
                 onChange={(e) => setRenaming({ id: d.id, title: e.target.value })}
                 onBlur={() => void saveRename()}
@@ -641,10 +639,10 @@ function ListPanel({ repo, diagrams, fingerprint, onOpen, onNew, onRefine, onRed
                   setRenaming(null);
                   requestAnimationFrame(() => itemEl(d.id)?.focus());
                 }} />
-            </form>
+            </form></li>
           ) : (
-            <div key={d.id} className="dg-item-row">
-              <button role="menuitem" data-dg-id={d.id} className="dg-item" onClick={() => onOpen(d.id)}
+            <li key={d.id} className="dg-item-row">
+              <button data-dg-id={d.id} className="dg-item" onClick={() => onOpen(d.id)}
                 onContextMenu={(e) => { e.preventDefault(); openCtx(d, e.currentTarget, { x: e.clientX, y: e.clientY }); }}
                 onKeyDown={(e) => onItemKey(e, d)}>
                 <span className="dg-item-line">
@@ -661,9 +659,9 @@ function ListPanel({ repo, diagrams, fingerprint, onOpen, onNew, onRefine, onRed
                 onClick={(e) => openCtx(d, e.currentTarget)}>
                 <Icon name="more" size={14} />
               </button>
-            </div>
+            </li>
           ))}
-        </div>
+        </ul>
       ) : (
         <div className="dg-empty">
           <div className="dg-empty-title">아직 다이어그램이 없습니다</div>
@@ -825,30 +823,19 @@ export function DiagramTileJobs({ path, name }: { path: string; name: string }) 
 
 // ---------- toolbar ----------
 
-/** The toolbar's 다이어그램 button (pick any repo) and, while jobs run, the chip that goes to the running one's tile. */
+/** While jobs run, the toolbar chip that goes to the running one's tile. */
 export function DiagramToolbar({ jobs, repoName, onJump }: { jobs: JobView[]; repoName: (p: string) => string; onJump: (path: string) => void }) {
   const api = useDiagramApi();
   if (!api) return null;
   const chip = chipLabel(jobs);
   const active = activeJobs(jobs);
   const first = active.find((j) => j.state === "running") ?? active[0];
-  const locked = api.step !== "ready";
-  const open = api.openFor === null;
+  if (!chip || !first) return null;
   return (
-    <>
-      {chip && first && (
-        <button className="chip dg-chip" onClick={() => onJump(first.repoPath)}
-          data-tip={`누르면 ${repoName(first.repoPath)} 타일로 이동\n${active.map((j) => `${repoName(j.repoPath)} · ${j.state === "running" ? "만드는 중" : "대기"} · ${j.request}`).join("\n")}`}>
-          <Icon name="arc" size={13} className={active.some((j) => j.state === "running") ? "spin dg-accent" : "dg-accent"} />{chip}
-        </button>
-      )}
-      <button className={`btn${open ? " on" : ""}`} data-diagram-global aria-expanded={open} aria-haspopup="dialog"
-        aria-label={locked ? "다이어그램 — 준비 필요" : "다이어그램 만들기 (저장소 고르기)"}
-        data-tip={locked ? "Claude Code 준비가 필요합니다" : "저장소를 골라 다이어그램 만들기"}
-        onClick={(e) => api.toggle(null, e.currentTarget)}>
-        <Icon name="diagram" size={14} />다이어그램{locked && <Icon name="lock" size={11} />}
-      </button>
-    </>
+    <button className="chip dg-chip" onClick={() => onJump(first.repoPath)}
+      data-tip={`누르면 ${repoName(first.repoPath)} 타일로 이동\n${active.map((j) => `${repoName(j.repoPath)} · ${j.state === "running" ? "만드는 중" : "대기"} · ${j.request}`).join("\n")}`}>
+      <Icon name="arc" size={13} className={active.some((j) => j.state === "running") ? "spin dg-accent" : "dg-accent"} />{chip}
+    </button>
   );
 }
 

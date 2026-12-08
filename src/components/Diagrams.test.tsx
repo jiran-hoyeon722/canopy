@@ -39,6 +39,7 @@ function Harness({ claude = claudeReady, onTerminal = () => {} }: { claude?: Cla
   const diagrams = useDiagrams(true, () => {}, () => {});
   const [recent, setRecent] = useState<string[]>([]);
   const api = useRef<DiagramApi | null>(null);
+  lastApi = api;
   return (
     <DiagramProvider claude={claude} diagrams={diagrams} repos={REPOS} logs={{}} repoName={(p) => p.split("/").pop()!} onTerminal={onTerminal}
       onSettings={() => {}} onError={() => {}} recent={recent} onRecent={setRecent} apiRef={api}>
@@ -53,6 +54,7 @@ function Harness({ claude = claudeReady, onTerminal = () => {} }: { claude?: Cla
   );
 }
 
+let lastApi: { current: DiagramApi | null } = { current: null };
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
 let jobs: DiagramJob[] = [];
 
@@ -81,10 +83,10 @@ describe("diagram panels", () => {
     expect(onTerminal).toHaveBeenCalledWith("/w/client", { kind: "login" });
   });
 
-  it("from the toolbar, keeps 만들기 off until a repo is picked, and always sends one", async () => {
+  it("from ⌘K with no repo, keeps 만들기 off until a repo is picked, and always sends one", async () => {
     render(<Harness />);
     await settle();
-    fireEvent.click(screen.getByRole("button", { name: "다이어그램 만들기 (저장소 고르기)" }));
+    act(() => lastApi.current!.openCreate(null));
     const area = screen.getByLabelText("무엇을 그릴까요?");
     fireEvent.change(area, { target: { value: "로그인 흐름" } });
     const submit = document.querySelector(".dg-submit") as HTMLButtonElement;
@@ -111,6 +113,7 @@ describe("diagram panels", () => {
     fireEvent.click(screen.getByRole("button", { name: "client 다이어그램 만들기" }));
     const area = screen.getByLabelText("client에서 무엇을 그릴까요?");
     expect(document.activeElement).toBe(area);
+    expect(screen.queryByRole("combobox", { name: /저장소/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "호출 순서" }));
     fireEvent.change(area, { target: { value: "메시지 전송 순서" } });
     fireEvent.keyDown(area, { key: "Enter", metaKey: true });

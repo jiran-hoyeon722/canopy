@@ -824,6 +824,7 @@ export default function App() {
     done: (meta) => showToast({ ok: true, repo: dgRepoName(meta.repoPath), text: meta.title, action: { label: "열기", run: () => void openDiagram(meta.id).catch((e) => showToast({ text: `다이어그램을 열지 못했습니다: ${String(e)}` })) } }),
     failed: (job) => {
       if (job.reason === "auth") claude.recheck();
+      if (!job.repoPath) return showToast({ text: `다이어그램을 만들지 못했습니다${job.message ? `: ${job.message}` : ""}` });
       showToast({ repo: dgRepoName(job.repoPath), text: "다이어그램을 만들지 못했습니다", action: { label: "보기", run: () => goToRepo(job.repoPath) } });
     },
   };

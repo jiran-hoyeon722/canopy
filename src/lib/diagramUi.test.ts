@@ -71,6 +71,12 @@ describe("base ref", () => {
     const l = log([ref("origin/main"), ref("origin/HEAD"), ref("v1.0", "tag"), ref("main", "local"), ref("origin/develop")]);
     expect(refOptions(l)).toEqual(["origin/develop", "feature/x", "main", "origin/main"]);
   });
+
+  it("uses git's full branch list over the loaded commits' decorations when the log carries it", () => {
+    const l = log([ref("origin/main")], { defaultBranch: "main", webRemote: "origin", branches: { local: ["feature/x", "old"], remote: ["origin/develop", "origin/main"] } });
+    expect(chooseBaseRef(l)).toBe("origin/develop");
+    expect(refOptions(l)).toEqual(["origin/develop", "feature/x", "old", "origin/main"]);
+  });
 });
 
 describe("freshness and times", () => {
