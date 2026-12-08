@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Keyb
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Icon } from "./Icon";
 import { CLAUDE_INSTALL_COMMAND, CLAUDE_SETUP_URL } from "../lib/claude";
+import { diagramRunLines, LIST_PRICE_TIP } from "../lib/claudeUsage";
 import { DIAGRAM_KINDS, revealDiagram, type DiagramKindHint, type DiagramMeta } from "../lib/diagrams";
 import {
   activeJobs, canCreate, chipLabel, chooseBaseRef, failureCopy, findSimilar, formatDay, formatDuration, formatElapsed, freshness, isOcRepo,
@@ -263,6 +264,17 @@ export function DiagramReadyHint({ onDismiss }: { onDismiss: () => void }) {
 
 // ---------- saved diagrams ----------
 
+/** What making the diagram took: its list-price cost, then turns, tokens and time. */
+function RunFacts({ d }: { d: DiagramMeta }) {
+  const lines = diagramRunLines(d);
+  if (!lines.length) return null;
+  return (
+    <div className="menu-head dg-run-facts" data-tip={d.costUsd !== undefined ? LIST_PRICE_TIP : undefined}>
+      {lines.map((l) => <div key={l}>{l}</div>)}
+    </div>
+  );
+}
+
 interface LibraryProps {
   repo: string;
   diagrams: DiagramsState;
@@ -399,7 +411,7 @@ export function DiagramLibrary({ repo, diagrams, fingerprint, locked, onOpen, on
         <>
           <button className="scrim-clear dg-ctx-scrim" aria-label="메뉴 닫기" tabIndex={-1} onClick={() => closeCtx(false)} />
           <div ref={ctxRef} role="menu" aria-label={`${target.title} 메뉴`} className="menu dg-ctx"
-            style={{ left: Math.max(8, Math.min(ctx.x, window.innerWidth - 228)), top: Math.max(8, Math.min(ctx.y, window.innerHeight - 230)) }}
+            style={{ left: Math.max(8, Math.min(ctx.x, window.innerWidth - 228)), top: Math.max(8, Math.min(ctx.y, window.innerHeight - 280)) }}
             onKeyDown={(e) => {
               const btns = [...(ctxRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? [])];
               const i = btns.indexOf(document.activeElement as HTMLElement);
@@ -429,6 +441,7 @@ export function DiagramLibrary({ repo, diagrams, fingerprint, locked, onOpen, on
               </>
             ) : (
               <>
+                <RunFacts d={target} />
                 <button role="menuitem" className="menu-item" disabled={locked} onClick={() => { closeCtx(); onRedo(target); }}>최신 코드로 다시 만들기</button>
                 <button role="menuitem" className="menu-item" disabled={locked} onClick={() => { setCtx(null); onRefine(target); }}>대화로 다듬기</button>
                 <button role="menuitem" className="menu-item" onClick={() => { setCtx(null); saved.current = null; setRenaming({ id: target.id, title: target.title }); }}>이름 바꾸기</button>

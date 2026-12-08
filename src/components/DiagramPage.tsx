@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Icon } from "./Icon";
+import { AccountFooter, limitNotice, UsageStrip } from "./ClaudeUsage";
 import { Composer, DiagramLibrary, DiagramReadyHint, EMPTY_DRAFT, GateChecklist, JobRow, type Draft } from "./Diagrams";
 import { openDiagram, type DiagramMeta } from "../lib/diagrams";
 import { chooseBaseRef, gateStep, kindHint, type FailAction, type JobView } from "../lib/diagramUi";
@@ -7,6 +8,7 @@ import type { RepoLabels } from "../lib/alias";
 import { inTerminal, type ClaudeLaunch } from "../lib/terminal";
 import { useOverlayFocus, type Presence } from "../hooks/usePresence";
 import type { ClaudeStatusState } from "../hooks/useClaudeStatus";
+import { useClaudeAccount, useClaudeUsage } from "../hooks/useClaudeUsage";
 import type { DiagramsState } from "../hooks/useDiagrams";
 import type { LogState } from "../hooks/useBoard";
 import type { RepoInfo } from "../lib/git";
@@ -93,6 +95,13 @@ export function DiagramPage(props: PageProps) {
     return r ? (labels[p]?.alias ?? r.info.name) : p.split("/").pop() ?? p;
   };
   const fingerprintOf = (p: string) => logs[p]?.data?.fingerprint ?? "";
+  const accountState = useClaudeAccount(claude.status?.checkedAt);
+  // 다시 확인 re-runs the status check: one `claude auth status` refreshes the checklist, the probe button and (through
+  // checkedAt) the footer together.
+  const account = { ...accountState, checking: claude.checking, recheck: claude.recheck };
+  const usage = useClaudeUsage(diagrams.jobs);
+  const strip = <UsageStrip state={usage} diagrams={diagrams.list} step={step} />;
+  const limited = limitNotice(usage.usage);
 
   const [query, setQuery] = useState("");
   const { recent: recentRows, rest } = useMemo(() => orderRepos(repos, labels, recent, query), [repos, labels, recent, query]);
@@ -298,6 +307,7 @@ export function DiagramPage(props: PageProps) {
             <p role="status" className="set-results-none">{repos.length ? `‘${query.trim()}’와 일치하는 저장소가 없습니다` : "등록한 저장소가 없습니다"}</p>
           )}
         </div>
+        <AccountFooter state={account} step={step} onTerminal={() => onTerminal(path, { kind: "login" })} />
       </aside>
 
       <div className="set-main">
@@ -311,11 +321,14 @@ export function DiagramPage(props: PageProps) {
         <div className="set-body">
           <div className="dgp-inner">
             {!path ? (
+              <>
+              {strip}
               <div className="dgp-none">
                 <Icon name="diagram" size={28} className="dg-accent" />
                 <h2>왼쪽에서 저장소를 고르세요</h2>
                 <p>고른 저장소의 코드를 이 Mac의 Claude Code가 읽고 흐름·호출 순서·구조를 그려 둡니다.</p>
               </div>
+              </>
             ) : (
               <>
                 <header className="dgp-repo-head">
@@ -328,6 +341,8 @@ export function DiagramPage(props: PageProps) {
                   </div>
                 </header>
 
+                {strip}
+                {ready && limited && <p className="dg-limit-note" role="status"><Icon name="warn" size={13} />{limited}</p>}
                 {ready ? (
                   <Composer key={path} repo={path} name={nameOf(path)} log={log} diagrams={diagrams} fingerprintOf={fingerprintOf}
                     draft={draft} onDraft={(d) => onDraft(path, d)} areaRef={areaRef} onOpen={view}

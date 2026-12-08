@@ -21,10 +21,12 @@ export function mockStaleness(repo: MockRepo | undefined, baseRef: string, baseS
   return [...reachable(repo, [tip])].filter((sha) => !base.has(sha)).length;
 }
 
-function meta(repo: MockRepo, n: number, fields: Pick<DiagramMeta, "title" | "kind" | "request" | "baseRef" | "baseSha" | "tool">, createdAt: number): DiagramMeta {
+type Spend = Pick<DiagramMeta, "costUsd" | "numTurns" | "inputTokens" | "outputTokens">;
+
+function meta(repo: MockRepo, n: number, fields: Pick<DiagramMeta, "title" | "kind" | "request" | "baseRef" | "baseSha" | "tool">, createdAt: number, spend: Spend = {}): DiagramMeta {
   const id = `${createdAt.toString(16).padStart(11, "0")}-${hex40(`${repo.info.path}:${n}`).slice(0, 8)}`;
   const file = `${STORE}/${hex40(repo.info.path).slice(0, 12)}/${id}/diagram.html`;
-  return { id, repoPath: repo.info.path, durationMs: 240_000 + n * 37_000, createdAt, file, ...fields };
+  return { id, repoPath: repo.info.path, durationMs: 240_000 + n * 37_000, createdAt, file, ...fields, ...spend };
 }
 
 /**
@@ -41,13 +43,13 @@ export function fixtureDiagrams(sorted: MockRepo[], now: number): DiagramMeta[] 
     for (let k = 0; k < 3; k++) back = first.commits.get(back)?.parents[0] ?? back;
     out.push(
       meta(first, 1, { title: "로그인 요청이 서버까지 가는 흐름", kind: "sequence", request: "로그인 흐름 그려줘", baseRef: "origin/main", baseSha: back, tool: "archify" }, now - 30 * 24 * HOUR),
-      meta(first, 2, { title: "모듈 구조와 의존 관계", kind: "architecture", request: "전체 구조", baseRef: "origin/main", baseSha: tip, tool: "archify" }, now - 2 * HOUR),
+      meta(first, 2, { title: "모듈 구조와 의존 관계", kind: "architecture", request: "전체 구조", baseRef: "origin/main", baseSha: tip, tool: "archify" }, now - 2 * HOUR, { costUsd: 0.8412, numTurns: 38, inputTokens: 1_380_200, outputTokens: 9_100 }),
     );
   }
   if (second) {
     const tip = tipOf(second, "origin/main")!;
     out.push(
-      meta(second, 1, { title: "메시지 전송 상태 전이", kind: "lifecycle", request: "메시지 상태 전이", baseRef: "origin/main", baseSha: tip, tool: "oc-diagram" }, now - 26 * HOUR),
+      meta(second, 1, { title: "메시지 전송 상태 전이", kind: "lifecycle", request: "메시지 상태 전이", baseRef: "origin/main", baseSha: tip, tool: "oc-diagram" }, now - 26 * HOUR, { costUsd: 1.27, numTurns: 52, inputTokens: 2_104_000, outputTokens: 14_800 }),
       meta(second, 2, { title: "옛 develop 기준 데이터 흐름", kind: "dataflow", request: "데이터 흐름", baseRef: "origin/develop", baseSha: hex40("gone"), tool: "oc-diagram" }, now - 60 * 24 * HOUR),
     );
   }
@@ -67,6 +69,8 @@ export interface RunnerHooks {
   /** A failure __qa.diagramFail asked for; taken (and cleared) by the running or next job. */
   takeFailure?: () => DiagramFailReason | null;
   onAuthFailure?: () => void;
+  /** A run ended other than by cancel: the real one has reported the account's limits by then. */
+  onRunEnd?: () => void;
   broadcast?: (e: DiagramJobEvent) => void;
 }
 
@@ -122,6 +126,7 @@ function mockRunner(repos: () => MockRepo[], save: (meta: DiagramMeta) => void, 
   const finish = (job: MockJob, e: DiagramEvent) => {
     job.timers.forEach(clearTimeout);
     running = null;
+    if (!(e.type === "failed" && e.reason === "cancelled")) hooks.onRunEnd?.();
     send(job, e);
     startNext();
   };
@@ -165,7 +170,7 @@ function mockRunner(repos: () => MockRepo[], save: (meta: DiagramMeta) => void, 
         const title = job.request.length > 40 ? `${job.request.slice(0, 40)}…` : job.request;
         const meta: DiagramMeta = {
           id, repoPath: job.repoPath, title, kind: job.kind === "auto" ? "architecture" : job.kind, request: job.request, baseRef: job.baseRef, baseSha,
-          tool: "archify", createdAt, durationMs: createdAt - job.startedAt!, file: `${STORE}/${hex40(job.repoPath).slice(0, 12)}/${id}/diagram.html`,
+          tool: "archify", createdAt, durationMs: createdAt - job.startedAt!, costUsd: 0.62, numTurns: 31, inputTokens: 412_000, outputTokens: 8_400, file: `${STORE}/${hex40(job.repoPath).slice(0, 12)}/${id}/diagram.html`,
         };
         save(meta);
         finish(job, { type: "done", meta: { ...meta } });

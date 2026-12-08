@@ -25,6 +25,17 @@ pub struct DiagramMeta {
     pub tool: String,
     pub created_at: u64,
     pub duration_ms: u64,
+    /// What the run cost at list prices (claude's total_cost_usd); subscriptions are not billed per run.
+    /// Absent in diagrams made before Canopy recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub num_turns: Option<u32>,
+    /// Input tokens including cache reads and writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
     /// Absolute path of the stored diagram.html; rebuilt from the folder on every read, never trusted from disk.
     pub file: String,
 }
@@ -321,6 +332,10 @@ mod tests {
             tool: "archify".into(),
             created_at: now_ms(),
             duration_ms: 1234,
+            cost_usd: None,
+            num_turns: None,
+            input_tokens: None,
+            output_tokens: None,
             file: String::new(),
         }
     }
@@ -424,5 +439,33 @@ mod tests {
         fs::write(parent.join("junk").join(META), "not json").unwrap();
         assert_eq!(list(&root, None).iter().map(|d| d.id.clone()).collect::<Vec<_>>(), [m.id.clone()]);
         assert!(get(&root, "0000000000-other").is_err());
+    }
+
+    #[test]
+    fn keeps_run_usage_and_still_reads_metas_written_before_it() {
+        let root = temp("root");
+        let mut d = draft("사용량");
+        d.cost_usd = Some(0.84);
+        d.num_turns = Some(38);
+        d.input_tokens = Some(120_000);
+        d.output_tokens = Some(9_000);
+        let m = save(&root, "/r", &staged(PAGE), d).unwrap();
+        let back = get(&root, &m.id).unwrap();
+        assert_eq!((back.cost_usd, back.num_turns, back.input_tokens, back.output_tokens), (Some(0.84), Some(38), Some(120_000), Some(9_000)));
+
+        // A meta.json from v0.8.0, before the usage fields existed.
+        let old = save(&root, "/r", &staged(PAGE), draft("옛 메타")).unwrap();
+        let dir = root.join(repo_key("/r")).join(&old.id);
+        let written = fs::read_to_string(dir.join(META)).unwrap();
+        assert!(!written.contains("costUsd"), "absent fields are not written as null");
+        let legacy = format!(
+            r#"{{"id":"{}","repoPath":"/r","title":"옛 메타","kind":"workflow","request":"r","baseRef":"origin/develop","baseSha":"{}","tool":"archify","createdAt":1,"durationMs":2,"file":""}}"#,
+            old.id,
+            "a".repeat(40)
+        );
+        fs::write(dir.join(META), legacy).unwrap();
+        let read = get(&root, &old.id).unwrap();
+        assert_eq!((read.cost_usd, read.num_turns), (None, None));
+        assert_eq!(list(&root, Some("/r")).len(), 2);
     }
 }

@@ -1,4 +1,5 @@
 use crate::diagrams::{self, DiagramMeta};
+use crate::usage;
 use serde::Serialize;
 use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
@@ -104,6 +105,8 @@ pub struct Config {
     pub resolve: Box<dyn Fn(&str, &str) -> Result<String, String> + Send + Sync>,
     pub broadcast: Box<dyn Fn(&str, &DiagramEvent) + Send + Sync>,
     pub on_auth_failure: Box<dyn Fn() + Send + Sync>,
+    /// The account's limits as the run last reported them, before the job's done/failed event goes out.
+    pub on_usage: Box<dyn Fn(&usage::Snapshot) + Send + Sync>,
 }
 
 struct Job {
@@ -436,6 +439,9 @@ impl Inner {
             }
         }
         self.set_pgid(None);
+        if let Some(u) = tracker.usage.take() {
+            (self.cfg.on_usage)(&u);
+        }
         let status = child.wait().ok();
         let stderr = String::from_utf8_lossy(&stderr_tail.lock().unwrap()).into_owned();
 
@@ -446,7 +452,8 @@ impl Inner {
             return Err((Reason::Timeout, format!("{}분 안에 끝나지 않아 멈췄습니다", self.cfg.timeout.as_millis().div_ceil(60_000).max(1))));
         }
         tracker.verdict(status.is_some_and(|s| s.success()), &stderr)?;
-        let meta = finish(&out, req, &base_sha, tool, started.elapsed()).map_err(err)?;
+        let spent = tracker.result.as_ref().map(|r| r.spent).unwrap_or_default();
+        let meta = finish(&out, req, &base_sha, tool, started.elapsed(), spent).map_err(err)?;
         diagrams::save(&self.cfg.store, &req.repo_path, &out, meta).map_err(err)
     }
 }
@@ -586,6 +593,27 @@ struct Outcome {
     text: String,
     api_error: String,
     api_status: Option<u64>,
+    spent: Spent,
+}
+
+/// What a run used, from its result event.
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
+struct Spent {
+    cost_usd: Option<f64>,
+    num_turns: Option<u32>,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+}
+
+fn spent(result: &serde_json::Value) -> Spent {
+    let u = &result["usage"];
+    let input = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter().filter_map(|k| u[*k].as_u64()).reduce(|a, b| a + b);
+    Spent {
+        cost_usd: result["total_cost_usd"].as_f64().filter(|c| c.is_finite() && *c >= 0.0),
+        num_turns: result["num_turns"].as_u64().map(|n| n.min(u32::MAX as u64) as u32),
+        input_tokens: input,
+        output_tokens: u["output_tokens"].as_u64(),
+    }
 }
 
 // Turns claude's stream-json into the four stages and short log lines, and remembers what a failure looked like.
@@ -601,6 +629,7 @@ struct Tracker {
     auth: bool,
     limit: Option<String>,
     result: Option<Outcome>,
+    usage: Option<usage::Snapshot>,
 }
 
 const AUTH_ERRORS: [&str; 2] = ["authentication_failed", "oauth_org_not_allowed"];
@@ -649,6 +678,7 @@ impl Tracker {
             auth: false,
             limit: None,
             result: None,
+            usage: None,
         }
     }
 
@@ -703,6 +733,9 @@ impl Tracker {
                 }
             }
             Some("rate_limit_event") => {
+                if let Some(u) = usage::from_event(&v, diagrams::now_ms()) {
+                    self.usage = Some(u);
+                }
                 let info = &v["rate_limit_info"];
                 match info["status"].as_str() {
                     Some("rejected") => self.limit = Some(limit_message(info["resetsAt"].as_i64())),
@@ -720,6 +753,7 @@ impl Tracker {
                     text: v["result"].as_str().unwrap_or("").into(),
                     api_error: v["api_error"].as_str().unwrap_or("").into(),
                     api_status: v["api_error_status"].as_u64(),
+                    spent: spent(&v),
                 });
             }
             _ => {}
@@ -855,7 +889,7 @@ fn guessed_kind(out: &Path, asked: &str) -> String {
         .unwrap_or_else(|| "architecture".into())
 }
 
-fn finish(out: &Path, req: &Request, base_sha: &str, tool: &str, took: Duration) -> Result<DiagramMeta, String> {
+fn finish(out: &Path, req: &Request, base_sha: &str, tool: &str, took: Duration, spent: Spent) -> Result<DiagramMeta, String> {
     let result: serde_json::Value = std::fs::File::open(out.join("result.json"))
         .ok()
         .and_then(|f| {
@@ -885,6 +919,10 @@ fn finish(out: &Path, req: &Request, base_sha: &str, tool: &str, took: Duration)
         tool: tool.to_string(),
         created_at: diagrams::now_ms(),
         duration_ms: took.as_millis() as u64,
+        cost_usd: spent.cost_usd,
+        num_turns: spent.num_turns,
+        input_tokens: spent.input_tokens,
+        output_tokens: spent.output_tokens,
         file: String::new(),
     })
 }
@@ -975,6 +1013,7 @@ exit "${FAKE_EXIT:-0}"
         sinks: Mutex<Vec<(String, Arc<Mutex<Vec<DiagramEvent>>>)>>,
         broadcast: Arc<Mutex<Vec<(String, DiagramEvent)>>>,
         auth_failures: Arc<Mutex<u32>>,
+        usage: Arc<Mutex<Vec<usage::Snapshot>>>,
         env: Arc<Mutex<Vec<(String, String)>>>,
     }
 
@@ -990,7 +1029,8 @@ exit "${FAKE_EXIT:-0}"
         let broadcast: Arc<Mutex<Vec<(String, DiagramEvent)>>> = Arc::default();
         let auth_failures: Arc<Mutex<u32>> = Arc::default();
         let (bin, envs, home) = (fake.clone(), env.clone(), root.join("home"));
-        let (b, a) = (broadcast.clone(), auth_failures.clone());
+        let usage: Arc<Mutex<Vec<usage::Snapshot>>> = Arc::default();
+        let (b, a, u) = (broadcast.clone(), auth_failures.clone(), usage.clone());
         let cfg = Config {
             staging: root.join("staging"),
             store: root.join("store"),
@@ -1004,8 +1044,9 @@ exit "${FAKE_EXIT:-0}"
             resolve: Box::new(|_, r| if r == "origin/gone" { Err("no".into()) } else { Ok("a".repeat(40)) }),
             broadcast: Box::new(move |id, e| b.lock().unwrap().push((id.to_string(), e.clone()))),
             on_auth_failure: Box::new(move || *a.lock().unwrap() += 1),
+            on_usage: Box::new(move |s| u.lock().unwrap().push(s.clone())),
         };
-        Rig { repo, fake, runner: Runner::new(cfg), sinks: Mutex::default(), broadcast, auth_failures, env, root }
+        Rig { repo, fake, runner: Runner::new(cfg), sinks: Mutex::default(), broadcast, auth_failures, usage, env, root }
     }
 
     impl Rig {
@@ -1141,6 +1182,34 @@ exit "${FAKE_EXIT:-0}"
     }
 
     #[test]
+    fn a_run_records_what_it_spent_and_the_latest_limits_before_it_reports() {
+        let r = rig(Duration::from_secs(10));
+        let first = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.40,"resetsAt":1796716800,"status":"allowed"}}}}"#;
+        let last = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1796716800,"rateLimitType":"five_hour","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.83,"resetsAt":1796716800,"status":"allowed_warning"},"seven_day":{"utilization":0.55,"resetsAt":1797206400,"status":"allowed"}}}}"#;
+        let result = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":38,"result":"OK","duration_ms":250000,"total_cost_usd":0.8412,"usage":{"input_tokens":20,"cache_creation_input_tokens":18000,"cache_read_input_tokens":120000,"output_tokens":9100}}"#;
+        r.stream(&[INIT.to_string(), first.into(), last.into(), result.into()]);
+        r.set("FAKE_WRITE", r#"{"title":"t","kind":"tree","tool":"archify"}"#);
+        let id = r.create("구조");
+        let DiagramEvent::Done { meta } = r.end(&id) else { panic!("{:?}", r.of(&id)) };
+        assert_eq!(meta.cost_usd, Some(0.8412));
+        assert_eq!(meta.num_turns, Some(38));
+        assert_eq!(meta.input_tokens, Some(138_020));
+        assert_eq!(meta.output_tokens, Some(9100));
+        assert_eq!(diagrams::get(&r.root.join("store"), &meta.id).unwrap().cost_usd, Some(0.8412));
+        let seen = r.usage.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1, "one store per run, the last event");
+        assert_eq!(seen[0].status, "allowed_warning");
+        assert_eq!(seen[0].windows.five_hour.as_ref().unwrap().utilization, 0.83);
+        assert_eq!(r.of(&id).iter().filter(|e| matches!(e, DiagramEvent::Log { line } if line == "사용량 한도 임박")).count(), 1);
+
+        // A result without usage numbers leaves them out rather than writing zeros.
+        r.stream(&[INIT.to_string(), r#"{"type":"result","subtype":"success","is_error":false,"result":"OK"}"#.into()]);
+        let DiagramEvent::Done { meta } = r.end(&r.create("구조")) else { panic!() };
+        assert_eq!((meta.cost_usd, meta.num_turns, meta.input_tokens, meta.output_tokens), (None, None, None, None));
+        assert_eq!(r.usage.lock().unwrap().len(), 1, "no event, nothing stored");
+    }
+
+    #[test]
     fn an_auto_kind_is_saved_as_a_real_archify_type() {
         let r = rig(Duration::from_secs(10));
         r.stream(&[INIT.to_string(), OK_RESULT.to_string()]);
@@ -1174,6 +1243,7 @@ exit "${FAKE_EXIT:-0}"
         let id = r.create("구조");
         let (reason, message) = failed(&r.end(&id));
         assert_eq!(reason, Reason::Limit);
+        assert_eq!(r.usage.lock().unwrap().last().map(|u| u.status.clone()), Some("rejected".into()));
         assert!(message.contains("에 풀립니다"), "{message}");
         assert_eq!(*r.auth_failures.lock().unwrap(), 0);
     }

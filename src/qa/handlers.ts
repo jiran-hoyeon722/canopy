@@ -15,6 +15,49 @@ export interface World {
   claude?: ClaudeState;
   // How the running (or next) diagram job fails, set by __qa.diagramFail and cleared once used.
   diagramFail?: DiagramFailReason | null;
+  // What claude_usage answers; "normal" (42% / 55%) when unset.
+  usage?: UsageState;
+  // When that snapshot was taken; a probe or a finished diagram moves it to now.
+  usageAt?: number;
+}
+
+export const USAGE_STATES = ["none", "normal", "warn", "limit", "overage", "stale"] as const;
+export type UsageState = (typeof USAGE_STATES)[number];
+
+export const QA_ACCOUNT = { email: "dev@example.com", orgName: "Example Org", plan: "team" };
+
+// Logged in (with the sample account) unless the checklist state says it is not.
+export function claudeAccountFor(state: ClaudeState = "ready") {
+  if (state === "none") return null;
+  if (state === "login") return { loggedIn: false, authMethod: "none", checkedAt: Date.now() };
+  return { loggedIn: true, authMethod: "claude.ai", ...QA_ACCOUNT, loginExpiresAt: "2027-01-06T04:28:00.690Z", checkedAt: Date.now() };
+}
+
+const HOUR_MS = 3600_000;
+const USAGE_LEVELS: Record<Exclude<UsageState, "none">, { status: string; five: [number, string]; seven: [number, string]; overage?: boolean }> = {
+  normal: { status: "allowed", five: [0.42, "allowed"], seven: [0.55, "allowed"] },
+  warn: { status: "allowed_warning", five: [0.86, "allowed_warning"], seven: [0.62, "allowed"] },
+  limit: { status: "rejected", five: [1, "rejected"], seven: [0.93, "allowed_warning"] },
+  // Past the 5-hour limit and drawing on extra usage.
+  overage: { status: "rejected", five: [1, "rejected"], seven: [0.71, "allowed"], overage: true },
+  // Taken six hours ago: the 5-hour window has rolled over since.
+  stale: { status: "allowed", five: [0.64, "allowed"], seven: [0.58, "allowed"] },
+};
+
+/** The 5-hour window resets on the next whole hour after two hours from now, the week three days out at 09:00. */
+export function usageFor(state: UsageState = "normal", observedAt?: number) {
+  if (state === "none") return null;
+  const level = USAGE_LEVELS[state];
+  observedAt ??= Date.now() - (state === "stale" ? 6 * HOUR_MS : 12 * 60_000);
+  const five = new Date(observedAt + 2 * HOUR_MS);
+  five.setMinutes(0, 0, 0);
+  const week = new Date(observedAt + 3 * 24 * HOUR_MS);
+  week.setHours(9, 0, 0, 0);
+  const [fiveAt, weekAt] = [Math.floor(five.getTime() / 1000), Math.floor(week.getTime() / 1000)];
+  return {
+    observedAt, status: level.status, rateLimitType: "five_hour", resetsAt: fiveAt, isUsingOverage: !!level.overage, overageStatus: level.overage ? "allowed" : "rejected",
+    windows: { fiveHour: { utilization: level.five[0], resetsAt: fiveAt, status: level.five[1] }, sevenDay: { utilization: level.seven[0], resetsAt: weekAt, status: level.seven[1] } },
+  };
 }
 
 export const CLAUDE_STATES = ["none", "login", "skill", "ready"] as const;
@@ -166,6 +209,22 @@ export function createHandlers(world: World): Record<string, Handler> {
       await jitter(80, 250);
       return claudeStatusFor(world.claude);
     },
+    claude_account: async () => {
+      await jitter(30, 120);
+      return claudeAccountFor(world.claude);
+    },
+    claude_usage: async () => {
+      await jitter(10, 60);
+      return usageFor(world.usage, world.usageAt);
+    },
+    // Stands in for the one tiny haiku call: about a second, then the limits as of now.
+    claude_usage_probe: async () => {
+      await wait(1000);
+      if (world.claude === "none" || world.claude === "login") throw "Claude Code 로그인이 필요합니다";
+      if (!world.usage || world.usage === "none") world.usage = "normal";
+      world.usageAt = Date.now();
+      return usageFor(world.usage, world.usageAt);
+    },
     ...fakeShell(),
     ...diagramHandlers(() => sortedRepos(world), Date.now(), {
       takeFailure: () => {
@@ -175,6 +234,11 @@ export function createHandlers(world: World): Record<string, Handler> {
       },
       // A run that failed on login means claude_status now reports logged out, as the Rust side does.
       onAuthFailure: () => void (world.claude = "login"),
+      // Every real run reports the limits; the runner stores them before the job's last event.
+      onRunEnd: () => {
+        if (!world.usage || world.usage === "none") world.usage = "normal";
+        world.usageAt = Date.now();
+      },
     }),
     "plugin:dialog|open": () => world.root,
     "plugin:app|version": () => QA_VERSION,
