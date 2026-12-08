@@ -46,6 +46,16 @@ describe("QA diagram store", () => {
     expect(() => h.diagram_delete({ id: d.id })).toThrow();
     expect(fixtureDiagrams([], NOW)).toEqual([]);
   });
+
+  it("opens a stored diagram's window and refuses an unknown id", () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const h = diagramHandlers(sorted, NOW);
+    const [d] = h.diagram_list({});
+    h.diagram_open({ id: d.id });
+    expect(info).toHaveBeenCalledWith(expect.stringContaining(d.title));
+    expect(() => h.diagram_open({ id: "../x" })).toThrow();
+    info.mockRestore();
+  });
 });
 
 describe("QA diagram runner", () => {
@@ -90,7 +100,7 @@ describe("QA diagram runner", () => {
     const done = last(id);
     expect(done.type).toBe("done");
     if (done.type !== "done") return;
-    expect(done.meta).toMatchObject({ repoPath: repo.info.path, request: "로그인 흐름 그려줘", baseRef: "origin/main", kind: "workflow" });
+    expect(done.meta).toMatchObject({ repoPath: repo.info.path, request: "로그인 흐름 그려줘", baseRef: "origin/main", kind: "architecture" });
     expect(done.meta.id).toMatch(/^[0-9a-f]{11}-[0-9a-f]{8}$/);
     expect(h.diagram_list({ repoPath: repo.info.path })).toHaveLength(before + 1);
     expect(global.filter((e) => e.jobId === id)).toHaveLength(events.get(id)!.length);

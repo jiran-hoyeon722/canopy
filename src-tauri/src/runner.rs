@@ -345,12 +345,16 @@ impl Inner {
         let tool = if launch.oc_diagram && is_oc_repo(&repo, &launch.home) { "oc-diagram" } else { "archify" };
         let plan = Plan { job_id: &job.id, repo: &repo, base_ref: &req.base_ref, base_sha: &base_sha, kind: &req.kind, request: &req.request, tool, out: &out, skills: &launch.skills };
 
+        if self.state.lock().unwrap().shutdown {
+            return Err((Reason::Cancelled, "앱을 종료해 멈췄습니다".into()));
+        }
         let mut cmd = launch.cmd;
         cmd.args(args(&plan)).current_dir(&repo).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| err(format!("claude를 실행하지 못했습니다: {e}")))?;
         let pgid = child.id() as i32;
         if self.set_pgid(Some(pgid)) {
             cancel.store(true, Ordering::SeqCst);
+            kill_group(pgid, libc::SIGKILL);
         }
 
         let (tx, rx) = mpsc::channel::<Msg>();
@@ -498,6 +502,7 @@ fn system_prompt(p: &Plan) -> String {
          Archify working directory is {out}/work. Run Archify as \
          `cd {out}/work && node {archify} finalize <type> <folder>/candidate.json {out}/diagram.html --repo-root '{repo}' --quality showcase --json` \
          (add --out-dir <folder>/review-<n> on reruns). Write files only under {out}; never write inside the repository.\n\
+         For line ranges use `git show {sha}:<path> | nl -ba | head -n <end> | tail -n +<start>`.\n\
          Do not open a browser, do not run `open`, skip screenshot or visual review steps, and make no artifact or publishing offers.\n\
          When finalize passes, write {out}/result.json as {{\"title\": \"<short Korean title>\", \"kind\": \"<archify type>\", \"tool\": \"{tool}\"}}.\n\
          If you cannot finish, write {out}/result.json as {{\"error\": \"<short Korean reason>\"}}.",
@@ -517,14 +522,10 @@ fn args(p: &Plan) -> Vec<OsString> {
         "Skill(archify)".into(),
         "Skill(oc-diagram)".into(),
         format!("Bash(node {} *)", archify.display()),
-        "Bash(git show *)".into(),
         "Bash(git rev-parse *)".into(),
         "Bash(git ls-tree *)".into(),
-        "Bash(git grep *)".into(),
-        "Bash(git log *)".into(),
         "Bash(git cat-file *)".into(),
         "Bash(nl *)".into(),
-        "Bash(sed -n *)".into(),
         format!("Bash(mkdir -p {}/*)", p.out.display()),
     ];
     let denied = vec![
@@ -538,7 +539,13 @@ fn args(p: &Plan) -> Vec<OsString> {
         "Bash(git reset *)".into(),
         "Bash(git commit *)".into(),
         "Bash(git stash *)".into(),
-        "Bash(git show --output*)".into(),
+        // git show/log/grep and sed are left to Claude Code's own read-only check, which vets their flags; these
+        // catch the writing and command-running flags wherever they sit in case a rule ever allows them again.
+        "Bash(git show *--output*)".into(),
+        "Bash(git log *--output*)".into(),
+        "Bash(git diff *--output*)".into(),
+        "Bash(git grep *-O*)".into(),
+        "Bash(git grep *--open-files-in-pager*)".into(),
         "Bash(open *)".into(),
         "Bash(rm *)".into(),
         "Bash(curl *)".into(),
@@ -794,6 +801,9 @@ impl Tracker {
     fn verdict(&self, exit_ok: bool, stderr: &str) -> Result<(), (Reason, String)> {
         let r = self.result.as_ref();
         let text = r.map(|r| r.text.as_str()).unwrap_or("");
+        if r.is_some_and(|r| r.subtype == "success" && !r.is_error) {
+            return Ok(());
+        }
         let auth = self.auth || r.is_some_and(|r| r.api_error == "no_credential" || r.api_status == Some(401) || (r.is_error && is_auth_text(&r.text)));
         if auth {
             return Err((Reason::Auth, "Claude Code 로그인이 필요합니다".into()));
@@ -805,7 +815,6 @@ impl Tracker {
             return Err((Reason::Limit, limit_message(None)));
         }
         match r {
-            Some(r) if r.subtype == "success" && !r.is_error => Ok(()),
             Some(r) if r.subtype == "error_max_turns" => Err((Reason::Error, "작업 단계가 너무 길어져 멈췄습니다".into())),
             Some(r) if r.subtype == "error_max_budget_usd" => Err((Reason::Error, "비용 한도를 넘어 멈췄습니다".into())),
             Some(_) if !text.trim().is_empty() => Err((Reason::Error, short(text))),
@@ -829,6 +838,22 @@ fn html_title(html: &Path) -> Option<String> {
     (!t.is_empty()).then(|| t.to_string())
 }
 
+// "auto" is not a type the library can label, so take it from Archify's `.archify/<type>-<slug>-<ts>` folder.
+fn guessed_kind(out: &Path, asked: &str) -> String {
+    if asked != "auto" {
+        return asked.to_string();
+    }
+    std::fs::read_dir(out.join("work/.archify"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            ARCHIFY_TYPES.iter().find(|t| name.starts_with(&format!("{t}-"))).map(|t| t.to_string())
+        })
+        .unwrap_or_else(|| "architecture".into())
+}
+
 fn finish(out: &Path, req: &Request, base_sha: &str, tool: &str, took: Duration) -> Result<DiagramMeta, String> {
     let result: serde_json::Value = std::fs::File::open(out.join("result.json"))
         .ok()
@@ -846,7 +871,7 @@ fn finish(out: &Path, req: &Request, base_sha: &str, tool: &str, took: Duration)
         return Err("다이어그램 파일이 만들어지지 않았습니다".into());
     }
     let title = result["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).or_else(|| html_title(&html)).unwrap_or_else(|| req.request.clone());
-    let kind = result["kind"].as_str().filter(|k| ARCHIFY_TYPES.contains(k)).map(str::to_string).unwrap_or_else(|| req.kind.clone());
+    let kind = result["kind"].as_str().filter(|k| ARCHIFY_TYPES.contains(k)).map(str::to_string).unwrap_or_else(|| guessed_kind(out, &req.kind));
     let tool = result["tool"].as_str().filter(|t| diagrams::TOOLS.contains(t)).unwrap_or(tool);
     Ok(DiagramMeta {
         id: String::new(),
@@ -901,6 +926,7 @@ done
 if [ -n "$FAKE_ORPHAN" ]; then sleep 30 & echo $! > "$FAKE_ORPHAN"; fi
 [ -n "$FAKE_SLEEP" ] && sleep "$FAKE_SLEEP"
 sed "s#@OUT@#$out#g; s#@REPO@#$(pwd -P)#g" "$FAKE_STREAM"
+[ -n "$FAKE_ARCHIFY" ] && mkdir -p "$out/work/.archify/$FAKE_ARCHIFY"
 if [ -n "$FAKE_WRITE" ]; then
   printf '<!DOCTYPE html><html><head><title>로그인 흐름 다이어그램</title></head><body></body></html>' > "$out/diagram.html"
   printf '%s' "$FAKE_WRITE" > "$out/result.json"
@@ -1095,6 +1121,35 @@ exit "${FAKE_EXIT:-0}"
         assert!(!allowed.iter().any(|a| a.contains(&r.repo.display().to_string())), "nothing in the repo is writable");
         assert!(after("--append-system-prompt").starts_with("You are running headless"));
         assert!(args.contains(&"--strict-mcp-config".to_string()));
+        for loose in ["Bash(git show *)", "Bash(git log *)", "Bash(git grep *)", "Bash(sed -n *)"] {
+            assert!(!allowed.iter().any(|a| a == loose), "{loose} would skip Claude Code's flag check");
+        }
+        let denied = &args[args.iter().position(|a| a == "--disallowedTools").unwrap()..];
+        for rule in ["Bash(git show *--output*)", "Bash(git log *--output*)", "Bash(git grep *-O*)", "Bash(git grep *--open-files-in-pager*)"] {
+            assert!(denied.iter().any(|a| a == rule), "missing deny {rule}");
+        }
+    }
+
+    #[test]
+    fn a_successful_run_is_kept_despite_a_rejected_rate_limit_window() {
+        let r = rig(Duration::from_secs(10));
+        r.stream(&[INIT.to_string(), LIMIT[0].to_string(), OK_RESULT.to_string()]);
+        r.set("FAKE_WRITE", r#"{"title":"t","kind":"tree","tool":"archify"}"#);
+        let id = r.create("구조");
+        assert!(matches!(r.end(&id), DiagramEvent::Done { .. }), "{:?}", r.of(&id));
+    }
+
+    #[test]
+    fn an_auto_kind_is_saved_as_a_real_archify_type() {
+        let r = rig(Duration::from_secs(10));
+        r.stream(&[INIT.to_string(), OK_RESULT.to_string()]);
+        r.set("FAKE_WRITE", r#"{"title":"t","tool":"archify"}"#);
+        r.set("FAKE_ARCHIFY", "sequence-login-20261201-101010");
+        let DiagramEvent::Done { meta } = r.end(&r.create("x")) else { panic!() };
+        assert_eq!(meta.kind, "sequence");
+        r.set("FAKE_ARCHIFY", "");
+        let DiagramEvent::Done { meta } = r.end(&r.create("x")) else { panic!() };
+        assert_eq!(meta.kind, "architecture");
     }
 
     #[test]

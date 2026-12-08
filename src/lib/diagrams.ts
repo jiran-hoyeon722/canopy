@@ -79,3 +79,6 @@ export const cancelDiagram = (jobId: string) => invoke<void>("diagram_cancel", {
 
 /** The running job first, then the queue in order. */
 export const diagramJobs = () => invoke<DiagramJob[]>("diagram_jobs");
+
+/** Opens (or focuses) the diagram in its own window, which has no access to the app. */
+export const openDiagram = (id: string) => invoke<void>("diagram_open", { id });

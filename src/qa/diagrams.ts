@@ -164,7 +164,7 @@ function mockRunner(repos: () => MockRepo[], save: (meta: DiagramMeta) => void, 
         const id = `${createdAt.toString(16).padStart(11, "0")}-${hex40(job.jobId).slice(0, 8)}`;
         const title = job.request.length > 40 ? `${job.request.slice(0, 40)}…` : job.request;
         const meta: DiagramMeta = {
-          id, repoPath: job.repoPath, title, kind: job.kind === "auto" ? "workflow" : job.kind, request: job.request, baseRef: job.baseRef, baseSha,
+          id, repoPath: job.repoPath, title, kind: job.kind === "auto" ? "architecture" : job.kind, request: job.request, baseRef: job.baseRef, baseSha,
           tool: "archify", createdAt, durationMs: createdAt - job.startedAt!, file: `${STORE}/${hex40(job.repoPath).slice(0, 12)}/${id}/diagram.html`,
         };
         save(meta);
@@ -236,6 +236,10 @@ export function diagramHandlers(repos: () => MockRepo[], now = Date.now(), hooks
       store = all().filter((d) => d.id !== id);
     },
     diagram_reveal: ({ id }: Args) => console.info(`[qa] Finder에서 보기: ${find(id).file}`),
+    diagram_open: ({ id }: Args) => {
+      const d = find(id);
+      console.info(`[qa] 다이어그램 창 열기: ${d.repoPath.split("/").pop()} — ${d.title}`);
+    },
     ...mockRunner(repos, (meta) => void all().unshift(meta), hooks),
   };
 }

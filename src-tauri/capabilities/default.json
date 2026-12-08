@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window",
+  "description": "Capability for the main window only. Diagram viewer windows (diagram-*) get none, so they cannot call any command.",
   "windows": [
     "main"
   ],
@@ -10,6 +10,34 @@
     "opener:allow-open-url",
     "opener:allow-default-urls",
     "dialog:allow-open",
-    "core:webview:allow-set-webview-zoom"
+    "core:webview:allow-set-webview-zoom",
+    "allow-scan-repos",
+    "allow-repo-log",
+    "allow-commit-diff",
+    "allow-diff-sides",
+    "allow-editor-theme",
+    "allow-fetch-repo",
+    "allow-repo-status",
+    "allow-repo-fingerprint",
+    "allow-watch-repos",
+    "allow-git-identity",
+    "allow-open-in",
+    "allow-installed-apps",
+    "allow-check-update",
+    "allow-claude-status",
+    "allow-terminal-open",
+    "allow-terminal-write",
+    "allow-terminal-resize",
+    "allow-terminal-ack",
+    "allow-terminal-close",
+    "allow-diagram-list",
+    "allow-diagram-staleness",
+    "allow-diagram-rename",
+    "allow-diagram-delete",
+    "allow-diagram-reveal",
+    "allow-diagram-open",
+    "allow-diagram-create",
+    "allow-diagram-cancel",
+    "allow-diagram-jobs"
   ]
 }
