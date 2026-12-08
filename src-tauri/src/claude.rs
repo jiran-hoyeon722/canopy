@@ -37,6 +37,27 @@ pub struct ClaudeStatus {
     pub skills: Skills,
     pub ready: bool,
     pub checked_at: u64,
+    /// From the same `claude auth status` run; served only by `claude_account`, kept in memory only.
+    #[serde(skip)]
+    pub account: Option<Account>,
+}
+
+/// Who `claude auth status` says is logged in. Shown in the app's own window; never written to disk or logged.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+    pub logged_in: bool,
+    pub auth_method: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub org_name: Option<String>,
+    /// subscriptionType: pro, max, team, enterprise, …
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_expires_at: Option<String>,
+    pub checked_at: u64,
 }
 
 // The claude binary and the PATH its processes get. An app opened from Finder has launchd's PATH, and on many Macs
@@ -178,7 +199,6 @@ fn parse_version(out: &str) -> Option<String> {
     (parts.len() >= 3 && parts[..3].iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))).then(|| parts[..3].join("."))
 }
 
-// Only `loggedIn` is read; the account fields in the same JSON (email, org) are never kept or shown.
 fn parse_login(success: bool, out: &str) -> &'static str {
     let logged_in = serde_json::from_str::<serde_json::Value>(out.trim()).ok().and_then(|v| v.get("loggedIn").and_then(|b| b.as_bool()));
     match logged_in {
@@ -186,6 +206,21 @@ fn parse_login(success: bool, out: &str) -> &'static str {
         Some(false) => "missing",
         _ => "unknown",
     }
+}
+
+fn parse_account(out: &str) -> Option<Account> {
+    let v = serde_json::from_str::<serde_json::Value>(out.trim()).ok()?;
+    let logged_in = v.get("loggedIn")?.as_bool()?;
+    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::trim).filter(|x| !x.is_empty()).map(str::to_string);
+    Some(Account {
+        logged_in,
+        auth_method: text("authMethod").unwrap_or_else(|| "none".into()),
+        email: text("email"),
+        org_name: text("orgName"),
+        plan: text("subscriptionType"),
+        login_expires_at: text("loginExpiresAt"),
+        checked_at: now_ms(),
+    })
 }
 
 fn run(cmd: &mut Command) -> Option<(bool, String)> {
@@ -220,12 +255,14 @@ fn now_ms() -> u64 {
 fn probe(env: &ClaudeEnv, config: &Path) -> ClaudeStatus {
     let skills = skills(config, &env.path);
     let Some(bin) = env.bin.as_deref() else {
-        return ClaudeStatus { cli: Cli { found: false, path: None, version: None }, login: "unknown", skills, ready: false, checked_at: now_ms() };
+        return ClaudeStatus { cli: Cli { found: false, path: None, version: None }, login: "unknown", skills, ready: false, checked_at: now_ms(), account: None };
     };
     let version = run(command_with(bin, &env.path).arg("--version")).and_then(|(_, out)| parse_version(&out));
-    let login = run(command_with(bin, &env.path).args(["auth", "status"])).map_or("unknown", |(ok, out)| parse_login(ok, &out));
+    let auth = run(command_with(bin, &env.path).args(["auth", "status"]));
+    let login = auth.as_ref().map_or("unknown", |(ok, out)| parse_login(*ok, out));
+    let account = auth.and_then(|(_, out)| parse_account(&out));
     let ready = login != "missing" && skills.archify;
-    ClaudeStatus { cli: Cli { found: true, path: Some(bin.to_string_lossy().into_owned()), version }, login, skills, ready, checked_at: now_ms() }
+    ClaudeStatus { cli: Cli { found: true, path: Some(bin.to_string_lossy().into_owned()), version }, login, skills, ready, checked_at: now_ms(), account }
 }
 
 fn command_with(bin: &Path, path: &OsStr) -> Command {
@@ -263,11 +300,20 @@ pub fn status(force: bool) -> ClaudeStatus {
     s
 }
 
+/// The account behind the cached status: one `claude auth status` run answers both. None when claude is missing or
+/// its answer could not be read.
+pub fn account(force: bool) -> Option<Account> {
+    status(force).account
+}
+
 /// A run just failed on authentication: the cached status says logged out until the next real check.
 pub fn mark_logged_out() {
     if let Some((_, s)) = CACHE.lock().unwrap().as_mut() {
         s.login = "missing";
         s.ready = false;
+        if let Some(a) = s.account.as_mut() {
+            a.logged_in = false;
+        }
     }
 }
 
@@ -388,6 +434,39 @@ mod tests {
         assert_eq!(parse_login(false, "Not logged in. Run claude auth login to authenticate."), "unknown");
         assert_eq!(parse_login(false, r#"{"loggedIn": true}"#), "unknown");
         assert_eq!(parse_login(true, ""), "unknown");
+    }
+
+    #[test]
+    fn maps_auth_status_to_the_account() {
+        let a = parse_account(r#"{"loggedIn": true, "authMethod": "claude.ai", "email": "dev@example.com", "orgId": "o", "orgName": "Example Org", "subscriptionType": "team", "loginExpiresAt": "2027-01-06T04:28:00.690Z"}"#).unwrap();
+        assert!(a.logged_in);
+        assert_eq!(a.auth_method, "claude.ai");
+        assert_eq!(a.email.as_deref(), Some("dev@example.com"));
+        assert_eq!(a.org_name.as_deref(), Some("Example Org"));
+        assert_eq!(a.plan.as_deref(), Some("team"));
+        assert_eq!(a.login_expires_at.as_deref(), Some("2027-01-06T04:28:00.690Z"));
+        let json = serde_json::to_value(&a).unwrap();
+        assert_eq!(json["orgName"], "Example Org");
+        assert!(json.get("orgId").is_none(), "only the fields the page shows are passed on");
+
+        let out = parse_account(r#"{"loggedIn": false, "authMethod": "none", "loginExpiresAt": null, "email": ""}"#).unwrap();
+        assert!(!out.logged_in && out.email.is_none() && out.login_expires_at.is_none());
+        let json = serde_json::to_value(&out).unwrap();
+        assert!(json.get("email").is_none() && json.get("plan").is_none());
+        assert_eq!(parse_account("Not logged in."), None);
+        assert_eq!(parse_account(r#"{"authMethod": "none"}"#), None);
+    }
+
+    #[test]
+    fn the_status_check_reads_the_account_once_and_never_serializes_it() {
+        let root = temp("account");
+        let bin = root.join("bin/claude");
+        let count = root.join("auth-runs");
+        fake_claude(&bin, &format!(r#"echo x >> '{}'; echo '{{"loggedIn": true, "email": "dev@example.com", "subscriptionType": "max"}}'"#, count.display()));
+        let s = probe(&env_for(Some(bin), &[&root.join("bin")]), &root);
+        assert_eq!(s.account.as_ref().and_then(|a| a.plan.as_deref()), Some("max"));
+        assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 1);
+        assert!(!serde_json::to_string(&s).unwrap().contains("example.com"), "claude_status never carries the account");
     }
 
     #[test]

@@ -2,7 +2,7 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { DEFAULT_REPO_COUNT, fromSnapshot, generateRepos, SYNTH_ROOT, type Snapshot } from "./fixtures";
 import { DIAGRAM_FAIL_REASONS, type DiagramFailReason } from "./diagrams";
-import { CLAUDE_STATES, createHandlers, dispatch, sortedRepos, type ClaudeState, type World } from "./handlers";
+import { CLAUDE_STATES, createHandlers, dispatch, sortedRepos, USAGE_STATES, type ClaudeState, type UsageState, type World } from "./handlers";
 import * as model from "./model";
 
 const SNAPSHOT_URL = "/.qa/fixtures.json";
@@ -32,11 +32,13 @@ async function loadWorld(params: URLSearchParams): Promise<World> {
   const update = u === "new" || u === "fail" ? u : "none";
   const c = params.get("claude") as ClaudeState | null;
   const claude = c && CLAUDE_STATES.includes(c) ? c : "ready";
+  const us = params.get("usage") as UsageState | null;
+  const usage = us && USAGE_STATES.includes(us) ? us : "normal";
   if (snap) {
     const repos = fromSnapshot(snap);
-    return { kind: "real", root: snap.root, repos: count === undefined ? repos : repos.slice(0, count), unwatched, update, claude };
+    return { kind: "real", root: snap.root, repos: count === undefined ? repos : repos.slice(0, count), unwatched, update, claude, usage };
   }
-  return { kind: "synthetic", root: SYNTH_ROOT, repos: generateRepos({ count: count ?? DEFAULT_REPO_COUNT }), unwatched, update, claude };
+  return { kind: "synthetic", root: SYNTH_ROOT, repos: generateRepos({ count: count ?? DEFAULT_REPO_COUNT }), unwatched, update, claude, usage };
 }
 
 // Port 1430 has its own localStorage, so the desktop app's settings never leak in. Switching fixtures swaps the
@@ -123,6 +125,14 @@ function qaApi(world: World) {
     claudeState: (state: ClaudeState = "ready") => {
       if (!CLAUDE_STATES.includes(state)) throw new Error(`[qa] claudeState: ${CLAUDE_STATES.join(" | ")}`);
       world.claude = state;
+      window.dispatchEvent(new Event("focus"));
+      return state;
+    },
+    // What the usage strip shows; the page reads it again when the window regains focus.
+    usage: (state: UsageState = "normal") => {
+      if (!USAGE_STATES.includes(state)) throw new Error(`[qa] usage: ${USAGE_STATES.join(" | ")}`);
+      world.usage = state;
+      world.usageAt = Date.now() - 12 * 60_000;
       window.dispatchEvent(new Event("focus"));
       return state;
     },

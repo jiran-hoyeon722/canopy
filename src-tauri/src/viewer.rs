@@ -198,6 +198,10 @@ mod tests {
             tool: "archify".into(),
             created_at: 1,
             duration_ms: 1,
+            cost_usd: None,
+            num_turns: None,
+            input_tokens: None,
+            output_tokens: None,
             file: String::new(),
         };
         let store = root.join("diagrams");
@@ -333,6 +337,10 @@ mod tests {
             tool: String::new(),
             created_at: 0,
             duration_ms: 0,
+            cost_usd: None,
+            num_turns: None,
+            input_tokens: None,
+            output_tokens: None,
             file: String::new(),
         };
         assert_eq!(window_title(&m), "alpha — 로그인 흐름");

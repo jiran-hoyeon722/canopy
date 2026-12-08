@@ -5,6 +5,7 @@ mod git;
 mod runner;
 mod terminal;
 mod update;
+mod usage;
 mod viewer;
 mod watch;
 
@@ -101,6 +102,49 @@ async fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
 #[tauri::command]
 async fn claude_status(force: bool) -> Result<claude::ClaudeStatus, String> {
     blocking(move || Ok(claude::status(force))).await
+}
+
+// The account `claude auth status` reports, from the status check's own run (cached with it). Kept in memory only.
+#[tauri::command]
+async fn claude_account(force: bool, window: tauri::Window) -> Result<Option<claude::Account>, String> {
+    main_only(&window)?;
+    blocking(move || Ok(claude::account(force))).await
+}
+
+fn usage_file(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path().app_data_dir().map(|d| d.join(usage::FILE)).map_err(|e| e.to_string())
+}
+
+// The limits the last claude run reported; null until one has.
+#[tauri::command]
+async fn claude_usage(app: AppHandle) -> Result<Option<usage::Snapshot>, String> {
+    let file = usage_file(&app)?;
+    blocking(move || Ok(usage::load(&file))).await
+}
+
+// Spends a little of the account's usage (one tiny haiku call), so it runs only when the user asks.
+#[tauri::command]
+async fn claude_usage_probe(window: tauri::Window, app: AppHandle) -> Result<usage::Snapshot, String> {
+    main_only(&window)?;
+    let file = usage_file(&app)?;
+    let cwd = usage::probe_dir(&app.path().app_cache_dir().map_err(|e| e.to_string())?);
+    blocking(move || {
+        let status = claude::status(false);
+        if status.login == "missing" {
+            return Err("Claude Code 로그인이 필요합니다".into());
+        }
+        let bin = claude::claude_bin().ok_or("Claude Code가 설치되어 있지 않습니다")?;
+        let snap = usage::probe(claude::command(&bin), &cwd, usage::PROBE_TIMEOUT, diagrams::now_ms);
+        if let Err(e) = &snap {
+            if e.contains("로그인") {
+                claude::mark_logged_out();
+            }
+        }
+        let snap = snap?;
+        usage::store(&file, &snap).ok();
+        Ok(snap)
+    })
+    .await
 }
 
 /// What a terminal tab starts claude for: plain (to log in), or to keep working on a saved diagram.
@@ -260,6 +304,7 @@ fn runner_config(app: &AppHandle) -> Result<runner::Config, String> {
     let tmp = std::env::temp_dir();
     let staging = tmp.canonicalize().unwrap_or(tmp).join("canopy-diagram");
     let handle = app.clone();
+    let usage_at = usage_file(app)?;
     Ok(runner::Config {
         staging,
         store,
@@ -278,6 +323,9 @@ fn runner_config(app: &AppHandle) -> Result<runner::Config, String> {
             handle.emit_to("main", "diagram-job", JobEvent { job_id, event }).ok();
         }),
         on_auth_failure: Box::new(claude::mark_logged_out),
+        on_usage: Box::new(move |snap| {
+            usage::store(&usage_at, snap).ok();
+        }),
     })
 }
 
@@ -322,7 +370,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            scan_repos, repo_log, commit_diff, diff_sides, editor_theme, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in, installed_apps, check_update, claude_status,
+            scan_repos, repo_log, commit_diff, diff_sides, editor_theme, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in, installed_apps, check_update, claude_status, claude_account, claude_usage, claude_usage_probe,
             terminal_open, terminal_write, terminal_resize, terminal_ack, terminal_close,
             diagram_list, diagram_staleness, diagram_rename, diagram_delete, diagram_reveal, diagram_open, diagram_create, diagram_cancel, diagram_jobs
         ])
@@ -377,6 +425,7 @@ mod e2e {
             resolve: Box::new(|repo, name| git::resolve_commit(repo, name)),
             broadcast: Box::new(|_, _| {}),
             on_auth_failure: Box::new(claude::mark_logged_out),
+            on_usage: Box::new(|_| {}),
         });
         let events: Arc<Mutex<Vec<DiagramEvent>>> = Arc::default();
         let sink = events.clone();

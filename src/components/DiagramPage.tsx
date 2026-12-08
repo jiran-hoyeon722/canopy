@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Icon } from "./Icon";
+import { AccountFooter, UsageStrip } from "./ClaudeUsage";
 import { Composer, DiagramLibrary, DiagramReadyHint, EMPTY_DRAFT, GateChecklist, JobRow, type Draft } from "./Diagrams";
 import { openDiagram, type DiagramMeta } from "../lib/diagrams";
 import { chooseBaseRef, gateStep, kindHint, type FailAction, type JobView } from "../lib/diagramUi";
@@ -7,6 +8,7 @@ import type { RepoLabels } from "../lib/alias";
 import { inTerminal, type ClaudeLaunch } from "../lib/terminal";
 import { useOverlayFocus, type Presence } from "../hooks/usePresence";
 import type { ClaudeStatusState } from "../hooks/useClaudeStatus";
+import { useClaudeAccount, useClaudeUsage } from "../hooks/useClaudeUsage";
 import type { DiagramsState } from "../hooks/useDiagrams";
 import type { LogState } from "../hooks/useBoard";
 import type { RepoInfo } from "../lib/git";
@@ -93,6 +95,9 @@ export function DiagramPage(props: PageProps) {
     return r ? (labels[p]?.alias ?? r.info.name) : p.split("/").pop() ?? p;
   };
   const fingerprintOf = (p: string) => logs[p]?.data?.fingerprint ?? "";
+  const account = useClaudeAccount(claude.status?.checkedAt);
+  const usage = useClaudeUsage(diagrams.jobs);
+  const canProbe = !!claude.status?.cli.found && claude.status.login !== "missing";
 
   const [query, setQuery] = useState("");
   const { recent: recentRows, rest } = useMemo(() => orderRepos(repos, labels, recent, query), [repos, labels, recent, query]);
@@ -298,6 +303,7 @@ export function DiagramPage(props: PageProps) {
             <p role="status" className="set-results-none">{repos.length ? `‘${query.trim()}’와 일치하는 저장소가 없습니다` : "등록한 저장소가 없습니다"}</p>
           )}
         </div>
+        <AccountFooter state={account} step={step} onTerminal={() => onTerminal(path, { kind: "login" })} />
       </aside>
 
       <div className="set-main">
@@ -310,6 +316,7 @@ export function DiagramPage(props: PageProps) {
         </header>
         <div className="set-body">
           <div className="dgp-inner">
+            <UsageStrip state={usage} diagrams={diagrams.list} canProbe={canProbe} />
             {!path ? (
               <div className="dgp-none">
                 <Icon name="diagram" size={28} className="dg-accent" />

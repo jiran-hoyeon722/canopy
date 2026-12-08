@@ -15,6 +15,12 @@ export interface DiagramMeta {
   /** Epoch ms. */
   createdAt: number;
   durationMs: number;
+  /** List-price equivalent of the run (claude's total_cost_usd); absent in diagrams made before Canopy recorded it. */
+  costUsd?: number;
+  numTurns?: number;
+  /** Input tokens including cache reads and writes. */
+  inputTokens?: number;
+  outputTokens?: number;
   /** Absolute path of the stored diagram.html. */
   file: string;
 }
