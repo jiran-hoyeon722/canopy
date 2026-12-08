@@ -2,11 +2,13 @@ mod claude;
 mod diagrams;
 mod editor_theme;
 mod git;
+mod runner;
 mod terminal;
 mod update;
 mod watch;
 
 use diagrams::DiagramMeta;
+use runner::{DiagramEvent, JobEvent, JobInfo, Runner};
 use editor_theme::EditorTheme;
 use git::{DiffSides, FileChange, Identity, InstalledApps, RepoFingerprint, RepoInfo, RepoLog};
 use tauri::ipc::Channel;
@@ -160,6 +162,66 @@ async fn diagram_reveal(id: String, app: AppHandle) -> Result<(), String> {
     blocking(move || diagrams::reveal(&root, &id)).await
 }
 
+fn main_only(window: &tauri::Window) -> Result<(), String> {
+    if window.label() == "main" { Ok(()) } else { Err("이 창에서는 쓸 수 없는 기능입니다".into()) }
+}
+
+#[tauri::command]
+fn diagram_create(
+    repo_path: String,
+    request: String,
+    kind: String,
+    base_ref: String,
+    on_event: Channel<DiagramEvent>,
+    window: tauri::Window,
+    app: AppHandle,
+) -> Result<String, String> {
+    main_only(&window)?;
+    let req = runner::Request { repo_path, request, kind, base_ref };
+    app.state::<Runner>().create(req, Box::new(move |e| {
+        on_event.send(e.clone()).ok();
+    }))
+}
+
+#[tauri::command]
+fn diagram_cancel(job_id: String, window: tauri::Window, app: AppHandle) -> Result<(), String> {
+    main_only(&window)?;
+    app.state::<Runner>().cancel(&job_id)
+}
+
+#[tauri::command]
+fn diagram_jobs(app: AppHandle) -> Vec<JobInfo> {
+    app.state::<Runner>().jobs()
+}
+
+fn runner_config(app: &AppHandle) -> Result<runner::Config, String> {
+    let store = diagrams_root(app)?;
+    // Not under app_data_dir: "Application Support" has a space, and this path goes into permission rules and
+    // the shell commands claude runs.
+    let tmp = std::env::temp_dir();
+    let staging = tmp.canonicalize().unwrap_or(tmp).join("canopy-diagram");
+    let handle = app.clone();
+    Ok(runner::Config {
+        staging,
+        store,
+        timeout: runner::TIMEOUT,
+        grace: runner::GRACE,
+        launch: Box::new(|| {
+            let status = claude::status(false);
+            if status.login == "missing" {
+                return Err((runner::Reason::Auth, "Claude Code 로그인이 필요합니다".into()));
+            }
+            let bin = claude::claude_bin().filter(|_| status.ready).ok_or((runner::Reason::Error, "Claude Code 연동이 준비되지 않았습니다".to_string()))?;
+            Ok(runner::Launch { cmd: claude::command(&bin), skills: claude::skills_dir(), home: claude::home_dir(), oc_diagram: status.skills.oc_diagram })
+        }),
+        resolve: Box::new(|repo, name| git::resolve_commit(repo, name)),
+        broadcast: Box::new(move |job_id, event| {
+            handle.emit_to("main", "diagram-job", JobEvent { job_id, event }).ok();
+        }),
+        on_auth_failure: Box::new(claude::mark_logged_out),
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -181,6 +243,7 @@ pub fn run() {
             })?;
             app.manage(watcher);
             app.manage(Terminals::new());
+            app.manage(Runner::new(runner_config(app.handle())?));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -191,13 +254,14 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             scan_repos, repo_log, commit_diff, diff_sides, editor_theme, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in, installed_apps, check_update, claude_status,
             terminal_open, terminal_write, terminal_resize, terminal_ack, terminal_close,
-            diagram_list, diagram_staleness, diagram_rename, diagram_delete, diagram_reveal
+            diagram_list, diagram_staleness, diagram_rename, diagram_delete, diagram_reveal, diagram_create, diagram_cancel, diagram_jobs
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 app.state::<Terminals>().close_all();
+                app.state::<Runner>().shutdown();
             }
         });
 }

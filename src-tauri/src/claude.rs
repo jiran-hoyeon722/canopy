@@ -162,14 +162,12 @@ fn claude_env(refresh: bool) -> Arc<ClaudeEnv> {
 }
 
 /// The resolved claude binary, for the diagram runner. None when Claude Code is not installed.
-#[allow(dead_code)]
 pub fn claude_bin() -> Option<PathBuf> {
     claude_env(false).bin.clone()
 }
 
 /// A claude process with the app's environment (the keychain read needs it, so it is never cleared), the shell's
 /// PATH (hooks and Archify run `node`), and without the markers a parent Claude Code session leaves behind.
-#[allow(dead_code)]
 pub fn command(bin: &Path) -> Command {
     command_with(bin, &claude_env(false).path)
 }
@@ -193,6 +191,15 @@ fn parse_login(success: bool, out: &str) -> &'static str {
 fn run(cmd: &mut Command) -> Option<(bool, String)> {
     let out = run_captured(cmd, PROBE_LIMIT).ok()?;
     Some((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned()))
+}
+
+/// Where the user's skills live (`~/.claude/skills`, or under CLAUDE_CONFIG_DIR).
+pub fn skills_dir() -> PathBuf {
+    config_dir(&home()).join("skills")
+}
+
+pub fn home_dir() -> PathBuf {
+    home()
 }
 
 fn config_dir(home: &Path) -> PathBuf {
@@ -254,6 +261,14 @@ pub fn status(force: bool) -> ClaudeStatus {
     let s = probe(&env, &config_dir(&home()));
     *cache = Some((Instant::now(), s.clone()));
     s
+}
+
+/// A run just failed on authentication: the cached status says logged out until the next real check.
+pub fn mark_logged_out() {
+    if let Some((_, s)) = CACHE.lock().unwrap().as_mut() {
+        s.login = "missing";
+        s.ready = false;
+    }
 }
 
 #[cfg(test)]
