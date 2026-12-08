@@ -16,6 +16,10 @@ import { aboutSection, FontSizeControl, ModalDialog, SettingsPage, UpdateActions
 import { useUpdateCheck } from "./hooks/useUpdateCheck";
 import { useClaudeStatus } from "./hooks/useClaudeStatus";
 import { claudeSection } from "./components/ClaudeSettings";
+import { DiagramProvider, DiagramReadyHint, DiagramToolbar, type DiagramApi } from "./components/Diagrams";
+import { useDiagrams } from "./hooks/useDiagrams";
+import { openDiagram, type DiagramMeta } from "./lib/diagrams";
+import { gateStep, kindLabel, type JobView } from "./lib/diagramUi";
 import { INSTALL_COMMAND } from "./lib/update";
 import { particle } from "./lib/josa";
 import { formatAgo } from "./lib/time";
@@ -42,7 +46,7 @@ import { findTrunk, nameCommits } from "./lib/graph";
 import { isTypingTarget, nextChanged, type ChangedStep } from "./lib/nav";
 import { normalizeLabels, repoSearchText, repoTitle, withLabel, type RepoLabel, type RepoLabels } from "./lib/alias";
 import { DEFAULT_THEME, laneVars, normalizeLaneTheme, themeColors, type LaneTheme } from "./lib/theme";
-import { addTab, clampHeight, EMPTY_TERMS, folderTitle, inTerminal, isTerminalToggle, normalizeHeight, removeTab, TERM_DEFAULT_H, togglePanel, type TermState } from "./lib/terminal";
+import { addTab, clampHeight, EMPTY_TERMS, folderTitle, inTerminal, isTerminalToggle, normalizeHeight, removeTab, TERM_DEFAULT_H, togglePanel, type ClaudeLaunch, type TermState } from "./lib/terminal";
 import { isEmptyQuery, keepUnchanged, matchRepo, matchTargets, parseQuery, stepIndex, type ParsedQuery, type RepoMatch } from "./lib/search";
 import "./styles.css";
 
@@ -80,6 +84,8 @@ const SHORTCUTS: [string, string][] = [
   ["⌃`", "터미널 패널 열기 · 숨기기"],
   ["?", "이 도움말"],
 ];
+
+const DIAGRAM_WORDS = ["다이어그램", "diagram", "claude", "archify", "그리기", "흐름", "구조"];
 
 const SEARCH_HELP = "커밋 제목·해시·레포 이름. author:이름  branch:이름  since:7d  @me";
 const COACH_TIP = "클릭: 커밋 상세 · ⌘ 클릭: 두 커밋 비교 · ⇧ 클릭: 범위 비교 · 우클릭: 커밋 메뉴\n모든 명령은 ⌘K · 누르면 단축키 목록 (?)";
@@ -142,6 +148,10 @@ interface Toast {
   id: number;
   text: string;
   undo?: () => void;
+  /** Shown dimmed before the text, as in "client · 로그인 흐름". */
+  repo?: string;
+  ok?: boolean;
+  action?: { label: string; run: () => void };
 }
 
 export default function App() {
@@ -193,6 +203,12 @@ export default function App() {
   const [toast, setToast] = useState<Toast | null>(null);
   const update = useUpdateCheck();
   const claude = useClaudeStatus();
+  const [dgRecent, setDgRecent] = useStored<string[]>("rgb.diagramRecent", [], normalizePaths);
+  const [dgHintSeen, setDgHintSeen] = useStored<boolean>("rgb.diagramHintSeen", false, (v) => v === true);
+  const dgApi = useRef<DiagramApi | null>(null);
+  // Set below once the toast and the repo names exist; the hook keeps the latest through refs.
+  const dgEvents = useRef<{ done: (meta: DiagramMeta) => void; failed: (job: JobView) => void }>({ done: () => {}, failed: () => {} });
+  const diagrams = useDiagrams(true, (m) => dgEvents.current.done(m), (j) => dgEvents.current.failed(j));
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [cursor, setCursor] = useState(-1);
@@ -466,9 +482,10 @@ export default function App() {
     if (!onlineRef.current) announce(OFFLINE_NOTE);
     else void fetchOne(path);
   }, [fetchOne, announce]);
-  const openTerminalAt = useCallback((path: string | null) => {
+  const openTerminalAt = useCallback((path: string | null, claudeLaunch?: ClaudeLaunch) => {
     const r = path ? paths.current.repos.find((x) => x.path === path) : undefined;
-    setTerms((s) => addTab(s, path, r ? repoTitle(r.name, labelsRef.current[r.path]) : folderTitle(path)));
+    const title = r ? repoTitle(r.name, labelsRef.current[r.path]) : folderTitle(path);
+    setTerms((s) => addTab(s, path, claudeLaunch ? `claude · ${title}` : title, claudeLaunch));
   }, []);
   // The last control outside the terminal panel that had focus: hiding the panel hands focus back to it.
   const beforeTerm = useRef<HTMLElement | null>(null);
@@ -799,6 +816,18 @@ export default function App() {
     setToast({ ...t, id: Date.now() });
     toastTimer.current = setTimeout(() => setToast(null), TOAST_MS);
   };
+  const dgRepoName = (p: string) => {
+    const r = board.repos.find((x) => x.path === p);
+    return r ? repoTitle(r.name, labels[p]) : p.split("/").pop() ?? p;
+  };
+  dgEvents.current = {
+    done: (meta) => showToast({ ok: true, repo: dgRepoName(meta.repoPath), text: meta.title, action: { label: "열기", run: () => void openDiagram(meta.id).catch((e) => showToast({ text: `다이어그램을 열지 못했습니다: ${String(e)}` })) } }),
+    failed: (job) => {
+      if (job.reason === "auth") claude.recheck();
+      if (!job.repoPath) return showToast({ text: `다이어그램을 만들지 못했습니다${job.message ? `: ${job.message}` : ""}` });
+      showToast({ repo: dgRepoName(job.repoPath), text: "다이어그램을 만들지 못했습니다", action: { label: "보기", run: () => goToRepo(job.repoPath) } });
+    },
+  };
   const copyInstall = () => {
     const done = () => showToast({ text: "설치 명령을 복사했습니다. 터미널에 붙여 넣어 실행하세요" });
     const failed = () => showToast({ text: "복사하지 못했습니다" });
@@ -1034,6 +1063,16 @@ export default function App() {
   const onOpenWeb = useCallback((url: string, webUrl: string) => void openWebRef.current(url, webUrl), []);
   const terminalName = terminalApp && terminalApp !== "Terminal" ? appLabel(terminalApp) : "터미널";
 
+  // From ⌘K: to the repo's tile first, so the panel opens under its button.
+  const createDiagramFor = (path: string) => {
+    goToRepo(path);
+    requestAnimationFrame(() => dgApi.current?.openCreate(path));
+  };
+  const jumpToDiagramJob = (path: string) => {
+    goToRepo(path);
+    requestAnimationFrame(() => tileEl(path)?.querySelector(".dg-jobs")?.scrollIntoView?.({ block: "nearest", behavior: reduced() ? "auto" : "smooth" }));
+  };
+
   const buildCommands = (ctx: string | null, hover: string | null = null): PaletteCommand[] => {
     const repoName = (p: string) => {
       const r = board.repos.find((x) => x.path === p);
@@ -1064,6 +1103,7 @@ export default function App() {
         ...(editorApp ? [{ id: "ctx:editor", group: n, label: `${appLabel(editorApp)}에서 열기`, hint: "e", keywords: [n, "에디터", "editor", "code"], run: () => open(ctx, "editor") }] : []),
         { id: "ctx:terminal", group: n, label: `${terminalName}에서 열기`, keywords: [n, "터미널", "terminal", "shell"], run: () => open(ctx, "terminal") },
         { id: "ctx:term", group: n, label: "이 레포에서 터미널 열기", keywords: [n, "terminal", "shell", "셸", "인앱"], run: () => openTerminalAt(ctx) },
+        { id: "ctx:diagram", group: n, label: "다이어그램 만들기", keywords: [n, ...DIAGRAM_WORDS], run: () => createDiagramFor(ctx) },
         { id: "ctx:fetch", group: n, label: `이 레포 fetch`, keywords: [n, "원격"], run: () => fetchOneByUser(ctx) },
         { id: "ctx:max", group: n, label: maxed === ctx ? "바둑판으로 돌아가기" : "크게 보기", keywords: [n], run: () => onToggleMax(ctx) },
       );
@@ -1097,6 +1137,7 @@ export default function App() {
       { id: "sync", group: "동작", label: "동기화", hint: "⌘R", keywords: ["새로고침", "refresh", "sync"], run: () => board.sync() },
       { id: "fetch", group: "동작", label: "모든 레포 fetch", keywords: ["원격", "fetch", "pull"], run: () => { void fetchAll(); } },
       { id: "term:open", group: "동작", label: "터미널 열기", keywords: ["terminal", "shell", "셸", "새 탭"], run: () => openTerminalAt(terms.lastCwd) },
+      { id: "diagram:new", group: "동작", label: "다이어그램 만들기…", keywords: [...DIAGRAM_WORDS, "저장소 고르기"], run: () => dgApi.current?.openCreate(null) },
       { id: "term:toggle", group: "동작", label: "터미널 패널 토글", hint: "⌃`", keywords: ["terminal", "shell", "숨기기", "보이기"], run: toggleTerminal },
       { id: "search", group: "동작", label: "커밋·레포 검색", hint: "/", keywords: ["찾기", "search"], run: focusSearch },
       ...(shownChanged.length ? [{ id: "changed", group: "동작", label: `다음 변경된 레포로 이동 (${shownChanged.length})`, keywords: ["변경", "업데이트", "이동"], run: jumpToChanged }] : []),
@@ -1115,6 +1156,11 @@ export default function App() {
       { id: "help", group: "보기", label: "키보드 단축키", hint: "?", keywords: ["도움말", "help"], run: () => setHelp(true) },
       { id: "settings", group: "보기", label: "환경설정", hint: "⌘,", keywords: ["설정", "settings", "preferences", "버전"], run: () => setSettings(true) },
       ...(board.hidden.length ? [{ id: "hidden", group: "보기", label: `숨긴 레포 (${board.hidden.length})`, keywords: ["숨김", "hide", "다시 보이기"], run: openHidden }] : []),
+      ...diagrams.list.map((d): PaletteCommand => {
+        const n = repoName(d.repoPath);
+        return { id: `diagram:${d.id}`, group: "다이어그램", label: `다이어그램: ${d.title} (${n})`, keywords: [n, d.request, kindLabel(d.kind), ...DIAGRAM_WORDS], searchOnly: true, run: () => openDiagram(d.id).catch((e) => showToast({ text: `다이어그램을 열지 못했습니다: ${String(e)}` })) };
+      }),
+      ...board.repos.map((r): PaletteCommand => ({ id: `diagram-new:${r.path}`, group: "다이어그램", label: `다이어그램 만들기: ${repoTitle(r.name, labels[r.path])}`, keywords: [...repoWords(r.path, r.name), ...DIAGRAM_WORDS], searchOnly: true, run: () => createDiagramFor(r.path) })),
       ...board.repos.map((r): PaletteCommand => ({ id: `repo:${r.path}`, group: "레포로 이동", label: repoTitle(r.name, labels[r.path]), keywords: repoWords(r.path, r.name), run: () => goToRepo(r.path) })),
       ...board.repos.flatMap((r): PaletteCommand[] => {
         if (r.path === ctx) return [];
@@ -1319,6 +1365,9 @@ export default function App() {
   const toastP = usePresence(toast);
 
   return (
+    <DiagramProvider claude={claude} diagrams={diagrams} repos={board.repos} logs={board.logs} repoName={dgRepoName}
+      onTerminal={openTerminalAt} onSettings={() => { setSettingsAt("claude"); setSettings(true); }} onError={(text) => showToast({ text })}
+      recent={dgRecent} onRecent={setDgRecent} apiRef={dgApi}>
     <div className={`app${terms.shown ? " term-open" : ""}${settings ? " settings-open" : ""}`} style={{ ["--term-h" as string]: `${termH}px` }}>
       <aside className="sidebar" inert={settings}>
         <div className="brand">
@@ -1400,6 +1449,7 @@ export default function App() {
               aria-label={board.unwatched.length ? `실시간 · 감시하지 못한 레포 ${board.unwatched.length}개` : "실시간"}>
               <span className={`live-dot${board.unwatched.length ? " warn" : ""}`} />실시간
             </span>
+            {!noRepos && <DiagramToolbar jobs={diagrams.jobs} repoName={dgRepoName} onJump={jumpToDiagramJob} />}
             {!noRepos && (
               <button className="btn" onClick={() => void fetchAll()} disabled={fetchingAny} data-tip="모든 레포에서 git fetch로 원격 변경 확인">
                 <Icon name="fetch" size={14} className={fetchingAny ? "pulse" : ""} />Fetch
@@ -1421,6 +1471,8 @@ export default function App() {
             <button className="icon-btn sm" aria-label="새 버전 알림 닫기" data-tip="이 버전 알림 다시 보지 않기 (환경설정 › 정보에서 계속 볼 수 있습니다)" onClick={update.dismiss}><Icon name="close" size={12} /></button>
           </div>
         )}
+
+        {!noRepos && !dgHintSeen && gateStep(claude.status) === "ready" && <DiagramReadyHint onDismiss={() => setDgHintSeen(true)} />}
 
         {searching && visible.length > 0 && (
           <div className={targets.length > 0 ? "search-summary" : "sr"} role="status">
@@ -1534,12 +1586,17 @@ export default function App() {
       {toastP.value && (
         <div className={`toast${toastP.closing ? " closing" : ""}`} role="status" key={toastP.value.id} inert={toastP.closing} aria-hidden={toastP.closing || undefined} {...toastP.exitProps}
           onMouseEnter={pauseToast} onMouseLeave={resumeToast} onFocus={pauseToast} onBlur={resumeToast}>
-          <span>{toastP.value.text}</span>
+          {toastP.value.ok && <Icon name="check" size={14} className="toast-ok" />}
+          <span>{toastP.value.repo && <span className="toast-repo">{toastP.value.repo} · </span>}{toastP.value.text}</span>
+          {toastP.value.action && (
+            <button className="btn sm primary" onClick={() => { toastP.value?.action?.run(); clearTimeout(toastTimer.current); setToast(null); }}>{toastP.value.action.label}</button>
+          )}
           {toastP.value.undo && (
             <button className="link-btn" onClick={() => { toastP.value?.undo?.(); clearTimeout(toastTimer.current); setToast(null); }}>되돌리기</button>
           )}
         </div>
       )}
     </div>
+    </DiagramProvider>
   );
 }

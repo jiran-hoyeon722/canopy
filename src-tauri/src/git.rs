@@ -80,6 +80,15 @@ pub struct RepoLog {
     /// The branch that remote's HEAD names, where comparing a branch with itself would show nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
+    /// Every branch by short name, whether or not the loaded commits reach its tip.
+    pub branches: Branches,
+}
+
+#[derive(Serialize, Default, Debug, PartialEq)]
+pub struct Branches {
+    pub local: Vec<String>,
+    /// Remote-tracking branches, `<remote>/HEAD` left out.
+    pub remote: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -789,6 +798,7 @@ pub fn log(path: &str, limit: u32, filter: Option<&str>) -> Result<RepoLog, Stri
     let stashes = stash_count(&repo);
     let fingerprint = refs_fingerprint(&st, &refs, stashes);
     let unpushed_branches = unpushed_branches(&repo, &refs);
+    let branches = branch_names(&refs);
     let has_upstream = branch.is_some().then_some(st.has_upstream);
 
     let limit = format!("-n{}", limit.clamp(1, 5000));
@@ -835,7 +845,7 @@ pub fn log(path: &str, limit: u32, filter: Option<&str>) -> Result<RepoLog, Stri
     let web = remote.and_then(|(n, u)| Some((web_url(&u)?, n)));
     let default_branch = web.as_ref().and_then(|(_, n)| remote_default_branch(&repo, n));
     let (web_url, web_remote) = web.unzip();
-    Ok(RepoLog { head, branch, uncommitted, fingerprint, ahead, behind, has_upstream, unpushed_branches, has_remote, stashes, commits, web_url, web_remote, default_branch })
+    Ok(RepoLog { head, branch, uncommitted, fingerprint, ahead, behind, has_upstream, unpushed_branches, has_remote, stashes, commits, web_url, web_remote, default_branch, branches })
 }
 
 // The line that says what went wrong, with the plain-language line `explain` put in front of it.
@@ -922,6 +932,21 @@ pub fn identity() -> Identity {
 /// `<sha> <ref> <upstream>` for every branch, remote branch and tag; upstream is empty when none is set.
 fn read_refs(repo: &Path) -> String {
     git(repo, &["for-each-ref", "--format=%(objectname) %(refname) %(upstream)", "refs/heads", "refs/remotes", "refs/tags"]).unwrap_or_default()
+}
+
+fn branch_names(refs: &str) -> Branches {
+    let mut b = Branches::default();
+    for line in refs.lines() {
+        let Some(name) = line.split(' ').nth(1) else { continue };
+        if let Some(n) = name.strip_prefix("refs/heads/") {
+            b.local.push(n.to_string());
+        } else if let Some(n) = name.strip_prefix("refs/remotes/").filter(|n| !n.ends_with("/HEAD")) {
+            b.remote.push(n.to_string());
+        }
+    }
+    b.local.sort();
+    b.remote.sort();
+    b
 }
 
 /// A short hash of where HEAD and every branch, remote branch and tag point. Equal hashes mean the graph is unchanged.
@@ -1564,6 +1589,9 @@ mod tests {
         let c = clone.to_str().unwrap();
         let l = log(c, 5, None).unwrap();
         assert_eq!((l.has_upstream, l.unpushed_branches.len(), l.stashes, l.has_remote), (Some(true), 0, 0, true));
+        // Listed from the refs, not from the decorations of the commits a limited log happened to load.
+        let b = log(c, 1, None).unwrap().branches;
+        assert_eq!((b.local, b.remote), (vec!["main".to_string()], vec!["origin/feat/x".to_string(), "origin/main".to_string()]));
 
         // Same tip as a remote ref, an older commit a remote reaches, and one with a commit of its own.
         sh(&clone, &["branch", "--no-track", "same", "origin/feat/x"]);

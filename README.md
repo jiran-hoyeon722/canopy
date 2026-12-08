@@ -165,4 +165,6 @@ pnpm qa:snapshot ~/Workspaces [--limit 200] [--depth 2]
 | `claudeState(state)` | Claude Code 연동 상태를 `none`·`login`·`skill`·`ready`로 바꾸고 창 포커스를 흉내 내 다시 확인시킴 |
 | `diagramFail(reason)` | 실행 중인(없으면 다음) 다이어그램 작업을 `limit`·`auth`·`timeout`으로 실패시킴. `auth`는 연동 상태도 로그인 필요로 바꿈. 가짜 작업은 약 6초에 걸쳐 준비→코드 읽기→그리기→검증을 거쳐 완료됨 |
 
+다이어그램의 [터미널에서 로그인]·[대화로 다듬기]는 가짜 셸에 실행할 `claude` 명령을 한 줄 보여 주기만 합니다.
+
 목(mock)이 없는 명령을 앱이 부르면 콘솔에 `[qa]` 오류가 찍힙니다.
