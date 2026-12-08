@@ -154,14 +154,23 @@ async fn diagram_staleness(repo_path: String, base_ref: String, base_sha: String
 async fn diagram_rename(id: String, title: String, window: tauri::Window, app: AppHandle) -> Result<DiagramMeta, String> {
     main_only(&window)?;
     let root = diagrams_root(&app)?;
-    blocking(move || diagrams::rename(&root, &id, &title)).await
+    let meta = blocking(move || diagrams::rename(&root, &id, &title)).await?;
+    if let Some(w) = app.get_webview_window(&viewer::label(&meta.id)) {
+        w.set_title(&viewer::window_title(&meta)).ok();
+    }
+    Ok(meta)
 }
 
 #[tauri::command]
 async fn diagram_delete(id: String, window: tauri::Window, app: AppHandle) -> Result<(), String> {
     main_only(&window)?;
     let root = diagrams_root(&app)?;
-    blocking(move || diagrams::delete(&root, &id)).await
+    let label = viewer::label(&id);
+    blocking(move || diagrams::delete(&root, &id)).await?;
+    if let Some(w) = app.get_webview_window(&label) {
+        w.close().ok();
+    }
+    Ok(())
 }
 
 #[tauri::command]

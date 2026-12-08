@@ -1,5 +1,6 @@
 use crate::diagrams::{self, DiagramMeta};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tauri::http::{Method, Response, StatusCode, header};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindowBuilder};
@@ -14,6 +15,8 @@ font-src data:; media-src blob:; connect-src 'none'; worker-src 'none'; frame-sr
 base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 const DOWNLOAD_EXTS: [&str; 5] = ["svg", "png", "webm", "jpg", "jpeg"];
+// Exports come from a button press; a page that keeps saving files is not exporting, so each window gets a small budget.
+const DOWNLOADS_PER_WINDOW: usize = 10;
 
 pub fn label(id: &str) -> String {
     format!("{LABEL_PREFIX}{id}")
@@ -119,7 +122,7 @@ fn download_target(dir: &Path, url: &Url, suggested: &Path) -> Option<PathBuf> {
         .find(|p| !p.exists())
 }
 
-fn window_title(meta: &DiagramMeta) -> String {
+pub(crate) fn window_title(meta: &DiagramMeta) -> String {
     let repo = Path::new(&meta.repo_path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if repo.is_empty() { meta.title.clone() } else { format!("{repo} — {}", meta.title) }
 }
@@ -134,6 +137,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, meta: &DiagramMeta) -> Result<(), St
     }
     let id = meta.id.clone();
     let downloads = app.path().download_dir().ok();
+    let saved = AtomicUsize::new(0);
     WebviewWindowBuilder::new(app, &label, WebviewUrl::CustomProtocol(url(&meta.id)))
         .title(window_title(meta))
         .inner_size(1200.0, 800.0)
@@ -142,8 +146,12 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, meta: &DiagramMeta) -> Result<(), St
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_download(move |_, event| match event {
             DownloadEvent::Requested { url, destination } => {
+                if saved.load(Ordering::Relaxed) >= DOWNLOADS_PER_WINDOW {
+                    return false;
+                }
                 match downloads.as_deref().and_then(|d| download_target(d, &url, destination)) {
                     Some(target) => {
+                        saved.fetch_add(1, Ordering::Relaxed);
                         *destination = target;
                         true
                     }

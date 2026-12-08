@@ -80,7 +80,11 @@ fn the_main_capability_allows_every_manifest_command_and_binds_only_main() {
         let want = format!("allow-{}", cmd.replace('_', "-"));
         assert!(perms.contains(&want.as_str()), "{want}");
     }
-    let caps = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities")).unwrap().count();
+    let caps = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .count();
     assert_eq!(caps, 1, "a second capability file could grant the viewer windows commands");
 }
 
