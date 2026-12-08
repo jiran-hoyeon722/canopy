@@ -33,6 +33,17 @@ impl Spawn {
             .unwrap_or_else(|| PathBuf::from("/bin/sh"));
         Spawn { program, args: vec!["-l".into()] }
     }
+
+    /// The interactive login shell runs claude (so the user's rc PATH, with node for hooks and skills, is in place) and
+    /// then becomes a plain shell again when claude exits. Text the user wrote only ever travels as a positional
+    /// argument expanded by "$@", never inside the script, so the shell does not parse it.
+    pub fn claude_in(shell: PathBuf, bin: Option<&Path>, claude_args: Vec<String>) -> Self {
+        let shell_arg = shell.to_string_lossy().into_owned();
+        let bin = bin.map_or_else(|| "claude".to_string(), |b| b.to_string_lossy().into_owned());
+        let mut args: Vec<String> = vec!["-l".into(), "-i".into(), "-c".into(), r#""$@"; exec "$0" -l"#.into(), shell_arg, bin];
+        args.extend(claude_args);
+        Spawn { program: shell, args }
+    }
 }
 
 // Output that follows other output within BATCH_WAIT is coalesced for up to BATCH_WAIT or BATCH_MAX bytes per message,
@@ -535,6 +546,23 @@ mod tests {
         let spawn = Spawn { program: "/bin/sh".into(), args: args.iter().map(|a| a.to_string()).collect() };
         let id = terms.open(spawn, cwd, 80, 24, "main", move |e| { tx.lock().unwrap().send(e).ok(); }).unwrap();
         (id, rx)
+    }
+
+    #[test]
+    fn claude_in_passes_user_text_as_arguments_and_leaves_a_shell() {
+        let terms = Terminals::new();
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let tricky = "a'b \"c\" $(echo PWNED) `echo PWNED`; echo PWNED";
+        let spawn = Spawn::claude_in("/bin/sh".into(), Some(Path::new("/usr/bin/printf")), vec!["<%s>\\n".into(), tricky.into()]);
+        let id = terms.open(spawn, None, 200, 24, "main", move |e| { tx.lock().unwrap().send(e).ok(); }).unwrap();
+        let mut out = String::new();
+        let want = format!("<{tricky}>");
+        assert!(wait_for(&rx, &mut out, &want, || terms.ack(&id, "main", 1).unwrap()), "output: {out}");
+        assert!(!out.replace(&want, "").contains("PWNED"), "output: {out}");
+        terms.write(&id, "main", "echo still-$((20+22))\n").unwrap();
+        assert!(wait_for(&rx, &mut out, "still-42", || terms.ack(&id, "main", 1).unwrap()), "output: {out}");
+        terms.close_all();
     }
 
     fn alive(pid: u32) -> bool {

@@ -142,7 +142,7 @@ function TerminalView({ tab, visible, onDismiss, dragging, fits }: ViewProps) {
         const code = ev.code ? ` (코드 ${ev.code})` : "";
         term.write(`\r\n\x1b[2m[셸이 종료되었습니다${code} · 아무 키나 누르면 탭을 닫습니다]\x1b[0m\r\n`);
       }
-    }).then(
+    }, tab.claude ?? null).then(
       (sid) => {
         // StrictMode or a fast close can unmount before the session id arrives.
         if (disposed) {

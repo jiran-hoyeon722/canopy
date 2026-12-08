@@ -103,13 +103,47 @@ async fn claude_status(force: bool) -> Result<claude::ClaudeStatus, String> {
     blocking(move || Ok(claude::status(force))).await
 }
 
+/// What a terminal tab starts claude for: plain (to log in), or to keep working on a saved diagram.
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum ClaudeLaunch {
+    Login,
+    Refine { id: String },
+}
+
+// The refine prompt is built here from the stored meta, so the webview only names a diagram id.
+fn claude_args(root: &std::path::Path, launch: ClaudeLaunch) -> Result<Vec<String>, String> {
+    let ClaudeLaunch::Refine { id } = launch else { return Ok(vec![]) };
+    let meta = diagrams::get(root, &id)?;
+    let dir = std::path::Path::new(&meta.file).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    let sha: String = meta.base_sha.chars().take(7).collect();
+    let prompt = format!(
+        "Canopy에 저장한 다이어그램을 다듬으려고 합니다.\n파일: {}\n제목: {}\n처음 요청: {}\n기준 코드: {} ({})\n\n먼저 이 HTML 파일을 읽고, 무엇을 바꾸고 싶은지 저에게 물어봐 주세요. 고칠 때는 이 HTML 파일만 수정하고 저장소의 파일은 바꾸지 마세요.",
+        meta.file, meta.title, meta.request, meta.base_ref, sha
+    );
+    Ok(vec!["--add-dir".into(), dir, prompt])
+}
+
 // Sessions are keyed to the window that opened them, so one window cannot drive another's shell.
 #[tauri::command]
-async fn terminal_open(cwd: Option<String>, cols: u16, rows: u16, on_event: Channel<TermEvent>, window: tauri::Window, app: AppHandle) -> Result<String, String> {
+async fn terminal_open(
+    cwd: Option<String>,
+    cols: u16,
+    rows: u16,
+    on_event: Channel<TermEvent>,
+    claude: Option<ClaudeLaunch>,
+    window: tauri::Window,
+    app: AppHandle,
+) -> Result<String, String> {
     main_only(&window)?;
     let owner = window.label().to_string();
+    let root = diagrams_root(&app)?;
     blocking(move || {
-        app.state::<Terminals>().open(Spawn::login_shell(), cwd.as_deref(), cols, rows, &owner, move |e| {
+        let spawn = match claude {
+            None => Spawn::login_shell(),
+            Some(launch) => Spawn::claude_in(Spawn::login_shell().program, claude::claude_bin().as_deref(), claude_args(&root, launch)?),
+        };
+        app.state::<Terminals>().open(spawn, cwd.as_deref(), cols, rows, &owner, move |e| {
             on_event.send(e).ok();
         })
     })

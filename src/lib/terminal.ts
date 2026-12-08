@@ -2,10 +2,13 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 
 export type TermEvent = { kind: "data"; data: string } | { kind: "exit"; code: number | null };
 
-export const openTerminal = (cwd: string | null, cols: number, rows: number, onEvent: (e: TermEvent) => void) => {
+/** Starts claude in the tab's shell: plain (to log in), or on a saved diagram, whose prompt the backend writes. */
+export type ClaudeLaunch = { kind: "login" } | { kind: "refine"; id: string };
+
+export const openTerminal = (cwd: string | null, cols: number, rows: number, onEvent: (e: TermEvent) => void, claude: ClaudeLaunch | null = null) => {
   const channel = new Channel<TermEvent>();
   channel.onmessage = onEvent;
-  return invoke<string>("terminal_open", { cwd, cols, rows, onEvent: channel });
+  return invoke<string>("terminal_open", { cwd, cols, rows, onEvent: channel, claude });
 };
 export const writeTerminal = (id: string, data: string) => invoke<void>("terminal_write", { id, data });
 export const resizeTerminal = (id: string, cols: number, rows: number) => invoke<void>("terminal_resize", { id, cols, rows });
@@ -18,6 +21,7 @@ export interface TermTab {
   // null opens in the home folder.
   cwd: string | null;
   title: string;
+  claude?: ClaudeLaunch;
 }
 
 export interface TermState {
@@ -33,9 +37,9 @@ export const EMPTY_TERMS: TermState = { tabs: [], active: null, shown: false, la
 
 export const folderTitle = (cwd: string | null) => (cwd ? cwd.replace(/\/+$/, "").split("/").pop() || "/" : "~");
 
-export function addTab(s: TermState, cwd: string | null, title = folderTitle(cwd)): TermState {
+export function addTab(s: TermState, cwd: string | null, title = folderTitle(cwd), claude?: ClaudeLaunch): TermState {
   const key = s.seq + 1;
-  return { tabs: [...s.tabs, { key, cwd, title }], active: key, shown: true, lastCwd: cwd ?? s.lastCwd, seq: key };
+  return { tabs: [...s.tabs, { key, cwd, title, ...(claude ? { claude } : {}) }], active: key, shown: true, lastCwd: cwd ?? s.lastCwd, seq: key };
 }
 
 // Closing the active tab activates its right neighbour (or the left one at the end); the last tab hides the panel.

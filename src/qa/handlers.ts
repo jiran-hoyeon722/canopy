@@ -76,11 +76,14 @@ function fakeShell() {
     return s;
   };
   return {
-    terminal_open: ({ cwd, onEvent }: Args) => {
+    terminal_open: ({ cwd, onEvent, claude }: Args) => {
       const id = `qa-term-${++seq}`;
       const s: Session = { channel: onEvent as Channel<TermEvent>, cwd: (cwd as string | null) ?? null, line: "" };
       sessions.set(id, s);
-      setTimeout(() => send(s, `QA 모드 가짜 셸입니다. 입력한 줄을 그대로 돌려줍니다 (pwd, clear, exit).\r\n${prompt(s)}`), 30);
+      const launch = claude as { kind: string; id?: string } | null | undefined;
+      // Stands in for claude starting in the shell; the real prompt is built by the Rust side from the stored diagram.
+      const intro = !launch ? "" : launch.kind === "refine" ? `[qa] claude --add-dir <다이어그램 폴더> "<다이어그램 ${launch.id}을 다듬는 첫 요청>"\r\n` : "[qa] claude (로그인 안내가 여기서 이어집니다)\r\n";
+      setTimeout(() => send(s, `${intro}QA 모드 가짜 셸입니다. 입력한 줄을 그대로 돌려줍니다 (pwd, clear, exit).\r\n${prompt(s)}`), 30);
       return id;
     },
     terminal_write: ({ id, data }: Args) => {

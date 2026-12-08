@@ -57,7 +57,7 @@ describe("TerminalPanel", () => {
   it("opens a session per tab in its folder and wires output and input", async () => {
     render(<Harness initial={addTab(EMPTY_TERMS, "/w/web", "web")} />);
     await act(async () => {});
-    expect(calls("terminal_open")).toEqual([{ cwd: "/w/web", cols: 80, rows: 24, onEvent: FakeChannel.all[0] }]);
+    expect(calls("terminal_open")).toEqual([{ cwd: "/w/web", cols: 80, rows: 24, onEvent: FakeChannel.all[0], claude: null }]);
     expect(FakeTerm.all[0].options.theme).toMatchObject({ background: "#111318" });
 
     emit(0, { kind: "data", data: "hello\r\n" });
@@ -66,6 +66,12 @@ describe("TerminalPanel", () => {
     FakeTerm.all[0].type("ls\r");
     expect(calls("terminal_write")).toEqual([{ id: "t1", data: "ls\r" }]);
     expect(document.activeElement).toBe(FakeTerm.all[0].textarea);
+  });
+
+  it("asks the backend to start claude in a tab opened for it, naming only the diagram", async () => {
+    render(<Harness initial={addTab(EMPTY_TERMS, "/w/web", "claude · web", { kind: "refine", id: "0190-abc" })} />);
+    await act(async () => {});
+    expect(calls("terminal_open")).toEqual([{ cwd: "/w/web", cols: 80, rows: 24, onEvent: FakeChannel.all[0], claude: { kind: "refine", id: "0190-abc" } }]);
   });
 
   it("exposes tabs with accessible names and switches between them", async () => {
