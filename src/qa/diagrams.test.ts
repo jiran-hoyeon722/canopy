@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fixtureDiagrams, diagramHandlers } from "./diagrams";
 import { generateRepos } from "./fixtures";
 
@@ -43,5 +43,15 @@ describe("QA diagram store", () => {
     expect(h.diagram_list({}).some((x) => x.id === d.id)).toBe(false);
     expect(() => h.diagram_delete({ id: d.id })).toThrow();
     expect(fixtureDiagrams([], NOW)).toEqual([]);
+  });
+
+  it("opens a stored diagram's window and refuses an unknown id", () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const h = diagramHandlers(sorted, NOW);
+    const [d] = h.diagram_list({});
+    h.diagram_open({ id: d.id });
+    expect(info).toHaveBeenCalledWith(expect.stringContaining(d.title));
+    expect(() => h.diagram_open({ id: "../x" })).toThrow();
+    info.mockRestore();
   });
 });

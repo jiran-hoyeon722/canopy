@@ -79,5 +79,9 @@ export function diagramHandlers(repos: () => MockRepo[], now = Date.now()) {
       store = all().filter((d) => d.id !== id);
     },
     diagram_reveal: ({ id }: Args) => console.info(`[qa] Finder에서 보기: ${find(id).file}`),
+    diagram_open: ({ id }: Args) => {
+      const d = find(id);
+      console.info(`[qa] 다이어그램 창 열기: ${d.repoPath.split("/").pop()} — ${d.title}`);
+    },
   };
 }

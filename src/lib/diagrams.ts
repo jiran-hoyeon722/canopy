@@ -31,3 +31,6 @@ export const renameDiagram = (id: string, title: string) => invoke<DiagramMeta>(
 export const deleteDiagram = (id: string) => invoke<void>("diagram_delete", { id });
 
 export const revealDiagram = (id: string) => invoke<void>("diagram_reveal", { id });
+
+/** Opens (or focuses) the diagram in its own window, which has no access to the app. */
+export const openDiagram = (id: string) => invoke<void>("diagram_open", { id });
