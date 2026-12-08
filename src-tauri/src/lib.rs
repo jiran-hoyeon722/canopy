@@ -4,6 +4,7 @@ mod editor_theme;
 mod git;
 mod terminal;
 mod update;
+mod viewer;
 mod watch;
 
 use diagrams::DiagramMeta;
@@ -14,6 +15,11 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use terminal::{Spawn, TermEvent, Terminals};
 use update::UpdateInfo;
 use watch::RepoWatcher;
+
+// Defense in depth behind the capability: commands that run programs or change files answer only the main window.
+fn main_only(window: &tauri::Window) -> Result<(), String> {
+    if window.label() == "main" { Ok(()) } else { Err("이 창에서는 쓸 수 없는 명령입니다".into()) }
+}
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
@@ -30,7 +36,8 @@ async fn repo_log(path: String, limit: Option<u32>, filter: Option<String>) -> R
 }
 
 #[tauri::command]
-async fn open_in(path: String, target: String, app: Option<String>) -> Result<(), String> {
+async fn open_in(path: String, target: String, app: Option<String>, window: tauri::Window) -> Result<(), String> {
+    main_only(&window)?;
     blocking(move || git::open_in(&path, &target, app.as_deref())).await
 }
 
@@ -97,6 +104,7 @@ async fn claude_status(force: bool) -> Result<claude::ClaudeStatus, String> {
 // Sessions are keyed to the window that opened them, so one window cannot drive another's shell.
 #[tauri::command]
 async fn terminal_open(cwd: Option<String>, cols: u16, rows: u16, on_event: Channel<TermEvent>, window: tauri::Window, app: AppHandle) -> Result<String, String> {
+    main_only(&window)?;
     let owner = window.label().to_string();
     blocking(move || {
         app.state::<Terminals>().open(Spawn::login_shell(), cwd.as_deref(), cols, rows, &owner, move |e| {
@@ -143,21 +151,42 @@ async fn diagram_staleness(repo_path: String, base_ref: String, base_sha: String
 }
 
 #[tauri::command]
-async fn diagram_rename(id: String, title: String, app: AppHandle) -> Result<DiagramMeta, String> {
+async fn diagram_rename(id: String, title: String, window: tauri::Window, app: AppHandle) -> Result<DiagramMeta, String> {
+    main_only(&window)?;
     let root = diagrams_root(&app)?;
-    blocking(move || diagrams::rename(&root, &id, &title)).await
+    let meta = blocking(move || diagrams::rename(&root, &id, &title)).await?;
+    if let Some(w) = app.get_webview_window(&viewer::label(&meta.id)) {
+        w.set_title(&viewer::window_title(&meta)).ok();
+    }
+    Ok(meta)
 }
 
 #[tauri::command]
-async fn diagram_delete(id: String, app: AppHandle) -> Result<(), String> {
+async fn diagram_delete(id: String, window: tauri::Window, app: AppHandle) -> Result<(), String> {
+    main_only(&window)?;
     let root = diagrams_root(&app)?;
-    blocking(move || diagrams::delete(&root, &id)).await
+    let label = viewer::label(&id);
+    blocking(move || diagrams::delete(&root, &id)).await?;
+    if let Some(w) = app.get_webview_window(&label) {
+        w.close().ok();
+    }
+    Ok(())
 }
 
 #[tauri::command]
-async fn diagram_reveal(id: String, app: AppHandle) -> Result<(), String> {
+async fn diagram_reveal(id: String, window: tauri::Window, app: AppHandle) -> Result<(), String> {
+    main_only(&window)?;
     let root = diagrams_root(&app)?;
     blocking(move || diagrams::reveal(&root, &id)).await
+}
+
+// The viewer window has no capability, so the page inside it cannot call back into the app.
+#[tauri::command]
+async fn diagram_open(id: String, window: tauri::Window, app: AppHandle) -> Result<(), String> {
+    main_only(&window)?;
+    let root = diagrams_root(&app)?;
+    let meta = blocking(move || diagrams::get(&root, &id)).await?;
+    viewer::open(&app, &meta)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -165,6 +194,17 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol(viewer::SCHEME, |ctx, request, responder| {
+            let root = diagrams_root(ctx.app_handle());
+            let label = ctx.webview_label().to_string();
+            std::thread::spawn(move || {
+                let response = match root {
+                    Ok(root) => viewer::serve(&root, &label, request.method(), request.uri().path()),
+                    Err(_) => viewer::refuse(tauri::http::StatusCode::NOT_FOUND),
+                };
+                responder.respond(response);
+            });
+        })
         .setup(|app| {
             std::thread::spawn(git::resolve_git);
             let handle = app.handle().clone();
@@ -191,7 +231,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             scan_repos, repo_log, commit_diff, diff_sides, editor_theme, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in, installed_apps, check_update, claude_status,
             terminal_open, terminal_write, terminal_resize, terminal_ack, terminal_close,
-            diagram_list, diagram_staleness, diagram_rename, diagram_delete, diagram_reveal
+            diagram_list, diagram_staleness, diagram_rename, diagram_delete, diagram_reveal, diagram_open
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

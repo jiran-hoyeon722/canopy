@@ -183,7 +183,6 @@ fn find(root: &Path, id: &str) -> Result<(PathBuf, DiagramMeta), String> {
         .ok_or_else(|| "다이어그램을 찾지 못했습니다".to_string())
 }
 
-#[allow(dead_code)] // For the diagram runner and viewer, which land separately.
 pub fn get(root: &Path, id: &str) -> Result<DiagramMeta, String> {
     find(root, id).map(|(_, m)| m)
 }
