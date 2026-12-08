@@ -1,5 +1,6 @@
 import type { Channel } from "@tauri-apps/api/core";
 import type { TermEvent } from "../lib/terminal";
+import { diagramHandlers } from "./diagrams";
 import { buildLog, diffFor, fingerprint, QA_IDENTITY, sidesFor, type MockRepo } from "./model";
 import { QA_THEME } from "./theme";
 
@@ -141,6 +142,7 @@ export function createHandlers(world: World): Record<string, Handler> {
       return { current: QA_VERSION, latest, newer: world.update === "new", url: `https://github.com/jiran-hoyeon722/canopy/releases/tag/v${latest}` };
     },
     ...fakeShell(),
+    ...diagramHandlers(() => sortedRepos(world)),
     "plugin:dialog|open": () => world.root,
     "plugin:app|version": () => QA_VERSION,
     "plugin:opener|open_url": ({ url }) => console.info(`[qa] open_url: ${String(url)}`),

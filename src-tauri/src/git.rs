@@ -1335,6 +1335,35 @@ pub fn fetch(path: &str) -> Result<bool, String> {
     Ok(snapshot() != before)
 }
 
+// Ref names come from the webview too. A leading '-' would read as an option; '..', '@{', ':' and '^' would turn one
+// name into a range, reflog or tree lookup.
+fn check_ref_name(name: &str) -> Result<(), String> {
+    let ok = !name.is_empty()
+        && name.len() <= 200
+        && !name.starts_with('-')
+        && !name.contains("..")
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'));
+    if ok { Ok(()) } else { Err(format!("잘못된 브랜치 이름: {name}")) }
+}
+
+/// The commit a branch, tag or remote ref points at, as a full sha.
+pub fn resolve_commit(path: &str, name: &str) -> Result<String, String> {
+    let repo = repo_path(path)?;
+    check_ref_name(name)?;
+    let sha = git(&repo, &["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")])?.trim().to_string();
+    check_rev(&sha)?;
+    Ok(sha)
+}
+
+/// How many commits `name` has that `base` does not; None when either is unknown here.
+pub fn commits_since(path: &str, base: &str, name: &str) -> Option<u32> {
+    check_rev(base).ok()?;
+    let tip = resolve_commit(path, name).ok()?;
+    let repo = repo_path(path).ok()?;
+    git(&repo, &["cat-file", "-e", &format!("{base}^{{commit}}")]).ok()?;
+    git(&repo, &["rev-list", "--count", &format!("{base}..{tip}")]).ok()?.trim().parse().ok()
+}
+
 fn expand_rename(p: &str) -> String {
     match (p.find('{'), p.find('}')) {
         (Some(s), Some(e)) if s < e => {
@@ -2315,5 +2344,25 @@ mod tests {
         let present = diff(path, &head, None).unwrap();
         assert!(present[0].patch.contains("+two") || present[0].missing, "the checked-out blob is local; its parent's may not be");
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn counts_commits_a_ref_gained_since_a_base() {
+        let repo = fixture();
+        let path = repo.to_str().unwrap();
+        let first = sh(&repo, &["rev-list", "--max-parents=0", "HEAD"]);
+        let head = resolve_commit(path, "main").unwrap();
+        assert_eq!(head, sh(&repo, &["rev-parse", "HEAD"]));
+        assert_eq!(commits_since(path, &head, "main"), Some(0));
+        assert_eq!(commits_since(path, &first, "main"), Some(5));
+        assert_eq!(commits_since(path, &first, "v1.0"), Some(4));
+        assert_eq!(commits_since(path, &first, "nope/branch"), None);
+        assert_eq!(commits_since(path, &"0".repeat(40), "main"), None);
+        assert_eq!(commits_since(path, "not-hex", "main"), None);
+        for bad in ["--output=/tmp/x", "main..feat/x", "main@{1}", "HEAD:a.txt", "main^", ""] {
+            assert!(resolve_commit(path, bad).is_err(), "{bad}");
+        }
+        assert_eq!(commits_since("/no/such/repo", &first, "main"), None);
+        fs::remove_dir_all(repo.parent().unwrap()).ok();
     }
 }

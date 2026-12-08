@@ -1,9 +1,11 @@
+mod diagrams;
 mod editor_theme;
 mod git;
 mod terminal;
 mod update;
 mod watch;
 
+use diagrams::DiagramMeta;
 use editor_theme::EditorTheme;
 use git::{DiffSides, FileChange, Identity, InstalledApps, RepoFingerprint, RepoInfo, RepoLog};
 use tauri::ipc::Channel;
@@ -118,6 +120,39 @@ async fn terminal_close(id: String, window: tauri::Window, app: AppHandle) -> Re
     blocking(move || app.state::<Terminals>().close(&id, &owner)).await
 }
 
+fn diagrams_root(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path().app_data_dir().map(|d| d.join("diagrams")).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn diagram_list(repo_path: Option<String>, app: AppHandle) -> Result<Vec<DiagramMeta>, String> {
+    let root = diagrams_root(&app)?;
+    blocking(move || Ok(diagrams::list(&root, repo_path.as_deref()))).await
+}
+
+#[tauri::command]
+async fn diagram_staleness(repo_path: String, base_ref: String, base_sha: String) -> Result<Option<u32>, String> {
+    blocking(move || Ok(git::commits_since(&repo_path, &base_sha, &base_ref))).await
+}
+
+#[tauri::command]
+async fn diagram_rename(id: String, title: String, app: AppHandle) -> Result<DiagramMeta, String> {
+    let root = diagrams_root(&app)?;
+    blocking(move || diagrams::rename(&root, &id, &title)).await
+}
+
+#[tauri::command]
+async fn diagram_delete(id: String, app: AppHandle) -> Result<(), String> {
+    let root = diagrams_root(&app)?;
+    blocking(move || diagrams::delete(&root, &id)).await
+}
+
+#[tauri::command]
+async fn diagram_reveal(id: String, app: AppHandle) -> Result<(), String> {
+    let root = diagrams_root(&app)?;
+    blocking(move || diagrams::reveal(&root, &id)).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -148,7 +183,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             scan_repos, repo_log, commit_diff, diff_sides, editor_theme, fetch_repo, repo_status, repo_fingerprint, watch_repos, git_identity, open_in, installed_apps, check_update,
-            terminal_open, terminal_write, terminal_resize, terminal_ack, terminal_close
+            terminal_open, terminal_write, terminal_resize, terminal_ack, terminal_close,
+            diagram_list, diagram_staleness, diagram_rename, diagram_delete, diagram_reveal
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
