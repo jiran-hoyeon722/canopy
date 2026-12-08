@@ -13,6 +13,8 @@ const KEYWORDS = ["claude", "claude code", "클로드", "다이어그램", "diag
 export function claudeSection({ status: s, checking, error, recheck }: ClaudeStatusState): SettingSection {
   const pending = <Value tone="wait">{error ? "확인 실패" : "확인 중…"}</Value>;
   const cliFound = !!s?.cli.found;
+  // One step needs action at a time (install, then login, then skill), as in the setup checklist; later ones wait.
+  const step = !s ? null : !cliFound ? "cli" : s.login === "missing" ? "login" : !s.skills.archify ? "skill" : null;
   const items: SettingItem[] = [
     {
       id: "claude.cli", label: "Claude Code 설치", keywords: [...KEYWORDS, "설치", "install", "cli", "버전"],
@@ -27,8 +29,8 @@ export function claudeSection({ status: s, checking, error, recheck }: ClaudeSta
     },
     {
       id: "claude.skill", label: "다이어그램 스킬", keywords: [...KEYWORDS, "스킬", "skill", "archify"],
-      hint: s && !s.skills.archify ? "~/.claude/skills/archify 에 Archify 스킬이 있어야 하고, node가 설치돼 있어야 합니다" : undefined,
-      control: !s ? pending : s.skills.archify ? <Value tone="ok">Archify</Value> : <Value tone="need">없음</Value>,
+      hint: step === "skill" ? "~/.claude/skills/archify 에 Archify 스킬이 있어야 하고, node가 설치돼 있어야 합니다" : undefined,
+      control: !s ? pending : s.skills.archify ? <Value tone="ok">Archify</Value> : step === "skill" ? <Value tone="need">필요</Value> : <Value tone="wait">대기</Value>,
     },
     {
       id: "claude.ocSkill", label: "oc 저장소 전용 스킬", keywords: [...KEYWORDS, "스킬", "skill", "oc-diagram"],

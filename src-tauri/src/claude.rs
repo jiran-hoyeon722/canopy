@@ -44,6 +44,7 @@ pub struct ClaudeStatus {
 pub struct ClaudeEnv {
     pub bin: Option<PathBuf>,
     pub path: OsString,
+    shell: Option<OsString>,
 }
 
 fn home() -> PathBuf {
@@ -53,8 +54,15 @@ fn home() -> PathBuf {
 fn shell_path(shell: &OsStr, flags: &str) -> Option<OsString> {
     use std::os::unix::process::CommandExt;
     let mut cmd = Command::new(shell);
-    // Fixed script, no user text. Its own group so the timeout also kills what a slow rc file started.
-    cmd.args([flags, &format!("printf '\\n{PATH_MARKER}%s\\n' \"$PATH\"")]).env("TERM", "dumb").process_group(0);
+    // Fixed script, no user text. Its own session: no controlling terminal for an interactive shell to grab (it would
+    // stop on SIGTTIN under `pnpm tauri dev`), and pgid == pid so the timeout also kills what a slow rc file started.
+    cmd.args([flags, &format!("printf '\\n{PATH_MARKER}%s\\n' \"$PATH\"")]).env("TERM", "dumb");
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
     let out = run_captured(&mut cmd, SHELL_LIMIT).ok().filter(|o| o.status.success())?;
     parse_marked_path(&String::from_utf8_lossy(&out.stdout))
 }
@@ -112,25 +120,43 @@ fn merged_path(home: &Path, shell: Option<OsString>, inherited: &OsStr) -> OsStr
     std::env::join_paths(all).unwrap_or_else(|_| inherited.to_os_string())
 }
 
-fn resolve_env() -> ClaudeEnv {
-    let home = home();
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
-    let shell = std::env::var_os("SHELL")
-        .filter(|s| !s.is_empty())
-        .and_then(|s| shell_path(&s, "-ilc").or_else(|| shell_path(&s, "-lc")));
-    let path = merged_path(&home, shell, &inherited);
-    ClaudeEnv { bin: find_claude(&home, &path), path }
+fn login_shell_path() -> Option<OsString> {
+    std::env::var_os("SHELL").filter(|s| !s.is_empty()).and_then(|s| shell_path(&s, "-ilc").or_else(|| shell_path(&s, "-lc")))
+}
+
+fn env_from(home: &Path, shell: Option<OsString>, inherited: &OsStr) -> ClaudeEnv {
+    let path = merged_path(home, shell.clone(), inherited);
+    ClaudeEnv { bin: find_claude(home, &path), path, shell }
+}
+
+fn complete(env: &ClaudeEnv) -> bool {
+    env.bin.as_ref().is_some_and(|b| is_executable(b)) && find_in(std::env::split_paths(&env.path), "node").is_some()
+}
+
+// A re-check first redoes the cheap part (the known folders, e.g. a node version installed since), and asks the
+// shell again only while claude or node is still missing.
+fn refreshed(home: &Path, shell: Option<OsString>, inherited: &OsStr, ask_shell: impl FnOnce() -> Option<OsString>) -> ClaudeEnv {
+    let env = env_from(home, shell, inherited);
+    if complete(&env) { env } else { env_from(home, ask_shell(), inherited) }
+}
+
+fn inherited_path() -> OsString {
+    std::env::var_os("PATH").unwrap_or_default()
 }
 
 static ENV: Mutex<Option<Arc<ClaudeEnv>>> = Mutex::new(None);
 
-// Running the interactive rc files is slow and has side effects, so it happens once; again only while claude is
-// still missing (the user may have just installed it) and a re-check was asked for.
+// Running the interactive rc files is slow and has side effects, so it happens once; again only on a re-check while
+// claude or node is still missing (the user may have just installed them).
 fn claude_env(refresh: bool) -> Arc<ClaudeEnv> {
     let mut env = ENV.lock().unwrap();
-    let stale = env.as_ref().is_none_or(|e| refresh && !e.bin.as_ref().is_some_and(|b| is_executable(b)));
-    if stale {
-        *env = Some(Arc::new(resolve_env()));
+    let next = match env.as_ref() {
+        None => Some(env_from(&home(), login_shell_path(), &inherited_path())),
+        Some(e) if refresh && !complete(e) => Some(refreshed(&home(), e.shell.clone(), &inherited_path(), login_shell_path)),
+        Some(_) => None,
+    };
+    if let Some(n) = next {
+        *env = Some(Arc::new(n));
     }
     env.clone().unwrap()
 }
@@ -255,7 +281,7 @@ mod tests {
     }
 
     fn env_for(bin: Option<PathBuf>, path: &[&Path]) -> ClaudeEnv {
-        ClaudeEnv { bin, path: std::env::join_paths(path).unwrap() }
+        ClaudeEnv { bin, path: std::env::join_paths(path).unwrap(), shell: None }
     }
 
     #[test]
@@ -310,6 +336,26 @@ mod tests {
         let dirs: Vec<PathBuf> = std::env::split_paths(&merged).collect();
         assert_eq!(&dirs[..3], &[PathBuf::from("/x/bin"), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]);
         assert_eq!(dirs.iter().filter(|d| **d == home.join(".local/bin")).count(), 1);
+    }
+
+    #[test]
+    fn a_recheck_picks_up_node_installed_after_claude_was_found() {
+        let home = temp("late-node");
+        script(&home.join(".local/bin/claude"), "exit 0");
+        let first = env_from(&home, None, OsStr::new("/nowhere"));
+        assert!(first.bin.is_some() && !complete(&first));
+
+        script(&home.join(".nvm/versions/node/v25.0.0/bin/node"), "exit 0");
+        let again = refreshed(&home, first.shell.clone(), OsStr::new("/nowhere"), || panic!("the known folders were enough"));
+        assert!(complete(&again));
+
+        let bare = temp("late-node-shell");
+        let shell_dir = temp("late-node-shell-bin");
+        script(&shell_dir.join("claude"), "exit 0");
+        script(&shell_dir.join("node"), "exit 0");
+        let asked = refreshed(&bare, None, OsStr::new("/nowhere"), || Some(shell_dir.clone().into_os_string()));
+        assert!(complete(&asked));
+        assert_eq!(asked.shell, Some(shell_dir.into_os_string()));
     }
 
     #[test]

@@ -53,6 +53,7 @@ describe("useClaudeStatus", () => {
     await settle();
     expect(within(row("claude.cli")).getByText("없음")).toBeTruthy();
     expect(within(row("claude.login")).getByText("대기")).toBeTruthy();
+    expect(within(row("claude.skill")).getByText("대기")).toBeTruthy();
 
     invoke.mockResolvedValue(claudeStatusFor("login"));
     fireEvent.click(screen.getByRole("button", { name: "지금 다시 확인" }));
@@ -65,7 +66,7 @@ describe("useClaudeStatus", () => {
     fireEvent.click(screen.getByRole("button", { name: "지금 다시 확인" }));
     await settle();
     expect(within(row("claude.login")).getByText("로그인됨")).toBeTruthy();
-    expect(within(row("claude.skill")).getByText("없음")).toBeTruthy();
+    expect(within(row("claude.skill")).getByText("필요")).toBeTruthy();
 
     invoke.mockResolvedValue(claudeStatusFor("ready"));
     fireEvent.click(screen.getByRole("button", { name: "지금 다시 확인" }));
